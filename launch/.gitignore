@@ -1,5 +1,6 @@
 .sound/
 .cache/
+.wrangler/
 motion/.blood/
 motion/director
 night/motion/.blood/
