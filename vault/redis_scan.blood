@@ -1,0 +1,104 @@
+namespace vault
+
+// Redis glob matching works on bytes. Remember the most recent '*' rather
+// than recursively exploring both branches of a failed match.
+priv fn class_end(pattern:str,at:u64,c:u8) -> u64 {
+    let i=at+1
+    let inverted=i<pattern.len() && pattern.byte(i)==94
+    if inverted { i+=1 }
+    let hit=false
+    while i<pattern.len() && pattern.byte(i)!=93 {
+        if pattern.byte(i)==92 && i+1<pattern.len() {
+            i+=1
+            if pattern.byte(i)==c { hit=true }
+        } else if i+2<pattern.len() && pattern.byte(i+1)==45 && pattern.byte(i+2)!=93 {
+            let a=pattern.byte(i)
+            let b=pattern.byte(i+2)
+            if (a<=c && c<=b) || (b<=c && c<=a) { hit=true }
+            i+=2
+        } else if pattern.byte(i)==c { hit=true }
+        i+=1
+    }
+    if i<pattern.len() && hit!=inverted { i+1 } else { 0 }
+}
+priv fn glob(pattern:str,text:str) -> bool {
+    let i:u64=0
+    let j:u64=0
+    let resume:u64=0
+    let star:u64=0
+    while j<text.len() {
+        let after:u64=0
+        if i<pattern.len() {
+            let c=pattern.byte(i)
+            if c==42 {
+                i+=1
+                resume=i
+                star=j
+                continue
+            }
+            if c==91 { after=class_end(pattern,i,text.byte(j)) }
+            else if c==92 && i+1<pattern.len() {
+                if pattern.byte(i+1)==text.byte(j) { after=i+2 }
+            } else if c==63 || c==text.byte(j) { after=i+1 }
+        }
+        if after>0 {
+            i=after
+            j+=1
+        } else if resume>0 {
+            star+=1
+            j=star
+            i=resume
+        } else { return false }
+    }
+    while i<pattern.len() && pattern.byte(i)==42 { i+=1 }
+    i==pattern.len()
+}
+
+priv fn scan_keys(mut db:bsqlite.Database,r:Command) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let scan=r.op=="scan"
+    let pattern=if scan { "*" } else { arg(r,1) }
+    let name_type=""
+    let cursor:u64=0
+    let count:u64=10
+    if scan {
+        cursor=std.num.parse_u64(arg(r,1)) ?? { fail redis_fault("invalid cursor") }
+        let i:u64=2
+        while i<r.args.len() {
+            let opt=lower(arg(r,i))
+            if opt=="count" {
+                count=std.num.parse_u64(arg(r,i+1)) ?? 0
+                if count==0 { fail syntax() }
+            } else if opt=="match" { pattern=arg(r,i+1) }
+            else if opt=="type" { name_type=lower(arg(r,i+1)) }
+            else { fail syntax() }
+            i+=2
+        }
+    }
+    if pattern.len()>2048 { fail redis_fault("pattern too large") }
+    let data=read_db(mut db,"SELECT key,kind FROM kv ORDER BY key",[])?
+    let end=if scan { std.num.min(cursor,data.len())+std.num.min(count,data.len()-std.num.min(cursor,data.len())) } else {data.len()}
+    let keys:Vec<str>=[]
+    for i in std.num.min(cursor,end)..end {
+        let key=cell_text(data.rows[i].vals[0])
+        if (name_type.is_empty() || cell_text(data.rows[i].vals[1])==name_type) && glob(pattern,key) {
+            keys.push(key)
+        }
+    }
+    let out=std.bytes.Bytes.new()
+    if scan {
+        let next=if end<data.len() {end} else {0}
+        out.push_str("*2\r\n")
+        append_bulk(mut out,"$next")
+    }
+    out.push_str("*${keys.len()}\r\n")
+    for key in keys { append_bulk(mut out,key) }
+    out
+}
+
+test "key patterns" {
+    assert glob("horse:*:?[0-9]","horse:khartoum:a1")
+    assert glob("a*ab","aaaab")
+    assert !glob("a*ab","aaaa")
+    assert glob("a\\*b","a*b")
+    assert !glob("[^z]","z")
+}

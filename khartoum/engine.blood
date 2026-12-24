@@ -1,0 +1,139 @@
+namespace khartoum
+
+pub struct Fault { code: str }
+
+pub struct Sheet {
+    priv cells: Map<u64, str>,
+    priv cache: Map<u64, Value>,
+    priv deps: Map<u64, Region.SoA>,
+    priv reverse: Map<u64, Set<u64>>,
+    priv active: u64 = 17179869184,
+    priv scope: u64 = 0,
+    priv bindings: Vec<Binding> = [],
+    priv now: f64 = -1.0,
+    priv rows: u64 = 0,
+    priv cols: u64 = 0,
+}
+
+priv struct Value {
+    number: f64 = 0.0,
+    numeric: bool = false,
+    logical: bool = false,
+    string: bool = false,
+    text: str = "",
+    error: str = "",
+}
+
+pub fn Sheet.new() -> Sheet {
+    Sheet { cells: Map.new(), cache: Map.new(), reverse: Map.new(), deps: Map.new() }
+}
+
+priv fn upper(c: u8) -> u8 {
+    if c >= 97 && c <= 122 { c - 32 } else { c }
+}
+
+priv fn letter(c: u8) -> bool { upper(c) >= 65 && upper(c) <= 90 }
+priv fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+// Row-major keys use a fixed 16,384-column stride, independent of sheet edits.
+priv fn address(s: str) -> u64 fails { Fault } {
+    let i: u64 = 0
+    let col: u64 = 0
+    while i < s.len() && letter(s.byte(i)) {
+        col = col * 26 + upper(s.byte(i)).to_u64() - 64
+        if col > 16384 { fail Fault { code: "#REF!" } }
+        i += 1
+    }
+    if col == 0 || i == s.len() || s.byte(i) == 48 { fail Fault { code: "#REF!" } }
+    let row: u64 = 0
+    while i < s.len() {
+        if !digit(s.byte(i)) { fail Fault { code: "#REF!" } }
+        row = row * 10 + s.byte(i).to_u64() - 48
+        if row > 1048576 { fail Fault { code: "#REF!" } }
+        i += 1
+    }
+    (row - 1) * 16384 + col - 1
+}
+
+pub fn Sheet.set(mut sheet: Sheet, name: str, raw: str) fails { Fault } {
+    let id = address(name)?
+    if (sheet.cells.get(id) ?? "") != raw {
+        if raw.is_empty() { let _ = sheet.cells.remove(id) }
+        else { sheet.cells.insert(id, raw.clone()) }
+        if !sheet.cache.is_empty() || !sheet.reverse.is_empty() { invalidate(mut sheet, id) }
+    }
+    sheet.rows = std.num.max(sheet.rows, id / 16384 + 1)
+    sheet.cols = std.num.max(sheet.cols, id % 16384 + 1)
+}
+
+priv fn number(n: f64) -> Value {
+    if !std.f64.is_finite(n) { return Value { error: "#NUM!" } }
+    Value { numeric: true, number: n }
+}
+
+priv fn evaluate(mut sheet: Sheet, id: u64, depth: u64) -> Value {
+    if sheet.cache.lookup(id) is .Some(v) { return v }
+    if depth > 128 { return Value { error: "#DEPTH!" } }
+    let raw = sheet.cells.get(id) ?? ""
+    if raw.is_empty() { return Value {} }
+    // A second visit before completion is a back edge in the formula graph.
+    sheet.cache.insert(id, Value { error: "#CYCLE!" })
+    let parent = sheet.active
+    sheet.active = id
+    let result = Value {}
+    if raw.starts_with("@") {
+        let formula = visicalc_expression(raw)
+        result = calculate(mut sheet, formula, 0, depth)
+    } else if raw.starts_with("=") || raw.starts_with("+") {
+        result = calculate(mut sheet, raw, 1, depth)
+    } else if raw.starts_with("'") {
+        result = string_value(raw[1..].clone())
+    } else if uppercase(raw) == "TRUE" || uppercase(raw) == "FALSE" {
+        result = logical(uppercase(raw) == "TRUE")
+    } else if raw.ends_with("%") {
+        result = try { number(std.num.parse_f64(raw[..raw.len()-1])? / 100.0) } catch { std.Malformed { .. } => string_value(raw) }
+    } else {
+        result = try { number(std.num.parse_f64(raw)?) } catch { std.Malformed { .. } => string_value(raw) }
+    }
+    sheet.active = parent
+    sheet.cache.insert(id, result.clone())
+    result
+}
+
+priv fn calculate(mut sheet: Sheet, raw: str, start: u64, depth: u64) -> Value {
+    let at = start
+    try {
+        let n = expr(mut sheet, raw, mut at, 0, depth + 1)?
+        skip(raw, mut at)
+        if at == raw.len() { if blank(n) { number(0.0) } else { n } } else { Value { error: "#PARSE!" } }
+    } catch { Fault { code } => Value { error: code } }
+}
+
+priv fn display(v: Value) -> str {
+    if !v.error.is_empty() { return v.error.clone() }
+    if v.logical { return if v.number != 0.0 { "TRUE" } else { "FALSE" } }
+    if !v.numeric { return v.text.clone() }
+    let text = "${v.number}"
+    if text.ends_with(".0") { return text[..text.len() - 2].clone() }
+    text
+}
+
+pub fn Sheet.get(mut sheet: Sheet, name: str) -> str fails { Fault } {
+    display(evaluate(mut sheet, address(name)?, 0))
+}
+
+pub fn Sheet.eval(mut sheet: Sheet, expression: str) -> str {
+    if expression.starts_with("@") { return display(calculate(mut sheet,visicalc_expression(expression),0,0)) }
+    display(calculate(mut sheet,expression,if expression.starts_with("=") { 1 } else { 0 },0))
+}
+
+priv fn visicalc_expression(expression: str) -> str {
+    let parts = expression[1..].clone().split("\"")
+    let output = ""
+    for i in 0..parts.len() {
+        if i > 0 { output.push("\"") }
+        if i % 2 == 0 { output.push(parts[i].replace("...",":")) }
+        else { output.push(parts[i]) }
+    }
+    output
+}

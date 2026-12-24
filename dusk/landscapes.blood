@@ -1,0 +1,123 @@
+namespace dusk
+
+priv fn aurora(x: u64, y: u64, seed: u64) -> str {
+    let n = noise(x, y, seed)
+    // Each grove has its own treeline. Branches widen in tiers.
+    for layer in 0..3 {
+        let p = x + layer * 17
+        let w = 9 - layer * 2
+        let tree = noise(p / (2 * w), layer, seed)
+        let base = 97 - layer * 9
+        let tip = base - 12 - tree % (25 - layer * 7) - gap(x, 80) / 4
+        if y >= tip {
+            let h = y - tip
+            let d = gap(p % (2 * w), w)
+            if y >= base || d == 0 || d * 5 + (h % 7) * 2 <= h + n % 6 {
+                if layer == 0 { return "5 11 30" }
+                if layer == 1 { return "14 32 61" }
+                return "29 62 89"
+            }
+        }
+    }
+    let ridge = 42 + wave(x, 24, 23, seed) + wave(x, 6, 6, seed)
+    if y >= ridge {
+        if y < ridge + 2 + n % 3 { return "160 208 224" }
+        if wave(x + 3, 24, 23, seed) > wave(x, 24, 23, seed) { return "65 109 149" }
+        return "44 77 120"
+    }
+    if n % 97 == 0 { return "227 255 248" }
+    let fold = 15 + wave(x, 35, 27, seed) + wave(x, 10, 8, seed)
+    let dist = gap(y, fold)
+    let light = if y <= fold { dist } else { dist * 4 }
+    let glow = if light < 26 { (26 - light) * (6 + noise(x, 0, seed) % 4) } else { 0 }
+    "${8 + glow / 3} ${13 + y + glow * 3 / 4} ${48 + y + glow / 2}"
+}
+
+priv fn city(x: u64, y: u64, seed: u64) -> str {
+    if y >= 74 {
+        let r = noise(x / 4, y, seed)
+        let p = (x + r % 6) / 11
+        if r % 7 < 3 {
+            if p % 3 == 0 { return "239 55 142" }
+            if p % 3 == 1 { return "41 186 208" }
+            return "112 59 178"
+        }
+        return "22 17 55"
+    }
+    for layer in 0..3 {
+        let w = 12 - layer * 3
+        let p = x + layer * 19
+        let k = noise(p / w, layer, seed)
+        let u = p % w
+        let roof = 67 - layer * 7 - k % (46 - layer * 13)
+        if u == w / 2 && y + 9 >= roof && y < roof {
+            if y + 9 == roof { return "255 75 105" }
+            return "36 23 61"
+        }
+        if y >= roof && u < w - 1 {
+            if layer == 2 { return "120 56 128" }
+            if u == 0 && k % 3 == 0 { return "252 67 158" }
+            if u % 3 != 0 && (y - roof) % 4 == 2 && noise(p / 3, y, seed) % 3 != 0 {
+                if k % 2 == 0 { return "64 227 241" }
+                return "255 169 107"
+            }
+            if layer == 1 { return "65 37 103" }
+            return "20 15 49"
+        }
+    }
+    let dx = gap(x, 35 + seed % 90)
+    let dy = gap(y, 26)
+    if dx * dx + dy * dy < 289 { return "255 216 164" }
+    if noise(x, y, seed) % 83 == 0 { return "252 224 248" }
+    "${50 + y * 3} ${22 + y} ${94 + y}"
+}
+
+priv fn orbit(x: u64, y: u64, seed: u64) -> str {
+    let n = noise(x, y, seed)
+    let cx = 52 + seed % 56
+    let dx = gap(x, cx)
+    let dy = gap(y, 32)
+    let tilt = y + x / 4
+    let axis = 32 + cx / 4
+    let d = gap(tilt, axis)
+    let ring = dx * dx + 28 * d * d
+    let dust = (ring > 1340 && ring < 2250) || (ring > 2450 && ring < 2700)
+    if dust && tilt >= axis { return "255 220 151" }
+    if dx * dx + dy * dy <= 529 {
+        let band = (tilt + dx * dx / 80) % 13
+        if x + y / 2 > cx + 23 { return "134 54 79" }
+        if band < 3 { return "255 172 103" }
+        if band == 5 { return "245 106 77" }
+        return "255 138 83"
+    }
+    if dust { return "211 130 106" }
+    for layer in 0..3 {
+        let ridge = 90 - layer * 9 - wave(x, 32, 13, seed + layer)
+        if y >= ridge {
+            if layer == 0 { return "42 19 48" }
+            if layer == 1 { return "113 40 65" }
+            return "198 69 63"
+        }
+    }
+    if y < 45 && n % 73 == 0 { return "255 235 209" }
+    "${21 + y * 3} ${12 + y} ${55 + y / 2}"
+}
+
+priv fn sample(x: u64, y: u64, seed: u64, scene: str) -> str {
+    if scene == "aurora" { return aurora(x, y, seed) }
+    if scene == "city" { return city(x, y, seed) }
+    if scene == "orbit" { return orbit(x, y, seed) }
+    pixel(x, y, seed)
+}
+
+test "city ends at the waterline" {
+    assert city(0, 74, 57) == "22 17 55" || city(0, 74, 57) == "239 55 142"
+}
+
+test "foreground pines reach the bottom" {
+    assert aurora(9, 95, 57) == "5 11 30"
+}
+
+test "planet rings cross in front" {
+    assert orbit(53, 40, 57) == "255 220 151"
+}

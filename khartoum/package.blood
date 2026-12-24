@@ -1,0 +1,6 @@
+Package {
+    name: "khartoum"
+    version: "0.1.0"
+    entry: "khartoum.main"
+    ffi: Ffi { symbols: ["recalculate", "play_macro", "kh_sheet_request"] }
+}

@@ -1,0 +1,162 @@
+namespace vault
+
+// A stream key's value is the last generated ID, including after XDEL or
+// trimming to zero. Entries and their ordered binary fields live in separate
+// catalog tables so ordinary SQL can read the same durable observations.
+priv struct StreamTrim {
+    by_id: bool = false,
+    cutoff: str = "",
+    keep: i64 = -1,
+    limit: i64 = -1,
+}
+priv fn parse_trim(r:Command,mut pos:u64) -> StreamTrim fails { Fault } {
+    let n=r.args.len()
+    if pos>=n { fail syntax() }
+    let kind=lower(arg(r,pos))
+    if kind!="minid" && kind!="maxlen" { fail syntax() }
+    pos+=1
+    if pos>=n { fail syntax() }
+    let approx=arg(r,pos)=="~"
+    if approx || arg(r,pos)=="=" { pos+=1 }
+    if pos>=n { fail syntax() }
+    let trim=StreamTrim {by_id:kind=="minid"}
+    if trim.by_id {
+        trim.cutoff=stream_sort_id(stream_id(arg(r,pos))?)
+    } else {
+        trim.keep=integer_arg(r,pos)?
+        if trim.keep<0 { fail redis_fault("MAXLEN must be nonnegative") }
+    }
+    pos+=1
+    if pos<n && lower(arg(r,pos))=="limit" {
+        if !approx || pos+1>=n { fail syntax() }
+        let cap=integer_arg(r,pos+1)?
+        if cap<0 { fail number_error() }
+        if cap>0 { trim.limit=cap }
+        pos+=2
+    }
+    trim
+}
+priv fn stream_size(mut db:bsqlite.Database,key:str) -> i64 needs { std.sys.Fs } fails { Fault } {
+    let size=read_db(mut db,"SELECT COUNT(*) FROM stream_entries WHERE key=?",[sql_text(key)])?
+    cell_int(size.rows[0].vals[0])
+}
+priv fn trim_stream(mut db:bsqlite.Database,key:str,trim:StreamTrim) -> i64 needs { std.sys.Fs } fails { Fault } {
+    // Exact trimming also satisfies the approximate option. LIMIT bounds
+    // the work done by one trimming call.
+    let n=trim.limit
+    let sql="DELETE FROM stream_entries WHERE id IN (SELECT id FROM stream_entries WHERE key=?"
+    let params:Vec<bsqlite.OwnedVal>=[sql_text(key)]
+    if trim.by_id {
+        sql.push(" AND sort_id<?")
+        params.push(sql_text(trim.cutoff))
+    } else {
+        let extra=stream_size(mut db,key)?-trim.keep
+        if extra<=0 { return 0 }
+        if n<0 || n>extra { n=extra }
+    }
+    sql.push(" ORDER BY sort_id LIMIT ?)")
+    params.push(sql_int(n))
+    write_db(mut db,sql,params)?
+}
+priv fn stream_last(mut db:bsqlite.Database,key:str) -> StreamId needs { std.sys.Fs } fails { Fault } {
+    let last=string_value(mut db,key)?
+    if last.is_empty() { return StreamId {} }
+    stream_id(std.text.from_utf8_slice(last) ?? { fail io_fault() })?
+}
+priv fn append_entry(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let i:u64=2
+    let n=r.args.len()
+    let only_existing=false
+    let trim:Option<StreamTrim>=.None
+    while i<n {
+        let flag=lower(arg(r,i))
+        if flag=="nomkstream" {
+            only_existing=true
+            i+=1
+        } else if flag=="maxlen" || flag=="minid" {
+            if trim.is_some() { fail syntax() }
+            trim=.Some(parse_trim(r,mut i)?)
+        } else { break }
+    }
+    if i+3>n || (n-i)%2==0 { fail syntax() }
+    if info.kind.is_empty() && only_existing { return reply_nil() }
+    let prior=stream_last(mut db,key)?
+    let id=new_stream_id(arg(r,i),now,prior)?
+    let text=stream_id_str(id)
+    if info.kind.is_empty() { create_collection(mut db,key,"stream")? }
+    let _=write_db(mut db,"UPDATE kv SET value=? WHERE key=?",[sql_bytes(text),sql_text(key)])?
+    let _=write_db(mut db,"INSERT INTO stream_entries(key,entry_id,sort_id) VALUES(?,?,?)",[sql_text(key),sql_text(text),sql_text(stream_sort_id(id))])?
+    let entry=db.last_insert_rowid()
+    let _=write_db(mut db,"INSERT INTO stream_stats(key,added) VALUES(?,1) ON CONFLICT(key) DO UPDATE SET added=added+1",[sql_text(key)])?
+    i+=1
+    let index:i64=0
+    while i<n {
+        let _=write_db(mut db,"INSERT INTO stream_fields(entry,ordinal,field,value) VALUES(?,?,?,?)",
+            [sql_int(entry),sql_int(index),sql_bytes(r.args[i]),sql_bytes(r.args[i+1])])?
+        i+=2
+        index+=1
+    }
+    if trim is .Some(rule) { let _=trim_stream(mut db,key,rule)? }
+    touch_key(mut db,key)?
+    reply_bulk(text)
+}
+priv fn stream_rows(mut db:bsqlite.Database,key:str,range:StreamRange) -> bsqlite.RowSet needs { std.sys.Fs } fails { Fault } {
+    let sql="SELECT id,entry_id FROM stream_entries WHERE key=? AND sort_id"
+    sql.push(if range.left {">?"} else {">=?"})
+    sql.push(if range.right {" AND sort_id<?"} else {" AND sort_id<=?"})
+    sql.push(if range.desc {" ORDER BY sort_id DESC LIMIT ?"} else {" ORDER BY sort_id LIMIT ?"})
+    read_db(mut db,sql,[sql_text(key),sql_text(range.start),sql_text(range.stop),sql_int(range.limit)])?
+}
+priv fn stream_field_reply(mut db:bsqlite.Database,entry:i64,mut out:std.bytes.Bytes) needs { std.sys.Fs } fails { Fault } {
+    let fields=read_db(mut db,"SELECT field,value FROM stream_fields WHERE entry=? ORDER BY ordinal",[sql_int(entry)])?
+    out.push_str("*${fields.len()*2}\r\n")
+    for field in fields.rows {
+        append_bulk(mut out,cell_bytes(field.vals[0]))
+        append_bulk(mut out,cell_bytes(field.vals[1]))
+        if out.len()>MAX_OBJECT { fail redis_fault("stream response exceeds 64 MiB, use COUNT") }
+    }
+}
+priv fn stream_reply(mut db:bsqlite.Database,rows:bsqlite.RowSet) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let out=reply_array(rows.len())
+    for row in rows.rows {
+        out.push_str("*2\r\n")
+        append_bulk(mut out,cell_text(row.vals[1]))
+        stream_field_reply(mut db,cell_int(row.vals[0]),mut out)?
+    }
+    out
+}
+priv fn stream_command(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    require_kind(info,"stream")?
+    if r.op=="xpending" || r.op=="xack" || r.op=="xclaim" || r.op=="xautoclaim" {
+        return pending_command(mut db,r,key,now)?
+    }
+    if r.op=="xadd" { return append_entry(mut db,r,key,info,now)? }
+    if r.op=="xlen" { return reply_num(stream_size(mut db,key)?) }
+    if r.op=="xrange" || r.op=="xrevrange" {
+        let rows=stream_rows(mut db,key,stream_range(r)?)?
+        return stream_reply(mut db,rows)?
+    }
+    let count:i64=0
+    if r.op=="xtrim" {
+        let pos:u64=2
+        let trim=parse_trim(r,mut pos)?
+        if pos!=r.args.len() { fail syntax() }
+        count=trim_stream(mut db,key,trim)?
+    } else if r.op=="xdel" {
+        let high=StreamId {}
+        for i in 2..r.args.len() {
+            let id=stream_id(arg(r,i))?
+            let n=write_db(mut db,"DELETE FROM stream_entries WHERE key=? AND sort_id=?",[sql_text(key),sql_text(stream_sort_id(id))])?
+            count+=n
+            if n>0 && stream_after(id,high) { high=id }
+        }
+        if count>0 {
+            let prior=stream_stats(mut db,key)?
+            if stream_after(high,stream_id(prior.deleted)?) {
+                let _=write_db(mut db,"UPDATE stream_stats SET max_deleted=? WHERE key=?",[sql_text(stream_id_str(high)),sql_text(key)])?
+            }
+        }
+    } else { fail syntax() }
+    if count>0 { touch_key(mut db,key)? }
+    reply_num(count)
+}

@@ -1,0 +1,14 @@
+.toolchain/
+__pycache__/
+*.py[cod]
+/release/
+.venv/
+.client-tests/
+
+# Machine-local configuration and private design notes
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+/khartoum/design/BOARD.local.md

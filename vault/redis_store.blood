@@ -1,0 +1,132 @@
+namespace vault
+
+priv struct KeyInfo { kind:str="", expires:i64=0 }
+
+// Revisions survive deletion, so WATCH detects a delete followed by a
+// recreation with identical bytes as well as mutations through HTTP.
+priv fn touch_key(mut db:bsqlite.Database,key:str) needs { std.sys.Fs } fails { Fault } {
+    let _=write_db(mut db,"INSERT INTO key_versions(key,revision) VALUES(?,1) ON CONFLICT(key) DO UPDATE SET revision=revision+1",[sql_text(key)])?
+}
+priv fn revision(mut db:bsqlite.Database,key:str) -> i64 needs { std.sys.Fs } fails { Fault } {
+    let result=read_db(mut db,"SELECT revision FROM key_versions WHERE key=?",[sql_text(key)])?
+    if result.is_empty() { 0 } else { cell_int(result.rows[0].vals[0]) }
+}
+priv fn expire_due(mut db:bsqlite.Database,now:i64) needs { std.sys.Fs } fails { Fault } {
+    let expired=read_db(mut db,"SELECT key FROM kv WHERE expires_ms>0 AND expires_ms<=?",[sql_int(now)])?
+    if expired.is_empty() { return }
+    for row in expired.rows { touch_key(mut db,cell_text(row.vals[0]))? }
+    let _=write_db(mut db,"DELETE FROM kv WHERE expires_ms>0 AND expires_ms<=?",[sql_int(now)])?
+}
+priv fn key_info(mut db:bsqlite.Database,key:str) -> KeyInfo needs { std.sys.Fs } fails { Fault } {
+    let rows=read_db(mut db,"SELECT kind,expires_ms FROM kv WHERE key=?",[sql_text(key)])?
+    if rows.is_empty() { return KeyInfo {} }
+    KeyInfo {kind:cell_text(rows.rows[0].vals[0]),expires:cell_int(rows.rows[0].vals[1])}
+}
+priv fn string_value(mut db:bsqlite.Database,key:str) -> Vec<u8> needs { std.sys.Fs } fails { Fault } {
+    let rows=read_db(mut db,"SELECT value FROM kv WHERE key=?",[sql_text(key)])?
+    if rows.is_empty() { return [] }
+    cell_bytes(rows.rows[0].vals[0])
+}
+priv fn delete_key(mut db:bsqlite.Database,key:str) -> i64 needs { std.sys.Fs } fails { Fault } {
+    let n=write_db(mut db,"DELETE FROM kv WHERE key=?",[sql_text(key)])?
+    if n>0 { touch_key(mut db,key)? }
+    n
+}
+priv fn write_string(mut db:bsqlite.Database,key:str,value:[u8],expires:i64) needs { std.sys.Fs } fails { Fault } {
+    if value.len>MAX_BULK { fail redis_fault("value exceeds 8 MiB") }
+    // REPLACE must remove any collection of the same name.
+    let _=write_db(mut db,"DELETE FROM kv WHERE key=?",[sql_text(key)])?
+    let _=write_db(mut db,"INSERT INTO kv(key,value,expires_ms) VALUES(?,?,?)",[sql_text(key),sql_bytes(value),sql_int(expires)])?
+    touch_key(mut db,key)?
+}
+priv fn set_expiry(mut db:bsqlite.Database,key:str,expiry:i64) needs { std.sys.Fs } fails { Fault } {
+    let _=write_db(mut db,"UPDATE kv SET expires_ms=? WHERE key=?",[sql_int(expiry),sql_text(key)])?
+    touch_key(mut db,key)?
+}
+priv fn time_target(unit:str,n:i64,now:i64) -> i64 fails { Fault } {
+    let ms=if unit=="ex" || unit=="exat" { std.i64.checked_mul(n,1000) ?? { fail number_error() } } else { n }
+    if unit=="exat" || unit=="pxat" { return ms }
+    std.i64.checked_add(now,ms) ?? { fail number_error() }
+}
+priv fn ttl_command(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let op=r.op
+    let old=info.expires
+    if op=="ttl" || op=="pttl" {
+        if info.kind.is_empty() { return reply_num(-2) }
+        if old==0 { return reply_num(-1) }
+        let delta=old-now
+        return reply_num(if op=="ttl" { (delta+500)/1000 } else { delta })
+    }
+    if op=="persist" {
+        if old==0 { return reply_bool(false) }
+        set_expiry(mut db,key,0)?
+        return reply_bool(true)
+    }
+    let unit=if op=="expire" {"ex"} else if op=="pexpire" {"px"} else if op=="expireat" {"exat"} else {"pxat"}
+    let expiry=time_target(unit,integer_arg(r,2)?,now)?
+    if r.args.len()==4 {
+        let mode=lower(arg(r,3))
+        if mode!="nx" && mode!="xx" && mode!="lt" && mode!="gt" { fail syntax() }
+        if (mode=="nx" && old!=0) || (mode=="xx" && old==0) || (mode=="lt" && old!=0 && expiry>=old) || (mode=="gt" && (old==0 || expiry<=old)) { return reply_num(0) }
+    }
+    if info.kind.is_empty() { return reply_num(0) }
+    if expiry<=now { let _=delete_key(mut db,key)? }
+    else { set_expiry(mut db,key,expiry)? }
+    reply_num(1)
+}
+priv fn rename_key(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let dest=key_arg(r,2)?
+    let nx=r.op=="renamenx"
+    if info.kind.is_empty() { fail redis_fault("no such key") }
+    if nx && !key_info(mut db,dest)?.kind.is_empty() { return reply_num(0) }
+    if key!=dest {
+        let _=delete_key(mut db,dest)?
+        let _=write_db(mut db,"INSERT INTO kv(key,kind,value,expires_ms) SELECT ?,kind,value,expires_ms FROM kv WHERE key=?",[sql_text(dest),sql_text(key)])?
+        let _=write_db(mut db,"UPDATE members SET key=? WHERE key=?",[sql_text(dest),sql_text(key)])?
+        if info.kind=="stream" {
+            let _=write_db(mut db,"UPDATE stream_entries SET key=? WHERE key=?",[sql_text(dest),sql_text(key)])?
+            let _=write_db(mut db,"UPDATE stream_groups SET key=? WHERE key=?",[sql_text(dest),sql_text(key)])?
+            let _=write_db(mut db,"UPDATE stream_stats SET key=? WHERE key=?",[sql_text(dest),sql_text(key)])?
+        }
+        touch_key(mut db,dest)?
+        let _=delete_key(mut db,key)?
+    }
+    if nx { reply_num(1) } else { reply_ok() }
+}
+
+priv fn multi_value(mut db:bsqlite.Database,r:Command) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let n=r.args.len()
+    let op=r.op
+    if op=="mset" || op=="msetnx" {
+        let i:u64=1
+        if op=="msetnx" {
+            while i<n {
+                if !key_info(mut db,key_arg(r,i)?)?.kind.is_empty() { return reply_num(0) }
+                i+=2
+            }
+            i=1
+        }
+        while i<n {
+            write_string(mut db,key_arg(r,i)?,r.args[i+1],0)?
+            i+=2
+        }
+        return if op=="msetnx" { reply_num(1) } else { reply_ok() }
+    }
+    let total:i64=0
+    let out=reply_array(n-1)
+    for i in 1..n {
+        let key=key_arg(r,i)?
+        if op=="del" || op=="unlink" { total+=delete_key(mut db,key)? }
+        else {
+            let info=key_info(mut db,key)?
+            if op=="exists" {
+                if !info.kind.is_empty() { total+=1 }
+            } else if info.kind=="string" {
+                let val=string_value(mut db,key)?
+                append_bulk(mut out,val)
+            } else { out.push_str("$$-1\r\n") }
+        }
+        if out.len()>MAX_OBJECT { fail redis_fault("response exceeds 64 MiB") }
+    }
+    if op=="mget" { out } else { reply_num(total) }
+}

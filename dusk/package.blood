@@ -1,0 +1,5 @@
+Package {
+    name: "dusk"
+    version: "0.1.0"
+    entry: "dusk.main"
+}

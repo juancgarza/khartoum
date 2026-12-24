@@ -1,0 +1,76 @@
+namespace khartoum
+
+pub fn Region.width(r: Region) -> u64 { r.right - r.left + 1 }
+pub fn Region.height(r: Region) -> u64 { r.bottom - r.top + 1 }
+pub fn Region.size(r: Region) -> u64 { r.width() * r.height() }
+pub fn Region.key(r: Region, i: u64) -> u64 {
+    (r.top + i / r.width()) * 16384 + r.left + i % r.width()
+}
+
+priv fn parse_region(text: str) -> Region fails { Fault } {
+    let parts = text.replace("$$", "").split(":")
+    if parts.len() > 2 || parts.len() == 0 { fail Fault { code: "#REF!" } }
+    let a = parts[0].trim()
+    let b = parts[parts.len() - 1].trim()
+    if a.is_empty() || b.is_empty() { fail Fault { code: "#REF!" } }
+    if parts.len() == 2 {
+        if letter(a.byte(a.len()-1)) && letter(b.byte(b.len()-1)) {
+            a = "${a}1"
+            b = "${b}1048576"
+        } else if digit(a.byte(0)) && digit(b.byte(0)) {
+            a = "A$a"
+            b = "XFD$b"
+        }
+    }
+    let first = address(a)?
+    let last = address(b)?
+    Region {
+        left: std.num.min(first % 16384, last % 16384),
+        right: std.num.max(first % 16384, last % 16384),
+        top: std.num.min(first / 16384, last / 16384),
+        bottom: std.num.max(first / 16384, last / 16384),
+    }
+}
+
+// An operand can be a literal, expression, or a range. Track a range once,
+// then visit the values in row-major order without materializing the grid.
+priv struct Operand {
+    range: bool = false,
+    area: Region = Region { left: 0, right: 0, top: 0, bottom: 0 },
+    value: Value = Value {},
+}
+
+
+priv fn watch_region(mut sheet: Sheet, area: Region) {
+    watch(mut sheet, area.key(0), area.key(area.size() - 1))
+}
+
+priv fn operand(mut sheet: Sheet, arg: str, depth: u64) -> Operand fails { Fault } {
+    if sheet.scope > 0 {
+        let slot = bound_name(sheet,uppercase(arg))
+        if slot > 0 && sheet.bindings[slot-1].body.is_empty() { return sheet.bindings[slot-1].source.clone() }
+    }
+    if ref_call(arg) {
+        let addr = resolve_region(mut sheet, arg, depth)?
+        if addr.size() > 1048576 { fail Fault { code: "#SIZE!" } }
+        watch_region(mut sheet, addr)
+        return Operand { range: true, area: addr }
+    }
+    if (try parse_region(arg)) is .Ok(area) {
+        if area.size() > 1048576 { fail Fault { code: "#SIZE!" } }
+        watch_region(mut sheet, area)
+        return Operand { range: true, area }
+    }
+    Operand { value: scalar(mut sheet, arg, depth)? }
+}
+
+priv fn item(mut sheet: Sheet, src: Operand, i: u64, depth: u64) -> Value {
+    if src.range { return evaluate(mut sheet, src.area.key(i), depth) }
+    src.value.clone()
+}
+
+priv fn fetch(mut sheet: Sheet, src: Operand, i: u64, depth: u64) -> Value fails { Fault } {
+    let v = item(mut sheet, src, i, depth)
+    if !v.error.is_empty() { fail Fault { code: v.error } }
+    v
+}

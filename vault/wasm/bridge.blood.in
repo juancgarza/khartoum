@@ -1,0 +1,72 @@
+namespace vault
+
+// A freestanding WebAssembly call owns a private memory database. The
+// input is a regular SQLite image. Only a successful commit returns a new
+// image, so retrying with a larger output buffer cannot duplicate a write.
+priv fn workbook_query(seed:[u8],input:[u8],image:[u8],op:u32,now_ns:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    if seed.len!=16 || input.len>16777216 || image.len>33554432 { fail Fault {detail:"Invalid parameters or oversized workbook database."} }
+    let key:[u8;16]=[0u8;16]
+    for i in 0..16 { key[i]=seed[i] }
+    let request=std.json.decode_value_bytes(input,12) ?? { fail Fault {detail:"Invalid request JSON."} }
+    let response=std.bytes.Bytes.new()
+    {
+        let db=match (try bsqlite.Database.open_memory_with_key(image,.Exclusive,std.crypto.SipKey.from_bytes(key))) {
+            .Ok(handle) => handle,
+            .Err(e) => { fail sql_error(e) },
+        }
+        defer bsqlite.Database.close(move db)
+        script(mut db,"PRAGMA foreign_keys=ON")?
+        let result=match op {
+            0 => db_request(mut db,request,false,now_ns)?,
+            1 => db_request(mut db,request,true,now_ns)?,
+            2 => upload_table(mut db,request,now_ns)?,
+            3 => db_schema(mut db)?,
+            4 => {
+                if image.len==0 { fail Fault {detail:"Choose a SQLite file."} }
+                verify_sqlite(mut db)?
+                db_schema(mut db)?
+            },
+            _ => { fail Fault {detail:"Unknown workbook database operation."} },
+        }
+        response.push_bytes(result.body)
+        response.push_byte(10)
+        if op==1 || op==2 {
+            if (try db.append_workbook_image(mut response)) is .Err(e) { fail sql_error(e) }
+        }
+    }
+    response
+}
+
+@export("vault_sql")
+pub fn vault_sql(seed:[u8],input:[u8],image:[u8],op:u32,now_ns:i64,mut output:[u8]) -> u32 {
+    provide { std.sys.Fs.Empty } {
+        let result=match (try workbook_query(seed,input,image,op,now_ns)) {
+            .Ok(data) => data,
+            .Err(e) => {
+                let err=std.bytes.Bytes.new()
+                err.push_bytes(json_error(e).body)
+                err.push_byte(10)
+                err
+            },
+        }
+        let n=result.len()
+        if n<=output.len {
+            let _=std.slice.copy_bytes(mut output,result.view_of())
+        }
+        n.to_u32()
+    }
+}
+
+test "a workbook carries the same SQLite bytes between independent calls" {
+    let seed="0123456789abcdef"
+    let response=provide { std.sys.Fs.Empty } {
+        workbook_query(seed,r#"{"statements":[{"sql":"CREATE TABLE prices(name TEXT, amount INTEGER)"},{"sql":"INSERT INTO prices VALUES(?,?)","params":["Boarding",420]}]}"#,"",1,0)?
+    }
+    let split=std.bytes.find(response,0,response.len(),"\n")
+    let image=response.view_range(split+1,response.len())
+    assert std.bytes.starts_with(image,"SQLite format 3\x00")
+    let query=provide { std.sys.Fs.Empty } {
+        workbook_query(seed,r#"{"sql":"SELECT name,amount*2 FROM prices"}"#,image,0,0)?
+    }
+    assert (query.to_str() ?? "").contains(r#"[["Boarding",840]]"#)
+}

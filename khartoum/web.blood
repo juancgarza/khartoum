@@ -1,0 +1,56 @@
+namespace khartoum
+
+// The caller supplies disjoint UTF-8 input and output buffers. Return required bytes.
+@export("recalculate")
+pub fn recalculate(input: [u8], script: [u8], mut output: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(input) ?? { return 0 }
+    let code = std.text.from_utf8_slice(script) ?? { return 0 }
+    let result = try {
+        let sheet = Sheet.from_tsv(text)?
+        if code.is_empty() {
+            sheet.to_tsv()?
+        } else {
+            let edited = automate(sheet, code, "")?
+            serialize(mut edited, true)?
+        }
+    } catch { Fault { code } => "\x01$code" }
+    if result.len() <= output.len() {
+        for i in 0..result.len() { output[i] = result.byte(i) }
+    }
+    result.len().to_u32()
+}
+
+extern service Worksheet {
+    fn execute(command: [u8], mut output: [u8]) -> u32 = "kh_sheet_request";
+}
+
+priv fn web_script(source: str) needs { Worksheet } fails { Fault } {
+    let vm = compile_script(source)?
+    let result = ""
+    let buf = std.bytes.Bytes.new()
+    buf.resize(32768, 0)
+    while true {
+        try {
+            let request = advance(mut vm, result)?
+            if request.is_empty() { break }
+            let bytes = std.bytes.of_str(request)
+            let count = Worksheet.execute(bytes, mut buf.slice_mut(0, 32768)).to_u64()
+            if count > buf.len() { fail Fault { code: "Result exceeds 32768 bytes" } }
+            result = std.text.from_utf8_slice(buf.view_of()[..count]) ?? { fail Fault { code: "Expected UTF-8" } }
+            if result.starts_with("\x01") { fail Fault { code: result[1..].clone() } }
+        } catch {
+            Fault { code } => { fail macro_error(vm.current_line, code) },
+        }
+    }
+}
+
+@export("play_macro")
+pub fn play_macro(input: [u8], mut output: [u8]) -> u32 needs { Worksheet } {
+    let source = std.text.from_utf8_slice(input) ?? { return 1 }
+    let response = try {
+        web_script(source)?
+        ""
+    } catch { Fault { code } => code }
+    for i in 0..std.num.min(response.len(), output.len()) { output[i] = response.byte(i) }
+    response.len().to_u32()
+}

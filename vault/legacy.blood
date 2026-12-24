@@ -1,0 +1,72 @@
+namespace vault
+
+// Original Vault HTTP keys share exactly the same revisions, expiration
+// and string bytes as Redis. No network write occurs under the database lock.
+priv fn read_keys(mut db:bsqlite.Database,req:Http,body:[u8]) -> Response needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    let key=req.path[1..].clone()
+    let get=req.method=="GET" || req.method=="HEAD"
+    let now=millis_now()
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    expire_due(mut db,now)?
+    let response=Response {}
+    if get && key.is_empty() {
+        let rows=read_db(mut db,"SELECT key FROM kv ORDER BY key",[])?
+        let names=""
+        for row in rows.rows {
+            let name=cell_text(row.vals[0])
+            if valid(name) { names.push("$name\n") }
+        }
+        response=message(200,names,"text/plain; charset=utf-8")
+    } else if !valid(key) { fail Fault {detail:"Invalid key."} }
+    else if get {
+        let info=key_info(mut db,key)?
+        if info.kind.is_empty() { response.status=404 }
+        else if info.kind!="string" { fail Fault {status:409,kind:"WRONGTYPE",detail:"This key contains a collection."} }
+        else {
+            response.body=string_value(mut db,key)?
+            if info.expires>0 { response.headers="X-Vault-TTL-Ms: ${info.expires-now}\r\n" }
+        }
+    } else if req.method=="PUT" && (req.chunked || req.headers.contains("content-length")) {
+        let expiry:i64=0
+        if req.headers.contains("x-vault-ttl-ms") {
+            let ms=std.num.parse_i64(header(req,"x-vault-ttl-ms")) ?? 0
+            if ms<=0 { fail Fault {detail:"Use a positive expiration in milliseconds."} }
+            expiry=time_target("px",ms,now)?
+        }
+        write_string(mut db,key,body,expiry)?
+    } else if req.method=="DELETE" {
+        response.status=if delete_key(mut db,key)?>0 {204} else {404}
+    } else { fail bad_method() }
+    script(mut db,"COMMIT")?
+    response
+}
+
+// A browser may be showing stale assignments. Check any requested owner
+// inside the same transaction as the acknowledgement.
+priv fn ack_owner(payload:std.json.Value,op:str) -> str fails { Fault } {
+    let guard=payload.get("expectedConsumer") ?? { return "" }
+    if guard is .Str { value } {
+        if op=="xack" && !value.is_empty() && value.len()<=1024 && !value.contains("\x00") { return value.clone() }
+    }
+    fail redis_fault("expectedConsumer requires XACK and a valid consumer name")
+}
+
+// Send one stateless Redis command as JSON. The response is RESP2 so binary
+// values and nil, integer, array and string replies remain distinct.
+priv fn redis_http(mut db:bsqlite.Database,payload:std.json.Value) -> Response needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    let params=sql_params(payload.get("args") ?? std.json.Value.Null)?
+    if params.is_empty() || params.len()>4096 { fail syntax() }
+    let args:Vec<Vec<u8>>=[]
+    for param in params {
+        let bytes=cell_bytes(param)
+        if bytes.len()>MAX_BULK { fail redis_fault("value exceeds 8 MiB") }
+        args.push(bytes)
+    }
+    let op=lower(std.text.from_utf8_slice(args[0]) ?? "")
+    if op=="watch" || op=="unwatch" || op=="multi" || op=="exec" || op=="discard" { fail redis_fault("use a persistent Redis connection for transactions") }
+    let expected_owner=ack_owner(payload,op)?
+    let conn=Connection {watching:Map.new()}
+    let data=redis_handle(mut db,mut conn,Command {op,args,expected_owner})?
+    Response {mime:"application/x-redis",body:std.bytes.Bytes.into_vec(move data)}
+}

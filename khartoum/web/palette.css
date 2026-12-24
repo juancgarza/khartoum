@@ -1,0 +1,95 @@
+/* Blood's red stamp and warm black, tuned for dense tables. Paper uses
+   the same geometry and contrast hierarchy. Print and files keep their own colors. */
+@font-face{font-family:OpenMono;src:url("fonts/openmono-regular-latin.woff2") format("woff2");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:OpenMono;src:url("fonts/openmono-bold-latin.woff2") format("woff2");font-style:normal;font-weight:500 900;font-display:swap}
+@font-face{font-family:Kinky;src:url("fonts/openmono-kinky-400.woff2") format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:Anton;src:url("fonts/anton.woff2") format("woff2");font-weight:400;font-display:swap}
+:root{
+  --mono:OpenMono,ui-monospace,"SF Mono",Consolas,monospace;
+  --display:Anton,Impact,"Arial Narrow",sans-serif;
+  --code:Kinky,var(--mono);
+  --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+  --paper:#f5f2eb;
+  --stamp:#ff4258;
+  --ground:#0a0a0a;
+  --surface:#101011;
+  --panel:#161617;
+  --raised:#1d1d1f;
+  --line:#303033;
+  --edge:#414145;
+  --strong:#f5f2eb;
+  --ink:#e3e1dd;
+  --muted:#a19fa0;
+  --quiet:#858385;
+  --accent:#ff5067;
+  --on-accent:#0a0a0a;
+  --select:#ff4258;
+  --pale:#35191e;
+  --hover:#242426;
+  --active:#451a23;
+  --warn:#ffcc83;
+  --danger:#ff948a;
+  --alert:#431d1b;
+  --positive:#9fdcc0;
+  --link:#9abaec;
+  --link-surface:#172536;
+  --cursor:#ff42581c;
+  --tint-line:#6d252d;
+  --shadow:#0007;
+  --veil:#0008;
+  --chart-a:#f03c54;
+  --chart-b:#786268;
+  --fill:#ff4258;
+  --chart-ink:#f6e6da;
+  --chart-c:#b481ff;
+  --chart-d:#ff9472;
+  --chart-e:#72737a;
+  --top:#0a0a0a;
+  --brand:#f02843;
+  color-scheme:dark;
+  accent-color:var(--accent);
+  background-color:var(--ground);
+  color:var(--ink);
+  font:14px var(--sans);
+  font-synthesis:style;
+  -webkit-font-smoothing:antialiased;
+}
+:root[data-theme="paper"]{
+  --ground:#efede7;
+  --surface:#fffefa;
+  --panel:#f5f3ee;
+  --raised:#fcfaf4;
+  --line:#dedbd5;
+  --edge:#cbc7be;
+  --strong:#100e0f;
+  --ink:#222020;
+  --muted:#635f5c;
+  --quiet:#746f6a;
+  --accent:#b71430;
+  --on-accent:#fff;
+  --select:#d31a36;
+  --pale:#fee6e7;
+  --hover:#ebe8e2;
+  --active:#ffd9df;
+  --warn:#a3530b;
+  --danger:#b4271b;
+  --alert:#fde4dd;
+  --positive:#196243;
+  --link:#225b9c;
+  --link-surface:#e6effe;
+  --cursor:#eb12380e;
+  --tint-line:#efaab6;
+  --shadow:#1d17132b;
+  --veil:#1c171544;
+  --chart-a:#d91636;
+  --chart-b:#e6acb4;
+  --chart-ink:#413036;
+  --chart-c:#7352a8;
+  --chart-d:#df7d37;
+  --chart-e:#a2a4ad;
+  --fill:#ba102a;
+  --top:#fffefa;
+  --brand:#d61131;
+  color-scheme:light;
+  background-color:var(--ground);
+}

@@ -1,0 +1,55 @@
+namespace vault
+
+// The demo directory belongs to a separate launch profile. Seed once, under
+// the same process lock as startup. Never mix a demo with an existing store.
+priv fn new_sample() -> bool needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
+    let catalog=std.sys.Fs.exists("objects/catalog.db")?
+    let database=std.sys.Fs.exists("objects/data.db")?
+    if std.sys.Fs.exists("objects/.khartoum-sample")? {
+        if !catalog || !database { fail Fault {detail:"Sample store is missing a database."} }
+        return false
+    }
+    let conflict=Fault {detail:"Start the demo in an unused directory."}
+    if catalog || database { fail conflict }
+    for entry in std.sys.Fs.list("objects")? {
+        if entry.name!=".lock" && entry.name!="blobs" { fail conflict }
+    }
+    if !std.sys.Fs.list("objects/blobs")?.is_empty() { fail conflict }
+    true
+}
+priv fn sample_resource(dir:str,name:str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.read_regular_bounded_nofollow("$dir/$name",1048576) ?? {
+        fail Fault {detail:"Cannot read sample data $name."}
+    }
+}
+priv fn sample_database(mut db:bsqlite.Database,dir:str) needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    let data=sample_resource(dir,"stable-sales.json")?
+    let table=std.json.decode_value_bytes(data,6) ?? { fail Fault {detail:"Invalid sample table."} }
+    let _=upload_table(mut db,table,std.time.wall_ns())?
+    script(mut db,"CREATE VIEW sales_totals AS SELECT region,product,units,price,ROUND(units*price,2) AS amount FROM stable_sales")?
+}
+priv fn sample_put(mut db:bsqlite.Database,path:str,bytes:[u8],mime:str) needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    let req=parse_head("PUT /s3/$path HTTP/1.1\r\nContent-Type: $mime\r\nx-amz-checksum-algorithm: SHA256")?
+    let _=s3_route(mut db,req,bytes)?
+}
+priv fn sample_catalog(mut db:bsqlite.Database,dir:str) needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    let _=create_bucket(mut db,"horse-sheets")?
+    let _=create_bucket(mut db,"stable-backups")?
+    let _=create_bucket(mut db,"training-data")?
+    let version=parse_head("PUT /s3/horse-sheets?versioning HTTP/1.1")?
+    let _=s3_route(mut db,version,"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")?
+    let events=parse_head("PUT /s3/horse-sheets?notification HTTP/1.1")?
+    let _=s3_route(mut db,events,"<NotificationConfiguration><QueueConfiguration><Id>khartoum</Id><Queue>arn:aws:sqs:local:000000000000:horse-sheets</Queue><Event>s3:ObjectCreated:*</Event><Event>s3:ObjectRemoved:*</Event></QueueConfiguration></NotificationConfiguration>")?
+    sample_put(mut db,"horse-sheets/receipts/May.csv","Category,Amount\nBoarding,1950\nFeed,720\n","text/csv")?
+    sample_put(mut db,"horse-sheets/receipts/June.csv","Category,Amount\nBoarding,1950\nFeed,860\n","text/csv")?
+    sample_put(mut db,"horse-sheets/Horses.csv",sample_resource(dir,"Horses.csv")?,"text/csv")?
+    sample_put(mut db,"horse-sheets/Inventory.csv",sample_resource(dir,"Inventory.csv")?,"text/csv")?
+    sample_put(mut db,"horse-sheets/Stable%20budget.khartoum",sample_resource(dir,"Stable-budget.khartoum")?,"application/json")?
+    sample_put(mut db,"horse-sheets/Expenses.csv",sample_resource(dir,"Expenses.csv")?,"text/csv")?
+    sample_put(mut db,"training-data/races.jsonl.gz",sample_resource(dir,"races.jsonl.gz")?,"application/gzip")?
+    let conn=Connection {watching:Map.new()}
+    let _=redis_handle(mut db,mut conn,line_command("HSET horse:khartoum age 8 stall 01 discipline Dressage"))?
+    let _=redis_handle(mut db,mut conn,line_command("RPUSH orders:open hay oats brushes"))?
+    let _=redis_handle(mut db,mut conn,line_command("SET stock:hay 32"))?
+    let _=redis_handle(mut db,mut conn,line_command("ZADD track:leaders 82 Juniper 78 Atlas"))?
+}

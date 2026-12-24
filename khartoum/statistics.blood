@@ -1,0 +1,152 @@
+namespace khartoum
+
+priv struct Stats {
+    n: u64 = 0,
+    present: u64 = 0,
+    empty: u64 = 0,
+    sum: f64 = 0.0,
+    product: f64 = 1.0,
+    low: f64 = 0.0,
+    high: f64 = 0.0,
+    mean: f64 = 0.0,
+    variance_sum: f64 = 0.0,
+    squares: f64 = 0.0,
+}
+
+priv fn include_number(mut stats: Stats, v: f64) {
+    if stats.n == 0 || v < stats.low { stats.low = v }
+    if stats.n == 0 || v > stats.high { stats.high = v }
+    stats.n += 1
+    stats.sum += v
+    stats.product *= v
+    stats.squares += v * v
+    let delta = v - stats.mean
+    stats.mean += delta / stats.n.to_f64()
+    stats.variance_sum += delta * (v - stats.mean)
+}
+
+priv fn summarize(op: str, s: Stats) -> Value fails { Fault } {
+    if op == "COUNT" { return number(s.n.to_f64()) }
+    if op == "COUNTBLANK" { return number(s.empty.to_f64()) }
+    if op == "COUNTA" { return number(s.present.to_f64()) }
+    if op == "MIN" { return number(s.low) }
+    if op == "MAX" { return number(s.high) }
+    if op == "PRODUCT" { return checked_number(if s.n == 0 { 0.0 } else { s.product })? }
+    if op == "SUMSQ" { return checked_number(s.squares)? }
+    if op == "AVERAGE" {
+        if s.n == 0 { fail Fault { code: "#DIV/0!" } }
+        return checked_number(s.sum / s.n.to_f64())?
+    }
+    if op.starts_with("VAR") || op.starts_with("STDEV") {
+        let offset: u64 = if op.ends_with(".P") || op == "VARP" || op == "STDEVP" { 0 } else { 1 }
+        if s.n <= offset { fail Fault { code: "#DIV/0!" } }
+        let variance = s.variance_sum / (s.n - offset).to_f64()
+        if op.starts_with("STDEV") { return checked_number(std.f64.sqrt(variance))? }
+        return checked_number(variance)?
+    }
+    checked_number(s.sum)?
+}
+
+priv fn sum_product(mut sheet: Sheet, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    let inputs: Vec<Operand> = []
+    for arg in args {
+        let src = operand(mut sheet, arg, depth)?
+        if !inputs.is_empty() && (inputs[0].area.width() != src.area.width() || inputs[0].area.height() != src.area.height()) {
+            fail Fault { code: "#VALUE!" }
+        }
+        inputs.push(src)
+    }
+    let total: f64 = 0.0
+    for i in 0..inputs[0].area.size() {
+        let product: f64 = 1.0
+        for src in inputs {
+            let v = fetch(mut sheet, src, i, depth)?
+            if !v.numeric { product = 0.0 }
+            else { product *= v.number }
+        }
+        total += product
+    }
+    checked_number(total)?
+}
+
+priv fn stats_function(mut sheet: Sheet, requested: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    count_args(args, 1, 255)?
+    if requested == "SUMPRODUCT" { return sum_product(mut sheet, args, depth)? }
+    let op = requested.clone()
+    let start: u64 = 0
+    let end = args.len()
+    if requested == "SUBTOTAL" {
+        count_args(args, 2, 255)?
+        let index = as_integer(scalar(mut sheet, args[0], depth)?)?
+        if index > 100 { index -= 100 }
+        let codes = ["AVERAGE","COUNT","COUNTA","MAX","MIN","PRODUCT","STDEV.S","STDEV.P","SUM","VAR.S","VAR.P"]
+        if index < 1 || index > 11 { fail Fault { code: "#VALUE!" } }
+        op = codes[index.to_u64() - 1].clone()
+        start = 1
+    }
+    let rank = op.starts_with("RANK")
+    let order = op == "MEDIAN" || op == "LARGE" || op == "SMALL" || op.starts_with("PERCENTILE")
+    if op == "COUNTBLANK" { count_args(args, 1, 1)? }
+    if order && op != "MEDIAN" { count_args(args, 2, 2)?
+        end = 1 }
+    let key: f64 = 0.0
+    let ascending = false
+    if rank {
+        count_args(args, 2, 3)?
+        key = as_number(scalar(mut sheet, args[0], depth)?)?
+        ascending = optional_number(mut sheet, args, 2, 0.0, depth)? != 0.0
+        start = 1
+        end = 2
+    }
+    let pos: u64 = 1
+    let found = false
+    let stats = Stats {}
+    let values: Vec<f64> = []
+    for j in start..end {
+        let src = operand(mut sheet, args[j], depth)?
+        for i in 0..src.area.size() {
+            if requested == "SUBTOTAL" && src.range {
+                let raw = sheet.cells.get(src.area.key(i)) ?? ""
+                if uppercase(raw).starts_with("=SUBTOTAL(") { continue }
+            }
+            let v = item(mut sheet, src, i, depth)
+            if !v.error.is_empty() && op != "COUNT" && op != "COUNTA" && op != "COUNTBLANK" {
+                fail Fault { code: v.error }
+            }
+            if !blank(v) { stats.present += 1 }
+            if blank(v) || (v.string && v.text.is_empty()) { stats.empty += 1 }
+            if !v.numeric && (src.range || blank(v) || !v.error.is_empty()) { continue }
+            let n = try { as_number(v)? } catch {
+                Fault { code } => {
+                    if op == "COUNT" || op == "COUNTA" || op == "COUNTBLANK" { continue }
+                    fail Fault { code }
+                },
+            }
+            include_number(mut stats, n)
+            if order { values.push(n) }
+            if rank {
+                if key == n { found = true }
+                if (ascending && key > n) || (!ascending && key < n) { pos += 1 }
+            }
+        }
+    }
+    if rank {
+        if !found { fail Fault { code: "#N/A" } }
+        return number(pos.to_f64())
+    }
+    if !order { return summarize(op, stats)? }
+    if values.is_empty() { fail Fault { code: "#NUM!" } }
+    values.sort_by { a,b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    if op == "LARGE" || op == "SMALL" {
+        let k = as_integer(scalar(mut sheet, args[1], depth)?)?
+        if k < 1 || k > values.len().to_i64() { fail Fault { code: "#NUM!" } }
+        if op == "SMALL" { return number(values[k.to_u64() - 1]) }
+        return number(values[values.len() - k.to_u64()])
+    }
+    let percentile = if op == "MEDIAN" { 0.5 } else { as_number(scalar(mut sheet, args[1], depth)?)? }
+    if percentile < 0.0 || percentile > 1.0 { fail Fault { code: "#NUM!" } }
+    let index = percentile * (values.len() - 1).to_f64()
+    let lo = std.f64.floor(index).to_u64()
+    let hi = std.f64.ceil(index).to_u64()
+    checked_number(values[lo] + (values[hi] - values[lo]) * (index - lo.to_f64()))?
+}

@@ -1,0 +1,94 @@
+body{margin:0}
+#app{width:100%;height:100dvh}
+#app .workspace-origin .studio-icon{display:flex}
+#app.review-data{max-height:none;border:0;box-shadow:none;border-radius:0}
+#app>header>.row{gap:9px}
+#app>header>.row b{font-size:15px}
+#bar>em{width:36px;text-align:center}
+#bar>textarea{height:100%;color:var(--ink);font:13px/17px var(--mono);padding:10px 8px}
+#bar>textarea[readonly]{cursor:default}
+.sheet-preview{flex:1;min-height:0;overflow:auto;outline:none;background:var(--surface);overscroll-behavior:contain}
+.sheet-cells{border-collapse:separate;border-spacing:0;table-layout:fixed;width:100%;min-width:790px;font:13px var(--mono)}
+.sheet-cells td,.sheet-cells th{background:var(--surface);padding:0 11px;height:31px;border-bottom:1px solid var(--line);border-right:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet-cells th{color:var(--muted);font:12px var(--mono);text-align:center;background:var(--panel);height:26px}
+.sheet-cells thead th{position:sticky;top:0;z-index:4}
+.sheet-cells th.active{color:var(--accent);background:var(--active)}
+.sheet-cells th:first-child{width:45px}
+.sheet-cells th:nth-child(2){width:18%}
+.sheet-cells td{cursor:cell}
+.sheet-cells td.focus{position:relative;outline-offset:-2px}
+.sheet-cells td.focus:before{right:0;bottom:0}
+#app .board-plots{margin:19px 0 20px 53px}
+.board-plots .pair{display:flex;gap:16px}
+.board-plots .chart{background:var(--panel);box-shadow:none}
+.board-plots .chart .row{min-height:18px}
+#app .sheet-preview:has(.board-plots){background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:100% 31px,145px 100%}
+#app .workspace-nav button{font-family:var(--mono)}
+#app .sub{font:12px var(--mono);color:var(--muted)}
+#app .studio-rail{padding-top:18px}
+#app .studio-rail .studio-item.selected{border-left-color:var(--accent)}
+#app .studio-area{background:var(--surface)}
+.studio-area>.studio-results{gap:4px}
+.studio-area>.result-set{min-height:110px}
+.studio-area .studio-object-top h2{font:600 16px var(--mono)}
+.object-demo{display:flex;flex:1;min-height:0;flex-direction:column}
+.object-demo .recent td{background:var(--pale)}
+#app .studio-status{white-space:nowrap;text-overflow:ellipsis;display:block}
+#app .workspace-origin svg{width:21px}
+#hintBox{position:fixed;bottom:52px;left:50%;transform:translateX(-50%);z-index:8;max-width:92vw;background:var(--accent);color:var(--on-accent);padding:12px 17px;border-radius:4px;box-shadow:0 3px 12px var(--shadow);font:13px var(--mono);pointer-events:none}
+@media(max-height:855px){
+  #app .sheet-cells td{height:29px}
+  .board-plots .pair{--chart-height:205px}
+}
+@media(max-width:810px){
+  #app .sheet-cells{min-width:670px;font-size:12px}
+  #app .sheet-cells td{padding:0 6px}
+  .board-plots .pair{gap:10px}
+  .board-plots .chart{padding:12px 9px}
+  .board-plots .chart .row{gap:6px}
+  .board-plots .chart .row small{font-size:10px}
+  .board-plots .chart b{font-size:12px}
+  #app .sub{display:none}
+}
+@media(max-width:540px){
+  #app>header>.row{display:none}
+  #app>header{gap:4px}
+  #app>header button{font-size:11px;padding:4px 6px}
+  #app>header .rule{display:none}
+  .object-demo .studio-grid td:nth-child(4),.object-demo .studio-grid th:nth-child(4){display:none}
+  #app footer{gap:0;padding:0}
+  #app footer>button{font-size:11px}
+  .studio-area>.result-set+.row{flex-wrap:wrap;gap:4px}
+}
+.console-row{padding:8px 10px 8px 15px;flex:none;border-top:1px solid #39373a;background:#1f1e20}
+.sheet-cells td.focus:has(.board-entry){overflow:visible}
+.board-entry{position:absolute;inset:0;width:100%;height:100%;font:13px var(--mono);padding:2px 7px;border:0;outline:none;z-index:4;background:var(--raised);color:var(--strong)}
+.num .board-entry{text-align:right}
+.review-data input{padding:8px 10px;border:1px solid var(--edge);background:var(--ground);border-radius:4px}
+.review-data .studio-rail input{width:100%}
+.review-data .console-row input{flex:1;min-width:0}
+#app footer .review-look{margin-left:8px;color:var(--accent)}
+@media(max-width:810px){#app footer .review-look{display:none}}
+:root[data-density=compact] #app .sheet-cells tbody th{height:22px}
+:root[data-density=compact] #app .sheet-preview:has(.board-plots){background-size:100% 22px,145px 100%}
+:root[data-density=touch] #app .sheet-preview:has(.board-plots){background-size:100% 42px,145px 100%}
+body:has(dialog.appearance[open]) #hintBox{display:none}
+@media(max-width:680px){
+  #app .review-compare{display:none}
+  #app .review-versions .studio-grid .row{flex-wrap:wrap;justify-content:flex-end}
+  #app .review-versions button svg{display:none}
+}
+@media(max-width:355px){
+  #app>header button{padding:4px}
+  #app>header .outline svg{display:none}
+}
+@media(max-width:540px){#app>header button{gap:4px}}
+@media(max-width:640px){
+  #app .board-plots .chart{flex:1}
+  #app .board-plots .pair{gap:12px;--chart-height:180px}
+  .board-plots .chart .row{flex-wrap:wrap}
+  .board-plots .chart .legend{font-size:9px}
+  #app .studio-area>.stream-wide{display:none}
+  #app .studio-status{line-height:16px;white-space:normal;font-size:11px}
+  #hintBox{width:max-content;max-width:94vw;bottom:54px;padding:10px 12px;font-size:12px}
+}

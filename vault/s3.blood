@@ -1,0 +1,103 @@
+namespace vault
+
+// Use /s3 for ordinary local HTTP. SDKs may also target the root when
+// explicitly using AWS request signing. The other routes remain Redis keys.
+priv fn s3_request(req: Http) -> bool {
+    req.path == "/s3" || req.path.starts_with("/s3/") ||
+        req.query.contains("X-Amz-Algorithm") || req.query.contains("X-Amz-Signature") ||
+        header(req,"authorization").starts_with("AWS") || req.headers.contains("x-amz-content-sha256")
+}
+
+// Validate subresources before dispatch. In particular a DELETE with an
+// unrecognized subresource must never fall through to DeleteObject or
+// DeleteBucket. The query is already decoded and duplicate-free.
+priv fn s3_parameters(req: Http, path: S3Path) fails { Fault } {
+    let bucket = path.key.is_empty()
+    let method = req.method
+    let permitted = ""
+    if path.bucket.is_empty() {
+        if method != "GET" { fail bad_method() }
+    } else if req.query.contains("tagging") {
+        if method != "GET" && method != "PUT" && method != "DELETE" { fail bad_method() }
+        permitted = if bucket { " tagging " } else { " tagging versionId " }
+    } else if bucket {
+        if req.query.contains("notification") {
+            if method != "GET" && method != "PUT" { fail bad_method() }
+            permitted = " notification "
+        } else if req.query.contains("versioning") {
+            if method != "GET" && method != "PUT" { fail bad_method() }
+            permitted = " versioning "
+        } else if method == "GET" {
+            permitted = if req.query.contains("location") { " location " }
+                else if req.query.contains("uploads") { " uploads prefix delimiter encoding-type max-uploads key-marker upload-id-marker " }
+                else if req.query.contains("versions") { " versions prefix delimiter encoding-type max-keys key-marker version-id-marker " }
+                else if req.query.contains("list-type") { " list-type prefix delimiter encoding-type max-keys start-after fetch-owner continuation-token " }
+                else { " prefix delimiter encoding-type max-keys marker " }
+        } else if method == "POST" { permitted = " delete " }
+    } else if req.query.contains("attributes") {
+        if method!="GET" { fail bad_method() }
+        permitted=" attributes versionId "
+    } else if req.query.contains("select") {
+        if method!="POST" { fail bad_method() }
+        if parameter(req,"select-type")!="2" { fail bad_argument("Use select-type=2.") }
+        permitted=" select select-type versionId "
+    } else if req.query.contains("uploadId") {
+        if method == "GET" { permitted = " uploadId max-parts part-number-marker " }
+        else if method == "PUT" { permitted = " uploadId partNumber " }
+        else if method == "POST" || method == "DELETE" { permitted = " uploadId " }
+    } else if method == "POST" {
+        permitted = " uploads "
+    } else if method == "DELETE" || method == "GET" || method == "HEAD" {
+        permitted = if method=="DELETE" { " versionId " } else { " versionId partNumber " }
+    }
+    for key in req.query.keys() {
+        if key == "x-id" || key.starts_with("X-Amz-") { continue }
+        if key.is_empty() || key.contains(" ") || !permitted.contains(" $key ") {
+            fail Fault { status: 501, kind: "NotImplemented", detail: "Unsupported parameter for this S3 operation." }
+        }
+    }
+    if req.query.contains("versionId") && !valid(parameter(req,"versionId")) { fail bad_argument("Invalid version identifier.") }
+    if req.query.contains("list-type") && parameter(req,"list-type") != "2" { fail bad_argument("Use list-type=2.") }
+    if req.query.contains("encoding-type") && parameter(req,"encoding-type") != "url" { fail bad_argument("Use encoding-type=url.") }
+    if req.query.contains("version-id-marker") && !req.query.contains("key-marker") { fail bad_argument("A version marker needs a key marker.") }
+}
+
+priv fn s3_route(mut db: bsqlite.Database, req: Http, body: [u8]) -> Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let path = s3_path(if req.path.starts_with("/s3/") || req.path == "/s3" { req.path[3..].clone() } else { req.path.clone() })?
+    let bucket = path.bucket
+    s3_parameters(req, path)?
+    if bucket.is_empty() { return list_buckets(mut db,req)? }
+    if req.query.contains("notification") {
+        let _ = version_mode(mut db,bucket)?
+        return bucket_notifications(mut db,req,bucket,body)?
+    }
+    if path.key.is_empty() && req.method == "PUT" && !req.query.contains("versioning") && !req.query.contains("tagging") {
+        return create_bucket(mut db,bucket)?
+    }
+    let mode = version_mode(mut db,bucket)?
+    if req.query.contains("tagging") { return s3_tagging(mut db,req,path,mode,body)? }
+    if req.query.contains("uploads") || req.query.contains("uploadId") {
+        return multipart(mut db,req,path,mode,body)?
+    }
+    if path.key.is_empty() {
+        if req.query.contains("versioning") { return bucket_versioning(mut db,req,bucket,mode,body)? }
+        if req.query.contains("location") { return xml_response("LocationConstraint","") }
+        if req.method == "POST" && req.query.contains("delete") { return delete_many(mut db,bucket,mode,body)? }
+        if req.method == "HEAD" { return Response {headers:"x-amz-bucket-region: us-east-1\r\n"} }
+        if req.method == "GET" { return list_objects(mut db,req,bucket)? }
+        if req.method == "DELETE" { return remove_bucket(mut db,bucket)? }
+        fail bad_method()
+    }
+    if req.method == "GET" || req.method == "HEAD" { return get_object(mut db,req,path,mode)? }
+    if req.method == "DELETE" { return delete_object(mut db,req,path,mode)? }
+    if req.method == "PUT" { return put_object(mut db,req,path,mode,body)? }
+    fail bad_method()
+}
+
+priv fn s3_endpoint(catalog: std.sync.Mutex<bsqlite.Database>, req: Http, body: [u8], config: Config) -> Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Fault } {
+    authenticate_s3(req,config)?
+    verify_digests(req,body)?
+    if req.query.contains("select") { return s3_select(catalog,req,body)? }
+    let result = catalog.with { mut db => try s3_route(mut db,req,body) }
+    result?
+}

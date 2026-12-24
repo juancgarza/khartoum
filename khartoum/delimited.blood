@@ -1,0 +1,84 @@
+namespace khartoum
+
+// Quote only at field boundaries. Escaped quotes and embedded newlines
+// round-trip through CSV and TSV, including formulas with commas.
+priv fn field_end(c: u8, delimiter: u8) -> bool { c == delimiter || c == 10 || c == 13 }
+
+priv fn read_field(input: str, mut at: u64, delimiter: u8) -> str fails { Fault } {
+    let start = at
+    if at < input.len() && input.byte(at) == 34 {
+        at += 1
+        let mark = at
+        let value = ""
+        while at < input.len() {
+            if input.byte(at) != 34 { at += 1
+                continue }
+            value.push(input[mark..at])
+            at += 1
+            if at == input.len() || field_end(input.byte(at),delimiter) { return value }
+            if input.byte(at) != 34 { break }
+            value.push("\"")
+            at += 1
+            mark = at
+        }
+        if delimiter == 44 { fail Fault { code: "Malformed quoted CSV field" } }
+        at = start
+    }
+    while at < input.len() && !field_end(input.byte(at),delimiter) { at += 1 }
+    input[start..at].clone()
+}
+
+priv fn from_delimited(src: str, delimiter: u8) -> Sheet fails { Fault } {
+    let sheet = Sheet.new()
+    let at: u64 = if src.starts_with("\u{feff}") { 3 } else { 0 }
+    while at < src.len() {
+        if sheet.rows >= 1048576 { fail Fault { code: "#REF!" } }
+        let x: u64 = 0
+        while true {
+            if x >= 16384 { fail Fault { code: "#REF!" } }
+            let value = read_field(src,mut at,delimiter)?
+            if !value.is_empty() { sheet.cells.insert(sheet.rows*16384+x,move value) }
+            x += 1
+            if at == src.len() { break }
+            let sep = src.byte(at)
+            at += 1
+            if sep == 13 && at < src.len() && src.byte(at) == 10 { at += 1 }
+            if sep != delimiter { break }
+        }
+        sheet.cols = std.num.max(sheet.cols,x)
+        sheet.rows += 1
+    }
+    sheet
+}
+
+pub fn Sheet.from_tsv(src: str) -> Sheet fails { Fault } { from_delimited(src,9)? }
+pub fn Sheet.from_csv(src: str) -> Sheet fails { Fault } { from_delimited(src,44)? }
+
+priv fn write_field(mut out: str, value: str, separator: str) {
+    if value.contains(separator) || value.contains("\n") || value.contains("\r") || value.starts_with("\"") || (separator == "," && value.contains("\"")) {
+        out.push("\"")
+        out.push(value.replace("\"","\"\""))
+        out.push("\"")
+    } else { out.push(value) }
+}
+
+priv fn export_text(mut sheet: Sheet, source: bool, separator: str) -> str fails { Fault } {
+    if sheet.rows * sheet.cols > 1000000 { fail Fault { code: "#SIZE!" } }
+    let out = ""
+    let rows = sheet.rows
+    let cols = sheet.cols
+    for y in 0..rows {
+        for x in 0..cols {
+            if x > 0 { out.push(separator) }
+            let id = y * 16384 + x
+            let data = if source { sheet.cells.get(id) ?? "" } else { display(evaluate(mut sheet,id,0)) }
+            write_field(mut out,data,separator)
+        }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn serialize(mut sheet: Sheet, source: bool) -> str fails { Fault } { export_text(mut sheet,source,"\t")? }
+pub fn Sheet.to_tsv(mut sheet: Sheet) -> str fails { Fault } { serialize(mut sheet,false)? }
+pub fn Sheet.to_csv(mut sheet: Sheet) -> str fails { Fault } { export_text(mut sheet,false,",")? }

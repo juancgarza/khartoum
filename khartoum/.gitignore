@@ -1,0 +1,17 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/khartoum
+
+/web/node_modules/
+/web/iron.js
+/engine.wasm
+
+/web/dist/
+/web/dist-cloudflare/
+/web/.wrangler/

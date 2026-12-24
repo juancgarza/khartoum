@@ -1,0 +1,89 @@
+namespace vault
+
+// Redis IDs contain two unsigned 64-bit integers. Store a fixed-width sort
+// key so SQLite's signed integers and floating point cannot lose precision.
+@derive(Copy)
+priv struct StreamId { ms: u64 = 0, seq: u64 = 0 }
+priv struct StreamRange {
+    start: str = "",
+    stop: str = "",
+    left: bool = false,
+    right: bool = false,
+    desc: bool = false,
+    limit: i64 = -1,
+}
+priv fn stream_bad_id() -> Fault { redis_fault("Invalid stream ID specified as stream command argument") }
+priv fn stream_id_str(id:StreamId) -> str { "${id.ms}-${id.seq}" }
+priv fn stream_sort_id(id:StreamId) -> str {
+    let left="${id.ms}"
+    let right="${id.seq}"
+    let zeros="00000000000000000000"
+    let out=zeros[..20-left.len()].clone()
+    out.push(left)
+    out.push("-")
+    out.push(zeros[..20-right.len()])
+    out.push(right)
+    out
+}
+priv fn stream_component(s:str) -> u64 fails { Fault } {
+    if s.is_empty() { fail stream_bad_id() }
+    for i in 0..s.len() { if s.byte(i)<48 || s.byte(i)>57 { fail stream_bad_id() } }
+    std.num.parse_u64(s) ?? { fail stream_bad_id() }
+}
+priv fn stream_id(s:str,high:bool=false) -> StreamId fails { Fault } {
+    let pos=s.find("-") ?? s.len()
+    let ms=stream_component(s[..pos].clone())?
+    let seq=if pos<s.len() { stream_component(s[pos+1..].clone())? } else if high { std.u64.MAX } else { 0u64 }
+    StreamId { ms, seq }
+}
+priv fn stream_after(id:StreamId,last:StreamId) -> bool {
+    id.ms>last.ms || (id.ms==last.ms && id.seq>last.seq)
+}
+priv fn new_stream_id(s:str,now:i64,last:StreamId) -> StreamId fails { Fault } {
+    let id=StreamId {}
+    if s=="*" || s.ends_with("-*") {
+        id.ms=if s=="*" { std.num.max(last.ms,now.to_u64()) } else { stream_component(s[..s.len()-2].clone())? }
+        if id.ms==last.ms {
+            if last.seq<std.u64.MAX { id.seq=last.seq+1 }
+            else if s=="*" && id.ms<std.u64.MAX { id.ms+=1 }
+            else { fail redis_fault("stream sequence overflow") }
+        }
+    } else { id=stream_id(s)? }
+    if id.ms==0 && id.seq==0 { fail redis_fault("The ID specified in XADD must be greater than 0-0") }
+    if !stream_after(id,last) { fail redis_fault("The ID specified in XADD is equal or smaller than the target stream top item") }
+    id
+}
+priv fn stream_bound(text:str,high:bool) -> str fails { Fault } {
+    if text=="-" { return stream_sort_id(StreamId {}) }
+    if text=="+" { return stream_sort_id(StreamId {ms:std.u64.MAX,seq:std.u64.MAX}) }
+    let value=if text.starts_with("(") { text[1..].clone() } else { text.clone() }
+    stream_sort_id(stream_id(value,high)?)
+}
+priv fn stream_range(r:Command) -> StreamRange fails { Fault } {
+    let desc=r.op=="xrevrange"
+    let first=arg(r,if desc {3} else {2})
+    let last=arg(r,if desc {2} else {3})
+    let range=StreamRange {
+        start:stream_bound(first,false)?,stop:stream_bound(last,true)?,
+        left:first.starts_with("("),right:last.starts_with("("),desc,
+    }
+    if r.args.len()==6 {
+        if lower(arg(r,4))!="count" { fail syntax() }
+        range.limit=std.num.max(integer_arg(r,5)?,0)
+    }
+    range
+}
+
+test "Redis stream IDs keep both unsigned components, handle clock rollback and never reuse the high watermark" {
+    let oldest=new_stream_id("0-*",100,StreamId {})?
+    assert stream_id_str(oldest)=="0-1"
+    let older=new_stream_id("1000-*",100,oldest)?
+    let after=new_stream_id("*",10,older)?
+    assert stream_id_str(after)=="1000-1"
+    let edge=stream_id("9223372036854775808-18446744073709551615")?
+    assert stream_sort_id(edge)=="09223372036854775808-18446744073709551615"
+    assert stream_id_str(new_stream_id("*",100,edge)?)=="9223372036854775809-0"
+    assert (try new_stream_id("1-1",200,older)) is .Err(_)
+    assert (try stream_id("0-18446744073709551616")) is .Err(_)
+    assert (try stream_id("1--6")) is .Err(_)
+}

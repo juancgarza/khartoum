@@ -1,0 +1,59 @@
+namespace vault
+
+priv fn event_name(operation:str) -> str {
+    match operation {
+        "PutObject" => "ObjectCreated:Put",
+        "CopyObject" => "ObjectCreated:Copy",
+        "CompleteMultipartUpload" => "ObjectCreated:CompleteMultipartUpload",
+        "DeleteObject" => "ObjectRemoved:Delete",
+        "DeleteMarker" => "ObjectRemoved:DeleteMarkerCreated",
+        "PutObjectTagging" => "ObjectTagging:Put",
+        "DeleteObjectTagging" => "ObjectTagging:Delete",
+        _ => "",
+    }
+}
+priv fn matches_event(rule:EventRule,event:str,key:str) -> bool {
+    if !key.starts_with(rule.prefix) || !key.ends_with(rule.suffix) { return false }
+    for selector in rule.events {
+        if selector=="s3:$event" { return true }
+        if selector.ends_with(":*") && event.starts_with(selector[3..selector.len()-1].clone()) { return true }
+    }
+    false
+}
+priv struct ObjectChange {
+    id:i64,
+    event:str,
+    time:str,
+    version:str,
+}
+priv fn event_json(rule:EventRule,obj:S3Object,change:ObjectChange) -> str {
+    let key=encoded(obj.key).replace("%20","+")
+    let seq=std.bytes.Bytes.new()
+    seq.push_hex(change.id.to_u64(),16,.Upper)
+    let sequence=seq.to_str() ?? ""
+    let out="{\"Records\":[{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"local\","
+    out.push("\"eventTime\":\"${change.time}\",\"eventName\":\"${change.event}\",")
+    out.push("\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":${quote(rule.name)},")
+    out.push("\"bucket\":{\"name\":\"${obj.bucket}\",\"arn\":\"arn:aws:s3:::${obj.bucket}\"},")
+    out.push("\"object\":{\"key\":${quote(key)},\"size\":${obj.size},\"eTag\":${quote(obj.etag)},")
+    out.push("\"versionId\":${quote(change.version)},\"sequencer\":\"$sequence\"}}}]}")
+    out
+}
+priv fn send_object_events(mut db:bsqlite.Database,obj:S3Object,change:ObjectChange) needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    let rules=bucket_rules(mut db,obj.bucket)?
+    if rules.is_empty() { return }
+    let now=millis_now()
+    expire_due(mut db,now)?
+    for rule in rules {
+        if !matches_event(rule,change.event,obj.key) { continue }
+        let key="s3:${rule.queue}"
+        let info=event_destination(mut db,key)?
+        let values:Vec<str>=["XADD",key.clone(),"*",
+            "event",change.event.clone(),"bucket",obj.bucket.clone(),"key",obj.key.clone(),
+            "bytes","${obj.size}","version",change.version.clone(),"event_id","${change.id}",
+            "time",change.time.clone(),"rule",rule.name.clone(),"body",event_json(rule,obj,change)]
+        let request=Command {op:"xadd",args:[]}
+        for value in values { request.args.push(std.bytes.of_str(value)) }
+        let _=append_entry(mut db,request,key,info,now)?
+    }
+}

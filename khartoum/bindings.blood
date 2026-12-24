@@ -1,0 +1,131 @@
+namespace khartoum
+
+// Scopes are local to a formula. A link to the defining environment lets a
+// lambda capture earlier LET values without cloning the worksheet.
+priv struct Binding {
+    name: str,
+    owner: u64,
+    parent: u64,
+    source: Operand = Operand {},
+    params: Vec<str> = [],
+    body: str = "",
+}
+
+priv fn bound_name(sheet: Sheet, name: str) -> u64 {
+    let slot = sheet.scope
+    while slot > 0 {
+        let i = slot - 1
+        if sheet.bindings[i].owner != sheet.active { break }
+        if sheet.bindings[i].name == name { return slot }
+        slot = sheet.bindings[i].parent
+    }
+    0
+}
+
+priv fn local_name(text: str) -> str fails { Fault } {
+    let name = uppercase(text)
+    if name.is_empty() || name.len() > 255 || name == "TRUE" || name == "FALSE" || (try address(name)).is_ok() {
+        fail Fault { code: "#NAME?" }
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !letter(c) && c != 95 && !(i > 0 && (digit(c) || c == 46)) { fail Fault { code: "#NAME?" } }
+    }
+    name
+}
+
+priv fn unbind(mut sheet: Sheet, start: u64, old_scope: u64) {
+    while sheet.bindings.len() > start { let _ = sheet.bindings.pop() ?? { break } }
+    sheet.scope = old_scope
+}
+
+priv fn bind_operand(mut sheet: Sheet, name: str, src: Operand) {
+    sheet.bindings.push(Binding { name: name.clone(), owner: sheet.active, parent: sheet.scope, source: src.clone() })
+    sheet.scope = sheet.bindings.len()
+}
+
+priv fn bind_lambda(mut sheet: Sheet, name: str, args: Vec<str>) -> u64 fails { Fault } {
+    count_args(args,1,254)?
+    let params: Vec<str> = []
+    for i in 0..args.len()-1 {
+        let param = local_name(args[i])?
+        if params.contains(param) { fail Fault { code: "#VALUE!" } }
+        params.push(param)
+    }
+    sheet.bindings.push(Binding { name: name.clone(), owner: sheet.active, parent: sheet.scope, params, body: args[args.len()-1].clone() })
+    sheet.scope = sheet.bindings.len()
+    sheet.scope
+}
+
+priv fn lambda_body(mut sheet: Sheet, name: str, input: str) -> u64 fails { Fault } {
+    let at: u64 = 0
+    if word(input,mut at) != "LAMBDA" || !take(input,mut at,40) { fail Fault { code: "#VALUE!" } }
+    let params = arguments(input,mut at)?
+    if at != input.len() { fail Fault { code: "#PARSE!" } }
+    bind_lambda(mut sheet,name,params)?
+}
+
+priv fn let_formula(mut sheet: Sheet, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    count_args(args,3,255)?
+    if args.len() % 2 == 0 { fail Fault { code: "#VALUE!" } }
+    let start = sheet.bindings.len()
+    let old = sheet.scope
+    defer { unbind(mut sheet,start,old) }
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        let name = local_name(args[i])?
+        let input = args[i+1].clone()
+        if uppercase(input).starts_with("LAMBDA(") {
+            let _ = lambda_body(mut sheet,name,input)?
+        } else {
+            let src = operand(mut sheet,input,depth)?
+            bind_operand(mut sheet,name,src)
+        }
+        i += 2
+    }
+    scalar(mut sheet,args[i],depth)?
+}
+
+priv fn apply_lambda(mut sheet: Sheet, slot: u64, params: Vec<Operand>, depth: u64) -> Value fails { Fault } {
+    if depth > 128 { fail Fault { code: "#DEPTH!" } }
+    if slot == 0 || sheet.bindings[slot-1].body.is_empty() { fail Fault { code: "#NAME?" } }
+    let def = sheet.bindings[slot-1].clone()
+    if params.len() != def.params.len() { fail Fault { code: "#VALUE!" } }
+    let start = sheet.bindings.len()
+    let old = sheet.scope
+    defer { unbind(mut sheet,start,old) }
+    sheet.scope = slot
+    for i in 0..params.len() { bind_operand(mut sheet, def.params[i], params[i]) }
+    scalar(mut sheet,def.body,depth+1)?
+}
+
+priv fn invoke_local(mut sheet: Sheet, slot: u64, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    let params: Vec<Operand> = []
+    for arg in args { params.push(operand(mut sheet,arg,depth)?) }
+    apply_lambda(mut sheet,slot,params,depth)?
+}
+
+priv fn inline_lambda(mut sheet: Sheet, params: Vec<str>, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    let start = sheet.bindings.len()
+    let old = sheet.scope
+    defer { unbind(mut sheet,start,old) }
+    let slot = bind_lambda(mut sheet,"",params)?
+    invoke_local(mut sheet,slot,args,depth)?
+}
+
+priv fn reduce_formula(mut sheet: Sheet, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    count_args(args,3,3)?
+    let start = sheet.bindings.len()
+    let old = sheet.scope
+    defer { unbind(mut sheet,start,old) }
+    let acc = scalar(mut sheet,args[0],depth)?
+    let src = operand(mut sheet,args[1],depth)?
+    let slot = bound_name(sheet,uppercase(args[2]))
+    if slot == 0 { slot = lambda_body(mut sheet,"",args[2])? }
+    for i in 0..src.area.size() {
+        let v = fetch(mut sheet,src,i,depth)?
+        let params: Vec<Operand> = [Operand { value: acc.clone() }, Operand { value: v }]
+        acc = apply_lambda(mut sheet,slot,params,depth)?
+    }
+    acc
+}

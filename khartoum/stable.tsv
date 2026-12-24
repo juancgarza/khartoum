@@ -1,0 +1,6 @@
+Stable expenses	Units	Rate	Monthly cost
+Hay bales	30	14.5	=B2*C2
+Farrier	2	85	=B3*C3
+Boarding	1	650	=B4*C4
+Total			=SUM(D2:D4)
+Annual budget			=D5*12

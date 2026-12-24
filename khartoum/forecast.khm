@@ -1,0 +1,12 @@
+# Keep the original budget and make a working scenario.
+ASSERT D6 15060
+CLONE Forecast
+SET B2 40
+FILL D2:D4 =B2*C2
+SET E1 Annual cost
+FILL E2:E4 =D2*12
+SET E5 =SUM(E2:E4)
+ASSERT E5 16800
+USE Base
+ASSERT D6 15060
+USE Forecast

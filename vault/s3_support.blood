@@ -1,0 +1,174 @@
+namespace vault
+
+priv const XMLNS: str = "http://s3.amazonaws.com/doc/2006-03-01/"
+priv const OWNER: str = "<Owner><ID>vault</ID><DisplayName>Vault</DisplayName></Owner>"
+priv const XML_DECL: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+
+priv fn xml(s:str) -> str {
+    s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&apos;").replace("\r","&#13;")
+}
+priv fn xml_response(root:str,content:str) -> Response {
+    message(200,"$XML_DECL<$root xmlns=\"$XMLNS\">$content</$root>","application/xml")
+}
+priv fn s3_error(err:Fault, resource:str) -> Response {
+    let text="$XML_DECL<Error><Code>${xml(err.kind)}</Code><Message>${xml(err.detail)}</Message><Resource>${xml(resource)}</Resource></Error>"
+    message(err.status,text,"application/xml")
+}
+priv fn missing_bucket() -> Fault { Fault {status:404,kind:"NoSuchBucket",detail:"The specified bucket does not exist."} }
+priv fn missing_object() -> Fault { Fault {status:404,kind:"NoSuchKey",detail:"The specified key does not exist."} }
+priv fn missing_version() -> Fault { Fault {status:404,kind:"NoSuchVersion",detail:"The specified version does not exist."} }
+priv fn bad_method() -> Fault { Fault {status:405,kind:"MethodNotAllowed",detail:"Unsupported method for this resource."} }
+priv fn bad_argument(s:str) -> Fault { Fault {kind:"InvalidArgument",detail:s.clone()} }
+priv fn precondition() -> Fault { Fault {status:412,kind:"PreconditionFailed",detail:"A request precondition was not met."} }
+
+priv fn bucket_ok(s:str) -> bool {
+    if s.len()<3 || s.len()>63 || s.contains("..") || s.contains(".-") || s.contains("-.") { return false }
+    let numeric=true
+    for i in 0..s.len() {
+        let c=s.byte(i)
+        if c>=48 && c<=57 { continue }
+        if c!=46 { numeric=false }
+        if c>=97 && c<=122 { continue }
+        if (c!=45 && c!=46) || i==0 || i+1==s.len() { return false }
+    }
+    !numeric || s.split(".").len()!=4
+}
+priv fn check_key(key:str) fails { Fault } {
+    if key.len()>1024 { fail Fault {kind:"KeyTooLongError",detail:"Object keys may be up to 1024 UTF-8 bytes."} }
+    for i in 0..key.len() {
+        let c=key.byte(i)
+        if c<32 && c!=13 && c!=10 && c!=9 { fail bad_argument("The key contains an unsupported control character.") }
+    }
+}
+
+priv struct S3Path { bucket:str, key:str }
+priv fn s3_path(path:str) -> S3Path fails { Fault } {
+    let token=if path.starts_with("/") { path[1..].clone() } else { path.clone() }
+    let cut=token.find("/") ?? token.len()
+    let bucket=decoded(token[..cut].clone())?
+    let key=if cut<token.len() { decoded(token[cut+1..].clone())? } else { "" }
+    if !(bucket.is_empty() && key.is_empty()) && !bucket_ok(bucket) {
+        fail Fault {kind:"InvalidBucketName",detail:"Use 3 to 63 lowercase letters, numbers, dots or hyphens for a bucket."}
+    }
+    check_key(key)?
+    S3Path {bucket,key}
+}
+
+// Content-addressed files are written before the transaction publishes
+// metadata. Interrupted writes can leave unreferenced data, never half a file
+// referenced by a new version. Object keys are never used as file paths.
+priv fn blob_path(digest:str) -> str fails { Fault } {
+    if digest.len()!=64 { fail io_fault() }
+    for i in 0..digest.len() {
+        if std.enc.hex_nibble(digest.byte(i)).is_none() { fail io_fault() }
+    }
+    "objects/blobs/$digest"
+}
+priv fn publish_blob(data:[u8]) -> str needs { std.sys.Fs } fails { Fault } {
+    let digest=std.enc.hex_str(std.crypto.sha256(data))
+    let path=blob_path(digest)?
+    if !(std.sys.Fs.exists(path) ?? { fail io_fault() }) {
+        std.sys.Fs.write_durable(path,data,.Stable) ?? { fail io_fault() }
+    }
+    digest
+}
+priv fn read_blob(digest:str) -> Vec<u8> needs { std.sys.Fs } fails { Fault } {
+    let path=blob_path(digest)?
+    let data=std.sys.Fs.read_regular_bounded_nofollow(path,MAX_OBJECT) ?? { fail io_fault() }
+    if std.enc.hex_str(std.crypto.sha256(data))!=digest {
+        fail Fault {status:500,kind:"InternalError",detail:"Object checksum verification failed."}
+    }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+priv fn md5_tag(body:[u8]) -> str { std.enc.hex_str(std.crypto.md5(body)) }
+
+priv fn verify_digests(req:Http,body:[u8]) fails { Fault } {
+    let bad=Fault {kind:"BadDigest",detail:"The provided checksum did not match the request body."}
+    if req.headers.contains("content-md5") && header(req,"content-md5")!=std.enc.base64_str(std.crypto.md5(body),.Standard) { fail bad }
+    let hash=header(req,"x-amz-content-sha256")
+    if !hash.is_empty() && hash!="UNSIGNED-PAYLOAD" && hash!=std.enc.hex_str(std.crypto.sha256(body)) {
+        fail Fault {kind:"XAmzContentSHA256Mismatch",detail:"The payload SHA256 did not match."}
+    }
+    let algorithm=checksum_requested(req)?
+    // On completion a checksum header describes the assembled object. Its
+    // XML body is covered separately by the payload hash and Content-MD5.
+    let complete=req.method=="POST" && req.query.contains("uploadId")
+    if !complete && !algorithm.is_empty() {
+        let name=checksum_header(algorithm)
+        if req.headers.contains(name) && header(req,name)!=checksum_value(algorithm,body)? { fail bad }
+    }
+    for name in req.headers.keys() {
+        if name.starts_with("x-amz-server-side-encryption") || name.starts_with("x-amz-copy-source-server-side-encryption") ||
+            name.starts_with("x-amz-object-lock-") || name.starts_with("x-amz-grant-") ||
+            (name=="x-amz-acl" && header(req,name)!="private") ||
+            (name=="x-amz-storage-class" && header(req,name)!="STANDARD") {
+            fail Fault {status:501,kind:"NotImplemented",detail:"Vault provides local standard storage only. Requested storage or access control is unsupported."}
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Slice { start:u64, end:u64 }
+priv fn read_range(spec:str,n:u64) -> Slice fails { Fault } {
+    let bad=Fault {status:416,kind:"InvalidRange",detail:"The requested byte range is not satisfiable."}
+    if n==0 || !spec.starts_with("bytes=") { fail bad }
+    let pair=spec[6..].clone().split("-")
+    if pair.len()!=2 { fail bad }
+    if pair[0].is_empty() {
+        let suffix=std.num.parse_u64(pair[1]) ?? { fail bad }
+        if suffix==0 { fail bad }
+        return Slice {start: n-std.num.min(suffix,n),end:n}
+    }
+    let start=std.num.parse_u64(pair[0]) ?? { fail bad }
+    if start>=n { fail bad }
+    let end=n
+    if !pair[1].is_empty() {
+        let last=std.num.parse_u64(pair[1]) ?? { fail bad }
+        if last<start { fail bad }
+        end=std.num.min(last,n-1)+1
+    }
+    Slice {start,end}
+}
+priv fn tags_match(spec:str,etag:str) -> bool {
+    for item in spec.split(",") {
+        if item.trim()=="*" || item.trim()=="\"$etag\"" || item.trim()==etag { return true }
+    }
+    false
+}
+priv fn list_limit(req:Http,name:str) -> u64 fails { Fault } {
+    if !req.query.contains(name) { return 1000 }
+    let n=std.num.parse_u64(parameter(req,name)) ?? { fail bad_argument("Invalid page size.") }
+    std.num.min(n,1000)
+}
+priv fn metadata(req:Http) -> str fails { Fault } {
+    let out=""
+    let names=req.headers.keys()
+    names.sort()
+    for key in names {
+        if key.starts_with("x-amz-meta-") || key=="content-disposition" || key=="content-language" || key=="content-encoding" {
+            if key=="content-encoding" && header(req,key)=="aws-chunked" { continue }
+            out.push("$key: ${header(req,key)}\r\n")
+        }
+    }
+    if out.len()>8192 { fail bad_argument("Object metadata is too large.") }
+    out
+}
+priv fn content_type(req:Http) -> str {
+    let mime=header(req,"content-type")
+    if mime.is_empty() { "application/octet-stream" } else { mime }
+}
+
+test "XML, key syntax, percent escapes and byte ranges" {
+    assert bucket_ok("photos-01")
+    assert !bucket_ok("a..b")
+    assert !bucket_ok("127.0.0.1")
+    let path=s3_path("/photos-01/../%E2%98%83%2F%25+cats")?
+    assert path.key=="../☃/%+cats"
+    assert xml("&<x>")=="&amp;&lt;x&gt;"
+    assert read_range("bytes=2-4",9)?.end==5
+    assert read_range("bytes=-5",9)?.start==4
+    assert read_range("bytes=4-",9)?.end==9
+    assert !(try read_range("bytes=1-0",8)).is_ok()
+    assert !(try read_range("bytes=0-0",0)).is_ok()
+}

@@ -1,0 +1,179 @@
+namespace vault
+
+priv struct PgTx {
+    stream: PgStream = PgStream {},
+    catalog: bool = false,
+    blocked: bool = false,
+    explicit: bool = false,
+    writer: bool = false,
+    failed: bool = false,
+    read_only: bool = false,
+    points: Vec<PgPoint> = [],
+    epoch: u64 = 0,
+    retire: u64 = 0,
+}
+
+// BEGIN starts a logical READ COMMITTED transaction. Only its first write
+// leases the SQLite writer. Until then, reads see current committed data.
+priv struct PgCall {
+    query: PgSql,
+    values: Vec<bsqlite.OwnedVal> = [],
+    formats: Vec<u16> = [],
+    columns: Vec<PgColumn> = [],
+    simple: bool = false,
+    described: bool = false,
+}
+
+priv fn pg_reset(mut db: bsqlite.Database, mut tx: PgTx, commit: bool) needs { std.sys.Fs } fails { Fault } {
+    if tx.writer {
+        if commit && !tx.failed {
+            script(mut db, "COMMIT")?
+        } else { rollback(mut db) }
+    }
+    tx.writer = false
+    tx.explicit = false
+    tx.failed = false
+    tx.read_only = false
+    tx.points.clear()
+}
+priv fn pg_abort(mut db: bsqlite.Database, mut tx: PgTx) needs { std.sys.Fs } {
+    tx.stream = PgStream {}
+    if tx.explicit && !tx.points.is_empty() {
+        let depth = tx.points.len()-1
+        if (try pg_rewind(mut db, mut tx, depth)) is .Ok(_) {
+            tx.failed = true
+            return
+        }
+    }
+    tx.points.clear()
+    if tx.writer { rollback(mut db) }
+    tx.writer = false
+    tx.failed = tx.explicit
+}
+priv fn pg_control(mut db: bsqlite.Database, mut tx: PgTx, sql: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { Fault } {
+    let cmd = lower(sql)
+    if cmd == "rollback" || cmd == "rollback transaction" || cmd == "rollback work" || cmd == "abort" ||
+        cmd == "commit" || cmd == "commit transaction" || cmd == "commit work" || cmd == "end" {
+        let commit = !tx.failed && (cmd.starts_with("commit") || cmd == "end")
+        tx.explicit = false
+        pg_reset(mut db, mut tx, commit)?
+        pg_complete(mut out, if commit { "COMMIT" } else { "ROLLBACK" })
+        return true
+    }
+    let verb = sql_verb(sql)
+    if verb == "savepoint" || verb == "release" || verb == "rollback" {
+        pg_mark(mut db, mut tx, pg_point_command(sql)?, mut out)?
+        return true
+    }
+    if tx.failed { fail pg_failed_tx() }
+    if cmd == "begin" || cmd == "begin transaction" || cmd == "begin work" || cmd == "begin read only" ||
+        cmd == "start transaction" || cmd == "start transaction read only" ||
+        cmd == "begin isolation level read committed" || cmd == "begin read write" {
+        if !tx.explicit { tx.read_only = cmd.ends_with("read only") }
+        tx.explicit = true
+        pg_complete(mut out, "BEGIN")
+        return true
+    }
+    if cmd == "set client_encoding to 'utf8'" || cmd == "set client_encoding = 'utf8'" ||
+        cmd == "set client_encoding to 'utf-8'" || cmd == "set time zone 'utc'" ||
+        cmd == "set datestyle to 'iso'" || cmd == "set standard_conforming_strings = on" {
+        pg_complete(mut out, "SET")
+        return true
+    }
+    false
+}
+priv fn pg_sql(sql: str, tx: PgTx) -> str {
+    let cmd = lower(sql)
+    if cmd == "select version()" { return "SELECT 'Vault 2 (Blood, SQLite SQL, PostgreSQL wire 3.0)' AS version" }
+    if cmd == "select current_database()" {
+        return if tx.catalog { "SELECT 'catalog' AS current_database" } else { "SELECT 'vault' AS current_database" }
+    }
+    if cmd == "show tables" { return "SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name" }
+    if cmd == "show server_version" { return "SELECT '16.0 (Vault, SQLite SQL)' AS server_version" }
+    if cmd == "show transaction isolation level" || cmd == "show transaction_isolation" {
+        return "SELECT 'read committed' AS transaction_isolation"
+    }
+    if cmd == "show client_encoding" { return "SELECT 'UTF8' AS client_encoding" }
+    sql.clone()
+}
+priv fn pg_read_op(verb: str) -> bool { verb == "select" || verb == "values" || verb == "with" }
+priv fn pg_write_op(verb: str) -> bool {
+    verb == "insert" || verb == "update" || verb == "delete" || verb == "replace" ||
+        verb == "create" || verb == "alter" || verb == "drop"
+}
+priv fn pg_tag(sql: str, count: i64) -> str {
+    let verb = sql_verb(sql)
+    if pg_read_op(verb) { return "SELECT $count" }
+    if verb == "insert" || verb == "replace" { return "INSERT 0 $count" }
+    let action = std.text.ascii_upper_str(verb)
+    if verb == "delete" || verb == "update" { return "$action $count" }
+    let parts = std.text.split_whitespace(sql)
+    for word in parts {
+        let key = lower(word)
+        if key == "index" || key == "table" || key == "view" { return "$action ${std.text.ascii_upper_str(key)}" }
+    }
+    action
+}
+
+priv fn pg_emit(mut out: std.bytes.Bytes, rows: bsqlite.RowSet, call: PgCall) fails { Fault } {
+    if call.described {
+        pg_rows(mut out, rows, call.columns)?
+        return
+    }
+    let cols: Vec<PgColumn> = []
+    let count = rows.columns.len()
+    for i in 0..count {
+        cols.push(PgColumn { name: rows.columns[i].name.clone(), oid: pg_result_type(rows,i), binary: pg_format(call.formats,count,i)? })
+    }
+    if call.simple { pg_describe(mut out, cols)? }
+    pg_rows(mut out, rows, cols)?
+}
+
+priv fn pg_execute(mut db: bsqlite.Database, mut tx: PgTx, call: PgCall, mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let input = call.query.sql
+    if input.is_empty() { pg_empty(mut out, "I"); return }
+    if pg_control(mut db, mut tx, input, mut out)? { return }
+    let sql = pg_sql(input, tx)
+    let op = sql_verb(sql)
+    db.set_clock_wall_ns(std.time.wall_ns())
+    if op == "copy" { return pg_copy(mut db,mut tx,call,mut out)? }
+    if pg_read_op(op) {
+        let rows = read_db(mut db, sql, call.values)?
+        pg_emit(mut out, rows, call)?
+        pg_complete(mut out, pg_tag(sql, rows.len().to_i64()))
+        return
+    }
+    if !pg_write_op(op) { fail pg_unsupported() }
+    if tx.catalog || tx.read_only { fail Fault { kind: "25006", detail: "This database or transaction is read-only." } }
+    if tx.blocked { fail pg_busy() }
+    if !tx.writer {
+        script(mut db, "BEGIN")?
+        tx.writer = true
+    }
+    // DML RETURNING must be completely drained before acknowledging a write.
+    let n = if call.query.returns {
+        let rows = match (try db.returning_params(sql, call.values.view_of())) {
+            .Ok(data) => data,
+            .Err(e) => { fail sql_error(e) },
+        }
+        pg_emit(mut out, rows, call)?
+        db.changes()
+    } else { write_db(mut db, sql, call.values)? }
+    pg_complete(mut out, pg_tag(sql, n))
+}
+
+priv fn pg_query(mut db: bsqlite.Database, mut tx: PgTx, body: [u8], mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    if body.len == 0 || body[body.len-1] != 0 || std.bytes.find(body, 0, body.len, "\x00") != body.len - 1 { fail pg_bad_frame() }
+    let statements = pg_split(body[..body.len-1])?
+    if statements.is_empty() { pg_empty(mut out, "I") }
+    for sql in statements {
+        if statements.len() > 1 && sql_verb(sql.sql) == "copy" { fail copy_syntax() }
+        let call = PgCall { query: PgSql { sql: sql.sql.clone(), arity: sql.arity, returns: sql.returns }, simple: true }
+        if sql.arity != 0 { fail Fault { kind: "42P02", detail: "Use a prepared query to bind parameters." } }
+        let response = std.bytes.Bytes.new()
+        pg_execute(mut db, mut tx, call, mut response)?
+        if out.len() + response.len() > PG_LIMIT { fail pg_limit() }
+        out.push_bytes(response)
+    }
+    if !tx.explicit && !tx.stream.active { pg_reset(mut db, mut tx, true)? }
+}

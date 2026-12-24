@@ -1,0 +1,183 @@
+namespace vault
+
+priv fn no_upload() -> Fault { Fault {status:404,kind:"NoSuchUpload",detail:"No pending upload matches that ID, bucket and key."} }
+priv fn invalid_part() -> Fault { Fault {kind:"InvalidPart",detail:"A requested part is missing or has a different ETag."} }
+priv fn upload_info(mut db:bsqlite.Database,path:S3Path,id:str) -> S3Object needs { std.sys.Fs } fails { Fault } {
+    let rows=read_db(mut db,"SELECT mime,metadata FROM uploads WHERE id=? AND bucket=? AND object_key=?",[sql_text(id),sql_text(path.bucket),sql_text(path.key)])?
+    if rows.is_empty() { fail no_upload() }
+    S3Object {bucket:path.bucket.clone(),key:path.key.clone(),mime:cell_text(rows.rows[0].vals[0]),meta:cell_text(rows.rows[0].vals[1])}
+}
+priv fn start_upload(mut db:bsqlite.Database,req:Http,path:S3Path) -> Response needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    let id=fresh_id()?
+    let tags=tag_header(req)?
+    let checksum=upload_sum(checksum_requested(req)?,header(req,"x-amz-checksum-type"))?
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let _=write_db(mut db,"INSERT INTO uploads(id,bucket,object_key,created,mime,metadata) VALUES(?,?,?,?,?,?)",[
+        sql_text(id),sql_text(path.bucket),sql_text(path.key),sql_text(iso_now()),sql_text(content_type(req)),sql_text(metadata(req)?)])?
+    save_upload_sum(mut db,id,0,checksum)?
+    for tag in tags {
+        let _=write_db(mut db,"INSERT INTO upload_tags(upload_id,name,value) VALUES(?,?,?)",[sql_text(id),sql_text(tag.name),sql_text(tag.value)])?
+    }
+    script(mut db,"COMMIT")?
+    let response=xml_response("InitiateMultipartUploadResult","<Bucket>${path.bucket}</Bucket><Key>${xml(path.key)}</Key><UploadId>$id</UploadId>")
+    if !checksum.algorithm.is_empty() {
+        response.headers="x-amz-checksum-algorithm: ${checksum.algorithm}\r\nx-amz-checksum-type: ${checksum.kind}\r\n"
+    }
+    response
+}
+priv fn list_uploads(mut db:bsqlite.Database,req:Http,bucket:str) -> Response needs { std.sys.Fs } fails { Fault } {
+    let prefix=parameter(req,"prefix")
+    let delimiter=parameter(req,"delimiter")
+    let marker=parameter(req,"key-marker")
+    let id_marker=parameter(req,"upload-id-marker")
+    let max_uploads=list_limit(req,"max-uploads")?
+    let url=parameter(req,"encoding-type")=="url"
+    let rows=read_db(mut db,"SELECT id,object_key,created FROM uploads WHERE bucket=? AND object_key>=? ORDER BY object_key,id",[sql_text(bucket),sql_text(prefix)])?
+    let out="<Bucket>$bucket</Bucket><Prefix>${list_text(prefix,url)}</Prefix><MaxUploads>$max_uploads</MaxUploads><KeyMarker>${list_text(marker,url)}</KeyMarker><UploadIdMarker>${xml(id_marker)}</UploadIdMarker>"
+    if url { out.push("<EncodingType>url</EncodingType>") }
+    if !delimiter.is_empty() { out.push("<Delimiter>${list_text(delimiter,url)}</Delimiter>") }
+    let count:u64=0
+    let more=false
+    let next_key=""
+    let next_id=""
+    for row in rows.rows {
+        let key=cell_text(row.vals[1])
+        let id=cell_text(row.vals[0])
+        if !key.starts_with(prefix) || max_uploads==0 { break }
+        if key<marker || (key==marker && (id_marker.is_empty() || id<=id_marker)) { continue }
+        let group=list_group(key,prefix,delimiter)
+        if !group.is_empty() && (group<=marker || group==next_key) { continue }
+        if count==max_uploads { more=true
+            break }
+        count+=1
+        if !group.is_empty() {
+            next_key=group.clone()
+            next_id=""
+            out.push("<CommonPrefixes><Prefix>${list_text(group,url)}</Prefix></CommonPrefixes>")
+        } else {
+            next_key=key.clone()
+            next_id=id.clone()
+            out.push("<Upload><Key>${list_text(key,url)}</Key><UploadId>$id</UploadId>$OWNER<StorageClass>STANDARD</StorageClass><Initiated>${cell_text(row.vals[2])}</Initiated></Upload>")
+        }
+    }
+    out.push("<IsTruncated>$more</IsTruncated>")
+    if more { out.push("<NextKeyMarker>${list_text(next_key,url)}</NextKeyMarker><NextUploadIdMarker>$next_id</NextUploadIdMarker>") }
+    xml_response("ListMultipartUploadsResult",out)
+}
+priv fn list_parts(mut db:bsqlite.Database,req:Http,path:S3Path,id:str) -> Response needs { std.sys.Fs } fails { Fault } {
+    let max_parts=list_limit(req,"max-parts")?
+    let marker=std.num.parse_i64(parameter(req,"part-number-marker")) ?? 0
+    let rows=read_db(mut db,"SELECT p.part,p.etag,p.bytes,p.modified,c.algorithm,c.value FROM parts p LEFT JOIN staged_checksums c ON p.upload_id=c.upload_id AND p.part=c.part WHERE p.upload_id=? AND p.part>? ORDER BY p.part LIMIT ?",[sql_text(id),sql_int(marker),sql_int(max_parts.to_i64()+1)])?
+    let more=max_parts!=0 && rows.len()>max_parts
+    let out="<Bucket>${path.bucket}</Bucket><Key>${xml(path.key)}</Key><UploadId>$id</UploadId>$OWNER<StorageClass>STANDARD</StorageClass><PartNumberMarker>$marker</PartNumberMarker><MaxParts>$max_parts</MaxParts><IsTruncated>$more</IsTruncated>"
+    let prior=staged_upload_sum(mut db,id)?
+    if !prior.algorithm.is_empty() { out.push("<ChecksumAlgorithm>${prior.algorithm}</ChecksumAlgorithm><ChecksumType>${prior.kind}</ChecksumType>") }
+    for i in 0..std.num.min(max_parts,rows.len()) {
+        let row=rows.rows[i]
+        let n=cell_int(row.vals[0])
+        let checksum=S3Checksum {algorithm:cell_text(row.vals[4]),value:cell_text(row.vals[5]),kind:""}
+        out.push("<Part><PartNumber>$n</PartNumber><LastModified>${cell_text(row.vals[3])}</LastModified><ETag>&quot;${cell_text(row.vals[1])}&quot;</ETag><Size>${cell_text(row.vals[2])}</Size>${checksum_xml(checksum)}</Part>")
+        if more && i+1==max_parts { out.push("<NextPartNumberMarker>$n</NextPartNumberMarker>") }
+    }
+    xml_response("ListPartsResult",out)
+}
+
+priv fn save_part(mut db:bsqlite.Database,id:str,part:i64,data:[u8],source:str,algorithm:str) -> Response needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    let digest=publish_blob(data)?
+    let etag=md5_tag(data)
+    let checksum=checksum_for(algorithm,data,digest)?
+    checksum.kind=""
+    let modified=iso_now()
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let _=write_db(mut db,"DELETE FROM parts WHERE upload_id=? AND part=?",[sql_text(id),sql_int(part)])?
+    let _=write_db(mut db,"INSERT INTO parts(upload_id,part,digest,etag,bytes,modified) VALUES(?,?,?,?,?,?)",[sql_text(id),sql_int(part),sql_text(digest),sql_text(etag),sql_int(data.len.to_i64()),sql_text(modified)])?
+    save_upload_sum(mut db,id,part,checksum)?
+    script(mut db,"COMMIT")?
+    if !source.is_empty() { return copy_result(true,etag,modified,source,checksum) }
+    Response {headers:"ETag: \"$etag\"\r\n${checksum_headers(checksum)}"}
+}
+priv fn upload_part(mut db:bsqlite.Database,req:Http,id:str,body:[u8]) -> Response needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    let algorithm=part_algorithm(req,staged_upload_sum(mut db,id)?)?
+    let n=std.num.parse_i64(parameter(req,"partNumber")) ?? 0
+    if n<1 || n>10000 { fail bad_argument("Use a part number from 1 to 10000.") }
+    if req.headers.contains("x-amz-copy-source") {
+        let src=copy_source(mut db,req)?
+        let data=read_blob(src.digest)?
+        let spec=header(req,"x-amz-copy-source-range")
+        if !spec.is_empty() {
+            let part=read_range(spec,data.len())?
+            return save_part(mut db,id,n,data.view_of()[part.start..part.end],src.version,algorithm)?
+        }
+        return save_part(mut db,id,n,data,src.version,algorithm)?
+    }
+    save_part(mut db,id,n,body,"",algorithm)?
+}
+
+// Validate the requested manifest before publishing a new head. Upload
+// records and their parts survive restarts and all failed completions.
+priv fn complete_upload(mut db:bsqlite.Database,req:Http,path:S3Path,id:str,mode:str,info:S3Object,body:[u8]) -> Response needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    check_write_conditions(mut db,path,req)?
+    let manifest=read_manifest(body)?
+    let sum=manifest_sum(req,staged_upload_sum(mut db,id)?,manifest)?
+    let digests=std.bytes.Bytes.new()
+    let records:Vec<StoredPart>=[]
+    let parts=read_db(mut db,"SELECT part,digest,etag,bytes FROM parts WHERE upload_id=? ORDER BY part",[sql_text(id)])?
+    let data=std.bytes.Bytes.new()
+    let hashes=std.bytes.Bytes.new()
+    let at:u64=0
+    for i in 0..manifest.len() {
+        let part=manifest[i]
+        while at<parts.len() && cell_int(parts.rows[at].vals[0])<part.number { at+=1 }
+        if at>=parts.len() || cell_int(parts.rows[at].vals[0])!=part.number { fail invalid_part() }
+        let etag=cell_text(parts.rows[at].vals[2])
+        if part.etag!=etag && part.etag!="\"$etag\"" { fail invalid_part() }
+        let n=cell_int(parts.rows[at].vals[3])
+        if i+1<manifest.len() && n<5242880 { fail Fault {kind:"EntityTooSmall",detail:"Every part except the last must contain at least 5 MiB."} }
+        if n<0 || n.to_u64()>MAX_OBJECT-data.len() {
+            fail Fault {status:413,kind:"EntityTooLarge",detail:"The assembled object exceeds 64 MiB."}
+        }
+        let digest=cell_text(parts.rows[at].vals[1])
+        let content=read_blob(digest)?
+        if content.len()!=n.to_u64() { fail io_fault() }
+        let digest_bytes=checksum_bytes(sum.algorithm,content)?
+        let supplied=std.enc.base64_str(digest_bytes,.Standard)
+        if !part.checksum.is_empty() && part.checksum!=supplied { fail digest_mismatch() }
+        records.push(StoredPart {number:part.number,size:n,checksum:supplied})
+        digests.push_bytes(digest_bytes)
+        data.push_bytes(content)
+        hashes.push_bytes(std.enc.hex_decode_vec(etag) ?? { fail io_fault() })
+        at+=1
+    }
+    complete_sum(mut sum,req,data,digests,manifest.len())?
+    let etag="${md5_tag(hashes)}-${manifest.len()}"
+    let obj=S3Object {bucket:path.bucket.clone(),key:path.key.clone(),modified:iso_now(),mime:info.mime.clone(),meta:info.meta.clone(),
+        size:data.len().to_i64(),digest:publish_blob(data)?,etag:etag.clone()}
+    obj.sum=sum
+    obj.parts=records
+    obj.tags=tags_from(read_db(mut db,"SELECT name,value FROM upload_tags WHERE upload_id=? ORDER BY name",[sql_text(id)])?)
+    let vid=put_version(mut db,obj,mode,"CompleteMultipartUpload",id)?
+    let loc="http://${header(req,"host")}${req.path}"
+    let result=xml_response("CompleteMultipartUploadResult","<Location>${xml(loc)}</Location><Bucket>${path.bucket}</Bucket><Key>${xml(path.key)}</Key><ETag>&quot;$etag&quot;</ETag>${checksum_xml(obj.sum)}")
+    result.headers=version_header(mode,vid)
+    result
+}
+priv fn multipart(mut db:bsqlite.Database,req:Http,path:S3Path,mode:str,body:[u8]) -> Response needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    if req.query.contains("uploads") {
+        if path.key.is_empty() && req.method=="GET" { return list_uploads(mut db,req,path.bucket)? }
+        if !path.key.is_empty() && req.method=="POST" { return start_upload(mut db,req,path)? }
+        fail bad_method()
+    }
+    let id=parameter(req,"uploadId")
+    if id.is_empty() || path.key.is_empty() { fail no_upload() }
+    let obj=upload_info(mut db,path,id)?
+    if req.method=="GET" { return list_parts(mut db,req,path,id)? }
+    if req.method=="PUT" { return upload_part(mut db,req,id,body)? }
+    if req.method=="DELETE" {
+        let _=write_db(mut db,"DELETE FROM uploads WHERE id=?",[sql_text(id)])?
+        return Response {status:204}
+    }
+    if req.method=="POST" { return complete_upload(mut db,req,path,id,mode,obj,body)? }
+    fail bad_method()
+}

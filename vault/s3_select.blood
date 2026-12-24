@@ -1,0 +1,127 @@
+namespace vault
+
+priv const SELECT_MAX:u64=16777216
+
+priv fn select_source(mut db:bsqlite.Database,path:S3Path,version:str) -> Vec<u8> needs { std.sys.Fs } fails { Fault } {
+    let _=version_mode(mut db,path.bucket)?
+    let obj=object_at(mut db,path.bucket,path.key,version)? ?? {
+        if !version.is_empty() { fail missing_version() }
+        fail missing_object()
+    }
+    if obj.deleted { fail missing_object() }
+    if obj.size.to_u64()>SELECT_MAX { fail select_limit() }
+    read_blob(obj.digest)?
+}
+// A JSON document can use either FROM S3Object or FROM S3Object[*]. Skip
+// ordinary quoted identifiers and strings when removing the root wildcard.
+priv fn select_sql(input:str) -> str fails { Fault } {
+    let fail_sql=Fault {kind:"InvalidExpression",detail:"Use one SQL SELECT over S3Object."}
+    let statements=pg_split(input) ?? { fail fail_sql }
+    if statements.len()!=1 || statements[0].arity!=0 { fail fail_sql }
+    let text=statements[0].sql
+    if sql_verb(text)!="select" { fail fail_sql }
+    let out=""
+    let start:u64=0
+    let i:u64=0
+    while i<text.len() {
+        if pg_delimiter(text.byte(i)) { i=pg_quote_end(text,i)?; continue }
+        if pg_word(text.byte(i)) {
+            let word=i
+            while i<text.len() && pg_word(text.byte(i)) { i+=1 }
+            if i+3<=text.len() && lower(text[word..i].clone())=="s3object" && text.byte(i)==91 && text.byte(i+1)==42 && text.byte(i+2)==93 {
+                out.push(text[start..i])
+                i+=3
+                start=i
+            }
+        } else { i+=1 }
+    }
+    out.push(text[start..])
+    out
+}
+priv fn select_csv_field(mut dest:std.bytes.Bytes,value:bsqlite.OwnedVal,plan:Selection) {
+    let text=cell_text(value)
+    let quoted=plan.quote_all || text.contains(plan.output_row) || text.contains("\"") || text.contains("\r") || text.contains("\n")
+    for i in 0..text.len() {
+        if text.byte(i)==plan.output_field { quoted=true; break }
+    }
+    if quoted {
+        dest.push_byte(34)
+        dest.push_str(text.replace("\"","\"\""))
+        dest.push_byte(34)
+    } else { dest.push_str(text) }
+}
+priv fn select_encode(plan:Selection,rows:bsqlite.RowSet) -> std.bytes.Bytes fails { Fault } {
+    if rows.len()>50000 || rows.columns.len()>256 || rows.len()*rows.columns.len()>250000 { fail select_limit() }
+    let out=std.bytes.Bytes.new()
+    let json=plan.output=="JSON"
+    let keys:Vec<str>=[]
+    if json {
+        let names:Set<str>=Set.new()
+        for column in rows.columns {
+            if !names.insert(column.name.clone()) { fail bad_argument("Use unique output column aliases for JSON.") }
+            keys.push(quote(column.name))
+        }
+    }
+    for row in rows.rows {
+        if json { out.push_byte(123) }
+        for i in 0..row.vals.len() {
+            if i>0 { out.push_byte(if json {44} else {plan.output_field}) }
+            if json {
+                out.push_str(keys[i])
+                out.push_byte(58)
+                if row.vals[i] is .Int(n) { out.push_str("$n") }
+                else { out.push_str(json_cell(row.vals[i])) }
+            } else { select_csv_field(mut out,row.vals[i],plan) }
+            if out.len()>SELECT_MAX { fail select_limit() }
+        }
+        if json { out.push_byte(125) }
+        out.push_str(plan.output_row)
+    }
+    out
+}
+priv fn select_run(plan:Selection,source:[u8],scanned:u64) -> Response needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    let sql=select_sql(plan.sql)?
+    let db=match (try bsqlite.Database.open_memory_with_key("",.Exclusive,std.crypto.SipKey.random() ?? { fail io_fault() })) {
+        .Ok(handle) => handle,
+        .Err(e) => { fail sql_error(e) },
+    }
+    defer bsqlite.Database.close(move db)
+    db.set_clock_wall_ns(std.time.wall_ns())
+    let processed=select_import(mut db,plan,source)?
+    let args:Vec<bsqlite.OwnedVal>=[]
+    if !plan.parameters.is_empty() {
+        let json=std.json.decode_value_bytes(plan.parameters,3) ?? { fail bad_argument("Invalid worksheet parameters.") }
+        args=sql_params(json)?
+    }
+    let rows=read_db(mut db,sql,args)?
+    if plan.output=="VaultRows" {
+        if rows.len()>50000 || rows.columns.len()>256 || rows.len()*rows.columns.len()>250000 { fail select_limit() }
+        let body=result_json(rows,50000)?
+        if body.len()>SELECT_MAX { fail select_limit() }
+        return select_response(plan,body,if plan.gzip {scanned} else {processed},processed)
+    }
+    let data=select_encode(plan,rows)?
+    select_response(plan,data,if plan.gzip {scanned} else {processed},processed)
+}
+priv fn s3_select(catalog:std.sync.Mutex<bsqlite.Database>,req:Http,body:[u8]) -> Response needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails { Fault } {
+    let path=s3_path(if req.path.starts_with("/s3/") {req.path[3..].clone()} else {req.path.clone()})?
+    s3_parameters(req,path)?
+    if path.bucket.is_empty() || path.key.is_empty() || req.headers.contains("range") { fail bad_argument("Select one object with an optional ScanRange.") }
+    let plan=selection_plan(body)?
+    // Snapshot immutable bytes under the catalog lock, release it, then
+    // parse and query independently of every live database connection.
+    let version=parameter(req,"versionId")
+    let loaded=catalog.with { mut db => try select_source(mut db,path,version) }
+    let data=loaded?
+    if plan.gzip {
+        let clear=std.compress.gzip.decompress(data,SELECT_MAX) ?? { fail Fault {kind:"InvalidCompressionFormat",detail:"Invalid or oversized GZIP data."} }
+        return select_run(plan,clear,data.len())?
+    }
+    select_run(plan,data,data.len())?
+}
+
+test "select source is read-only and protects quoted wildcard text" {
+    assert select_sql("SELECT 's3object[*]' AS literal FROM S3Object[*] AS s;")?=="SELECT 's3object[*]' AS literal FROM S3Object AS s"
+    assert (try select_sql("SELECT 1; DROP TABLE S3Object")) is .Err(_)
+    assert (try select_sql("UPDATE S3Object SET a=1")) is .Err(_)
+}

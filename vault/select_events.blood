@@ -1,0 +1,45 @@
+namespace vault
+
+// AWS event-stream framing. Each message has two checksums. The first
+// covers only the two sizing fields. The final one includes the prelude CRC.
+priv fn event_header(mut bytes:std.bytes.Bytes,key:str,value:str) {
+    bytes.push_byte(key.len().to_u8())
+    bytes.push_str(key)
+    bytes.push_byte(7)
+    bytes.push_u16_be(value.len().to_u16())
+    bytes.push_str(value)
+}
+priv fn select_frame(mut out:std.bytes.Bytes,name:str,mime:str,data:[u8]) {
+    let start=out.len()
+    out.push_u32_be(0)
+    out.push_u32_be(0)
+    out.push_u32_be(0)
+    event_header(mut out,":message-type","event")
+    event_header(mut out,":event-type",name)
+    if !mime.is_empty() { event_header(mut out,":content-type",mime) }
+    let header=out.len()-start-12
+    out.put_u32_be(start,(16+header+data.len).to_u32())
+    out.put_u32_be(start+4,header.to_u32())
+    let prelude=std.hash.crc32(out.view_range(start,start+8))
+    out.put_u32_be(start+8,prelude)
+    out.push_bytes(data)
+    let message=std.hash.crc32(out.view_range(start,out.len()))
+    out.push_u32_be(message)
+}
+priv fn select_stats(mut out:std.bytes.Bytes,name:str,scanned:u64,processed:u64,returned:u64) {
+    let body="<$name><BytesScanned>$scanned</BytesScanned><BytesProcessed>$processed</BytesProcessed><BytesReturned>$returned</BytesReturned></$name>"
+    select_frame(mut out,name,"text/xml",body)
+}
+priv fn select_response(plan:Selection,results:[u8],scanned:u64,processed:u64) -> Response {
+    let out=std.bytes.Bytes.new()
+    if plan.progress { select_stats(mut out,"Progress",scanned,processed,0) }
+    let pos:u64=0
+    while pos<results.len {
+        let end=std.num.min(results.len,pos+65536)
+        select_frame(mut out,"Records","application/octet-stream",results[pos..end])
+        pos=end
+    }
+    select_stats(mut out,"Stats",scanned,processed,results.len)
+    select_frame(mut out,"End","","")
+    Response {mime:"application/vnd.amazon.eventstream",body:std.bytes.Bytes.into_vec(move out)}
+}

@@ -1,0 +1,188 @@
+namespace khartoum
+
+priv fn int_at(mut sheet: Sheet, args: Vec<str>, i: u64, fallback: i64, depth: u64) -> i64 fails { Fault } {
+    if i >= args.len() || args[i].is_empty() { return fallback }
+    as_integer(scalar(mut sheet, args[i], depth)?)?
+}
+
+priv fn option_at(mut sheet: Sheet, args: Vec<str>, i: u64, fallback: bool, depth: u64) -> bool fails { Fault } {
+    if i >= args.len() || args[i].is_empty() { return fallback }
+    truth(scalar(mut sheet, args[i], depth)?)?
+}
+
+priv fn ref_call(s: str) -> bool {
+    if !s.ends_with(")") { return false }
+    let at: u64 = 0
+    let name = word(s, mut at)
+    if !matches(" INDIRECT OFFSET INDEX ", name) || !take(s, mut at, 40) { return false }
+    let _ = arguments(s,mut at) ?? { return false }
+    at == s.len()
+}
+
+// A reference-producing expression can feed another function without
+// reading any unselected values (especially important for INDEX and OFFSET).
+priv fn resolve_region(mut sheet: Sheet, arg: str, depth: u64) -> Region fails { Fault } {
+    if depth > 128 { fail Fault { code: "#DEPTH!" } }
+    if sheet.scope > 0 {
+        let slot = bound_name(sheet,uppercase(arg))
+        if slot > 0 && sheet.bindings[slot-1].source.range { return sheet.bindings[slot-1].source.area }
+    }
+    if !ref_call(arg) { return parse_region(arg)? }
+    let at: u64 = 0
+    let name = word(arg, mut at)
+    if !take(arg, mut at, 40) { fail Fault { code: "#REF!" } }
+    let args = arguments(arg, mut at)?
+    if at != arg.len() { fail Fault { code: "#REF!" } }
+    reference_function(mut sheet, name, args, depth + 1)?
+}
+
+priv fn reference_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Region fails { Fault } {
+    if op == "INDIRECT" {
+        count_args(args, 1, 2)?
+        if !option_at(mut sheet, args, 1, true, depth)? { fail Fault { code: "#REF!" } }
+        return parse_region(display(scalar(mut sheet, args[0], depth)?))?
+    }
+    count_args(args, if op == "OFFSET" { 3 } else { 2 }, if op == "OFFSET" { 5 } else { 3 })?
+    let area = resolve_region(mut sheet, args[0], depth + 1)?
+    if op == "INDEX" {
+        let row = int_at(mut sheet, args, 1, 0, depth)?
+        let col = int_at(mut sheet, args, 2, 0, depth)?
+        if args.len() == 2 && area.height() == 1 {
+            col = row
+            row = 1
+        }
+        if row < 0 || col < 0 { fail Fault { code: "#VALUE!" } }
+        if row > area.height().to_i64() || col > area.width().to_i64() { fail Fault { code: "#REF!" } }
+        if row > 0 {
+            area.top += row.to_u64() - 1
+            area.bottom = area.top
+        }
+        if col > 0 {
+            area.left += col.to_u64() - 1
+            area.right = area.left
+        }
+        return area
+    }
+    let x = area.left.to_i64() + int_at(mut sheet, args, 2, 0, depth)?
+    let y = area.top.to_i64() + int_at(mut sheet, args, 1, 0, depth)?
+    let width = int_at(mut sheet, args, 4, area.width().to_i64(), depth)?
+    let height = int_at(mut sheet, args, 3, area.height().to_i64(), depth)?
+    if width < 1 || height < 1 || x < 0 || y < 0 || x + width > 16384 || y + height > 1048576 { fail Fault { code: "#REF!" } }
+    Region { left: x.to_u64(), right: (x+width-1).to_u64(), top: y.to_u64(), bottom: (y+height-1).to_u64() }
+}
+
+priv fn address_text(mut sheet: Sheet, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    count_args(args, 2, 5)?
+    let row = int_at(mut sheet, args, 0, 0, depth)?
+    let col = int_at(mut sheet, args, 1, 0, depth)?
+    let abs = int_at(mut sheet, args, 2, 1, depth)?
+    let a1 = option_at(mut sheet, args, 3, true, depth)?
+    if row < 1 || col < 1 || row > 1048576 || col > 16384 || abs < 1 || abs > 4 { fail Fault { code: "#VALUE!" } }
+    let out = ""
+    if args.len() > 4 {
+        let name = display(scalar(mut sheet, args[4], depth)?)
+        if name.contains(" ") || name.contains("'") {
+            out.push("'")
+            out.push(name.replace("'", "''"))
+            out.push("'!")
+        } else { out.push("$name!") }
+    }
+    if a1 {
+        if abs == 1 || abs == 3 { out.push("$$") }
+        out.push(column(col.to_u64() - 1))
+        if abs == 1 || abs == 2 { out.push("$$") }
+        out.push("$row")
+    } else {
+        if abs == 1 || abs == 2 { out.push("R$row") } else { out.push("R[$row]") }
+        if abs == 1 || abs == 3 { out.push("C$col") } else { out.push("C[$col]") }
+    }
+    string_value(out)
+}
+
+priv fn lookup_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    if matches(" INDEX OFFSET INDIRECT ", op) {
+        let area = reference_function(mut sheet, op, args, depth)?
+        if area.size() != 1 { fail Fault { code: "#VALUE!" } }
+        return read_cell(mut sheet, area.key(0), depth)?
+    }
+    if op == "ADDRESS" { return address_text(mut sheet, args, depth)? }
+    if matches(" ROWS COLUMNS ROW COLUMN ", op) {
+        let size = op.ends_with("S")
+        let vertical = op.starts_with("ROW")
+        count_args(args, if size { 1 } else { 0 }, 1)?
+        if args.is_empty() {
+            if sheet.active == 17179869184 { fail Fault { code: "#REF!" } }
+            let index = if vertical { sheet.active / 16384 } else { sheet.active % 16384 }
+            return number((index + 1).to_f64())
+        }
+        let area = resolve_region(mut sheet, args[0], depth)?
+        if size { return number((if vertical { area.height() } else { area.width() }).to_f64()) }
+        return number((if vertical { area.top+1 } else { area.left+1 }).to_f64())
+    }
+    let classic = op == "VLOOKUP" || op == "HLOOKUP"
+    let position = op == "MATCH" || op == "XMATCH"
+    count_args(args, if position { 2 } else { 3 }, if op == "XLOOKUP" { 6 } else if op == "MATCH" { 3 } else { 4 })?
+    let key = scalar(mut sheet, args[0], depth)?
+    let keys = resolve_region(mut sheet, args[1], depth)?
+    let values = keys
+    let mode: i64 = 0
+    let search: i64 = 1
+    if classic {
+        let index = int_at(mut sheet, args, 2, 1, depth)?
+        if index <= 0 { fail Fault { code: "#VALUE!" } }
+        if op == "VLOOKUP" {
+            if index > keys.width().to_i64() { fail Fault { code: "#REF!" } }
+            keys.right = keys.left
+            values.left += index.to_u64() - 1
+            values.right = values.left
+        } else {
+            if index > keys.height().to_i64() { fail Fault { code: "#REF!" } }
+            keys.bottom = keys.top
+            values.top += index.to_u64() - 1
+            values.bottom = values.top
+        }
+        mode = if option_at(mut sheet, args, 3, true, depth)? { -1 } else { 2 }
+    } else {
+        if keys.width() > 1 && keys.height() > 1 { fail Fault { code: "#VALUE!" } }
+        if op == "MATCH" {
+            mode = -int_at(mut sheet, args, 2, 1, depth)?
+            if mode == 0 { mode = 2 }
+            else if mode != 1 && mode != -1 { fail Fault { code: "#N/A" } }
+        } else {
+            if !position {
+                values = resolve_region(mut sheet, args[2], depth)?
+                if values.width() != keys.width() || values.height() != keys.height() { fail Fault { code: "#VALUE!" } }
+            }
+            let i: u64 = if position { 2 } else { 4 }
+            mode = int_at(mut sheet, args, i, 0, depth)?
+            search = int_at(mut sheet, args, i + 1, 1, depth)?
+            if mode < -1 || mode > 2 || search < -2 || search == 0 || search > 2 { fail Fault { code: "#VALUE!" } }
+        }
+    }
+    watch_region(mut sheet, keys)
+    let pattern = uppercase(key.text)
+    let index = keys.size()
+    let best = Value {}
+    for j in 0..keys.size() {
+        let i = if search < 0 { keys.size() - j - 1 } else { j }
+        let candidate = evaluate(mut sheet, keys.key(i), depth)
+        if !candidate.error.is_empty() { continue }
+        let c = compare(candidate, key)
+        if (mode == 2 && key.string && candidate.string && wildcard(pattern, uppercase(candidate.text))) || (c == 0 && (mode != 2 || !key.string)) {
+            index = i
+            break
+        }
+        if candidate.string != key.string || candidate.logical != key.logical || blank(candidate) { continue }
+        if (mode == -1 && c < 0 && (index == keys.size() || compare(candidate,best) > 0)) ||
+            (mode == 1 && c > 0 && (index == keys.size() || compare(candidate,best) < 0)) {
+            best = candidate
+            index = i
+        }
+    }
+    if index == keys.size() {
+        if op == "XLOOKUP" && args.len() > 3 && !args[3].is_empty() { return scalar(mut sheet, args[3], depth)? }
+        fail Fault { code: "#N/A" }
+    }
+    if position { return number((index+1).to_f64()) }
+    read_cell(mut sheet, values.key(index), depth)?
+}

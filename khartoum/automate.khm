@@ -1,0 +1,19 @@
+# A reusable macro for the Expenses sheet.
+# Calculate each category's half-year cost, then flag large categories.
+SUB Tag
+  IF H${row} >= ${limit} THEN
+    SET I${row} Review
+  ELSE
+    SET I${row} OK
+  END IF
+END SUB
+
+LET limit = 3000
+SET H1 H1 total
+SET I1 Status
+FOR row = 2 TO 9
+  SET H${row} =SUM(B${row}:G${row})
+  CALL Tag
+NEXT row
+SET H10 =SUM(H2:H9)
+ASSERT =H10>=0

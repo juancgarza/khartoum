@@ -1,0 +1,90 @@
+namespace vault
+
+priv fn group_lag(mut db:bsqlite.Database,key:str,cursor:str) -> i64 needs { std.sys.Fs } fails { Fault } {
+    let data=read_db(mut db,"SELECT COUNT(*) FROM stream_entries WHERE key=? AND sort_id>?",[sql_text(key),sql_text(cursor)])?
+    cell_int(data.rows[0].vals[0])
+}
+priv fn group_info(mut db:bsqlite.Database,key:str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let data=read_db(mut db,r#"
+        SELECT g.name,g.delivered_id,g.entries_read,g.sort_id,
+            (SELECT COUNT(*) FROM stream_consumers c WHERE c.group_id=g.id),
+            (SELECT COUNT(*) FROM stream_pending p WHERE p.group_id=g.id)
+        FROM stream_groups g WHERE g.key=? ORDER BY g.name
+    "#,[sql_text(key)])?
+    let out=reply_array(data.len())
+    for row in data.rows {
+        out.push_str("*12\r\n")
+        append_bulk(mut out,"name")
+        append_bulk(mut out,cell_text(row.vals[0]))
+        append_bulk(mut out,"consumers")
+        out.push_bytes(reply_num(cell_int(row.vals[4])))
+        append_bulk(mut out,"pending")
+        out.push_bytes(reply_num(cell_int(row.vals[5])))
+        append_bulk(mut out,"last-delivered-id")
+        append_bulk(mut out,cell_text(row.vals[1]))
+        append_bulk(mut out,"entries-read")
+        let read=cell_int(row.vals[2])
+        if read<0 { out.push_bytes(reply_nil()) } else { out.push_bytes(reply_num(read)) }
+        append_bulk(mut out,"lag")
+        out.push_bytes(reply_num(group_lag(mut db,key,cell_text(row.vals[3]))?))
+        if out.len()>MAX_OBJECT { fail redis_fault("group information exceeds 64 MiB") }
+    }
+    out
+}
+priv fn consumer_info(mut db:bsqlite.Database,group:i64,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let data=read_db(mut db,r#"
+        SELECT c.name,c.seen_ms,COUNT(p.sort_id) FROM stream_consumers c
+        LEFT JOIN stream_pending p ON c.group_id=p.group_id AND c.name=p.owner
+        WHERE c.group_id=? GROUP BY c.name,c.seen_ms ORDER BY c.name
+    "#,[sql_int(group)])?
+    let out=reply_array(data.len())
+    for row in data.rows {
+        out.push_str("*6\r\n")
+        append_bulk(mut out,"name")
+        append_bulk(mut out,cell_text(row.vals[0]))
+        append_bulk(mut out,"pending")
+        out.push_bytes(reply_num(cell_int(row.vals[2])))
+        append_bulk(mut out,"idle")
+        out.push_bytes(reply_num(std.num.max(0,now-cell_int(row.vals[1]))))
+        if out.len()>MAX_OBJECT { fail redis_fault("consumer information exceeds 64 MiB") }
+    }
+    out
+}
+priv fn stream_info(mut db:bsqlite.Database,r:Command,op:str,key:str,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    if op=="consumers" && r.args.len()==4 {
+        let group=find_group(mut db,key,key_arg(r,3)?)?
+        if group.id==0 { fail no_group() }
+        return consumer_info(mut db,group.id,now)?
+    }
+    if r.args.len()!=3 { fail syntax() }
+    if op=="groups" { return group_info(mut db,key)? }
+    if op!="stream" { fail syntax() }
+    let out=reply_array(16)
+    let stats=stream_stats(mut db,key)?
+    let counts=read_db(mut db,"SELECT COUNT(*) FROM stream_groups WHERE key=?",[sql_text(key)])?
+    append_bulk(mut out,"length")
+    out.push_bytes(reply_num(stream_size(mut db,key)?))
+    append_bulk(mut out,"last-generated-id")
+    append_bulk(mut out,stream_id_str(stream_last(mut db,key)?))
+    append_bulk(mut out,"max-deleted-entry-id")
+    append_bulk(mut out,stats.deleted)
+    append_bulk(mut out,"entries-added")
+    out.push_bytes(reply_num(stats.added))
+    append_bulk(mut out,"groups")
+    out.push_bytes(reply_num(cell_int(counts.rows[0].vals[0])))
+    for i in 0..2 {
+        let row=stream_rows(mut db,key,StreamRange {start:stream_bound("-",false)?,stop:stream_bound("+",true)?,limit:1,desc:i==1})?
+        if i==0 {
+            append_bulk(mut out,"recorded-first-entry-id")
+            append_bulk(mut out,if row.is_empty() {"0-0"} else {cell_text(row.rows[0].vals[1])})
+        }
+        append_bulk(mut out,if i==0 {"first-entry"} else {"last-entry"})
+        if row.is_empty() { out.push_bytes(reply_nil()) }
+        else {
+            out.push_str("*2\r\n")
+            append_bulk(mut out,cell_text(row.rows[0].vals[1]))
+            stream_field_reply(mut db,cell_int(row.rows[0].vals[0]),mut out)?
+        }
+    }
+    out
+}

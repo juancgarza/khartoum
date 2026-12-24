@@ -1,0 +1,136 @@
+namespace vault
+
+// Vault controls the journal mode and serializes downloads with transactions.
+// A live WAL cannot safely be ignored when exporting just the main file.
+priv fn export_database(db:bsqlite.Database) -> Response needs { std.sys.Fs } fails { Fault } {
+    let path="objects/data.db"
+    if db.is_poisoned() || db.is_in_transaction() || (std.sys.Fs.exists("$path-wal") ?? true) {
+        fail Fault {status:409,detail:"Database snapshot is unavailable during recovery."}
+    }
+    let info=std.sys.Fs.lstat(path) ?? { fail Fault {status:404,detail:"Create a table before downloading the database."} }
+    if info.len==0 { fail Fault {status:404,detail:"Create a table before downloading the database."} }
+    if info.len>268435456 { fail Fault {status:413,detail:"For databases over 256 MiB, use vault --backup."} }
+    let bytes=std.sys.Fs.read_regular_bounded_nofollow(path,info.len) ?? { fail io_fault() }
+    Response {mime:"application/vnd.sqlite3",headers:"Content-Disposition: attachment; filename=\"data.sqlite\"\r\n",body:std.bytes.Bytes.into_vec(move bytes)}
+}
+priv fn check_heads(mut db:bsqlite.Database) needs { std.sys.Fs } fails { Fault } {
+    let invalid=read_db(mut db,"SELECT v.id FROM versions v LEFT JOIN heads h ON v.bucket=h.bucket AND v.object_key=h.object_key WHERE h.version IS NULL OR h.version<v.id LIMIT 1",[])?
+    let wrong=read_db(mut db,"SELECT h.version FROM heads h JOIN versions v ON h.version=v.id WHERE h.bucket<>v.bucket OR h.object_key<>v.object_key LIMIT 1",[])?
+    if !invalid.is_empty() || !wrong.is_empty() { fail Fault {detail:"Current object index is inconsistent."} }
+}
+
+priv fn open_store(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Random } fails { Fault, std.os.Errno } {
+    let key = std.crypto.SipKey.random()?
+    match (try bsqlite.Database.open_rw_with_key(path, key)) {
+        .Ok(handle) => handle,
+        .Err(e) => fail sql_error(e),
+    }
+}
+
+// A valid SQLite header and an intact set of objects cannot tell us whether
+// the original SQL file disappeared or a different valid one took its place.
+// Hash each database with bounded memory, including snapshots over 256 MiB.
+priv fn file_checksum(path:str) -> str needs { std.sys.Fs } fails { Fault,std.sys.IoError } {
+    let input=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer { std.sys.Fs.close(move input) ?? () }
+    let stat=std.sys.Fs.stat_fd(input)?
+    if stat.kind!=.File { fail Fault {detail:"Expected a regular file at $path."} }
+    let digest=std.crypto.Sha256.new()
+    let buf=std.bytes.Bytes.with_capacity(65536)
+    let seen:u64=0
+    while true {
+        buf.clear()
+        let n=std.sys.Fs.read_some(input,mut buf)?
+        if n==0 { break }
+        seen+=n
+        if seen>stat.len { fail Fault {detail:"File grew during verification."} }
+        digest.update(buf)
+    }
+    if seen!=stat.len { fail Fault {detail:"Unexpected end of database during verification."} }
+    std.enc.hex_str(digest.finish())
+}
+priv fn snapshot_manifest(dir:str) -> str needs { std.sys.Fs } fails { Fault,std.sys.IoError } {
+    let catalog=file_checksum("$dir/catalog.db")?
+    let data=if std.sys.Fs.exists("$dir/data.db")? {file_checksum("$dir/data.db")?} else {"absent"}
+    let sample=if std.sys.Fs.exists("$dir/.khartoum-sample")? {file_checksum("$dir/.khartoum-sample")?} else {"absent"}
+    "Vault 3\ncatalog.db $catalog\ndata.db $data\nsample $sample\n"
+}
+
+priv fn maintenance(action:str,dest:str) needs { std.sys.Fs,std.sys.Stdio,std.sys.Random } fails { Fault,std.sys.IoError,std.os.Errno } {
+    if !std.sys.Fs.exists("objects/catalog.db")? { fail Fault {detail:"No existing Vault catalog in this directory."} }
+    let lock=std.sys.Fs.open("objects/.lock",.ReadWriteCreateNoFollow)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking) ?? { fail Fault {detail:"Store is busy. Stop the server before maintenance."} }
+    let restoring=action=="--restore-to"
+    let backup=action=="--backup" || restoring
+    if backup && (dest.is_empty() || std.sys.Fs.exists(dest)?) { fail Fault {detail:"Choose a new, unused backup directory."} }
+    let verifying=action=="--verify-backup" || restoring
+    let expected=""
+    if verifying {
+        let marker=std.sys.Fs.read_regular_bounded_nofollow("VAULT_BACKUP",1024)?
+        expected=marker.to_str() ?? { fail Fault {detail:"Malformed backup manifest."} }
+        if !expected.starts_with("Vault 2\n") && expected!=snapshot_manifest("objects")? {
+            fail Fault {detail:"Database or sample marker does not match the backup manifest."}
+        }
+    }
+    let catalog=open_store("objects/catalog.db")?
+    defer bsqlite.Database.close(move catalog)
+    script(mut catalog,"PRAGMA journal_mode=DELETE")?
+    verify_sqlite(mut catalog)?
+    check_heads(mut catalog)?
+    let has_data=std.sys.Fs.exists("objects/data.db")?
+    if has_data {
+        let user=open_store("objects/data.db")?
+        defer bsqlite.Database.close(move user)
+        script(mut user,"PRAGMA journal_mode=DELETE")?
+        verify_sqlite(mut user)?
+    }
+    let refs=read_db(mut catalog,"SELECT digest,bytes FROM versions WHERE deleted=0 UNION SELECT digest,bytes FROM parts",[])?
+    let reachable:Set<str>=Set.new()
+    let total:u64=0
+    if backup {
+        std.sys.Fs.create_dir(dest)?
+        std.sys.Fs.make_dir_all("$dest/objects/blobs")?
+    }
+    for row in refs.rows {
+        let digest=cell_text(row.vals[0])
+        let blob=read_blob(digest)?
+        if blob.len().to_i64()!=cell_int(row.vals[1]) { fail Fault {detail:"Object length mismatch."} }
+        total+=blob.len()
+        let _=reachable.insert(digest.clone())
+        if backup { std.sys.Fs.write_durable("$dest/objects/blobs/$digest",blob,.Stable)? }
+    }
+    let orphaned:u64=0
+    let reclaimed:u64=0
+    if verifying && expected.starts_with("Vault 2\n") {
+        if expected!="Vault 2\n${reachable.len()} blobs, $total bytes\n" { fail Fault {detail:"Legacy backup contents do not match."} }
+        std.sys.Stdio.eprintln("Legacy backup. Database file checksums unavailable.")
+    }
+    for entry in std.sys.Fs.list("objects/blobs")? {
+        if entry.kind!=.File || entry.name.len()!=64 || reachable.contains(entry.name) { continue }
+        let path=blob_path(entry.name) ?? { continue }
+        let stat=std.sys.Fs.lstat(path)?
+        if stat.kind!=.File { continue }
+        orphaned+=1
+        reclaimed+=stat.len
+        if action=="--gc" { std.sys.Fs.remove(path)? }
+    }
+    if backup {
+        let manifest=snapshot_manifest("objects")?
+        if restoring && !expected.starts_with("Vault 2\n") && manifest!=expected {
+            fail Fault {detail:"Database changed during restore."}
+        }
+        if has_data { let _=std.sys.Fs.copy_file("objects/data.db","$dest/objects/data.db")? }
+        let _=std.sys.Fs.copy_file("objects/catalog.db","$dest/objects/catalog.db")?
+        if std.sys.Fs.exists("objects/.khartoum-sample")? {
+            std.sys.Fs.write_durable("$dest/objects/.khartoum-sample","Khartoum demo 1\n",.Stable)?
+        }
+        if snapshot_manifest("$dest/objects")?!=manifest { fail Fault {detail:"Backup copy verification failed."} }
+        if !restoring { std.sys.Fs.write_durable("$dest/VAULT_BACKUP",manifest,.Stable)? }
+        let operation=if restoring {"Restored"} else {"Backup saved"}
+        std.sys.Stdio.eprintln("$operation in $dest")
+    }
+    std.sys.Stdio.eprintln("Integrity OK. Verified ${reachable.len()} unique blobs, $total bytes.")
+    let label=if action=="--gc" { "Removed" } else { "Found" }
+    std.sys.Stdio.eprintln("$label $orphaned unreferenced blobs, $reclaimed bytes.")
+}

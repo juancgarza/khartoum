@@ -1,0 +1,154 @@
+namespace khartoum
+
+// Only the CLI/editor can load files. No host services are available to scripts.
+priv struct Book {
+    current: Sheet,
+    name: str = "Base",
+    others: Map<str, Sheet>,
+    remaining: u64 = 100000,
+}
+
+priv fn select_sheet(mut book: Book, name: str, duplicate: bool) fails { Fault } {
+    if name.is_empty() || name.contains(" ") { fail Fault { code: "Expected one sheet name" } }
+    if name == book.name && !duplicate { return }
+    if duplicate {
+        if name == book.name || book.others.contains(name) { fail Fault { code: "Duplicate sheet $name" } }
+        if book.others.len() >= 31 { fail Fault { code: "Sheet limit reached" } }
+        book.others.insert(book.name.clone(), book.current.clone())
+    } else {
+        let next = book.others.remove(name) ?? { fail Fault { code: "Unknown sheet $name" } }
+        book.others.insert(book.name.clone(), std.mem.replace(mut book.current, move next))
+    }
+    book.name = name.clone()
+}
+
+// Shift A1 tokens in formulas, including range endpoints.
+priv fn translate(raw: str, dx: u64, dy: u64) -> str fails { Fault } {
+    if !raw.starts_with("=") && !raw.starts_with("+") && !raw.starts_with("@") { return raw.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < raw.len() {
+        let start = at
+        if raw.byte(at) == 34 || raw.byte(at) == 39 {
+            let quote = raw.byte(at)
+            at += 1
+            while at < raw.len() {
+                at += 1
+                if raw.byte(at - 1) == quote { break }
+            }
+        } else if letter(raw.byte(at)) || raw.byte(at) == 36 {
+            let lock_x = raw.byte(at) == 36
+            if lock_x { at += 1 }
+            let letters = at
+            while at < raw.len() && letter(raw.byte(at)) { at += 1 }
+            let lock_y = at < raw.len() && raw.byte(at) == 36
+            if lock_y { at += 1 }
+            let digits = at
+            while at < raw.len() && digit(raw.byte(at)) { at += 1 }
+            let exponent = start > 0 && upper(raw.byte(start)) == 69 && digit(raw.byte(start-1))
+            let named = start > 0 && (raw.byte(start-1) == 95 || (raw.byte(start-1) == 46 && !(start >= 3 && raw.byte(start-3) == 46 && raw.byte(start-2) == 46)))
+            if !exponent && !named && digits > letters && at > digits && (at == raw.len() || (raw.byte(at) != 33 && raw.byte(at) != 40 && !letter(raw.byte(at)) && raw.byte(at) != 95)) {
+                let token = raw[start..at].clone().replace("$$", "")
+                let cell = address(token)?
+                let x = cell % 16384 + (if lock_x { 0 } else { dx })
+                let y = cell / 16384 + (if lock_y { 0 } else { dy })
+                if x >= 16384 || y >= 1048576 { fail Fault { code: "#REF!" } }
+                if lock_x { out.push("$$") }
+                out.push(column(x))
+                if lock_y { out.push("$$") }
+                out.push("${y + 1}")
+                continue
+            }
+        } else {
+            at += 1
+            while at < raw.len() && !letter(raw.byte(at)) && raw.byte(at) != 36 && raw.byte(at) != 34 && raw.byte(at) != 39 { at += 1 }
+        }
+        out.push(raw[start..at].clone())
+    }
+    out
+}
+
+priv fn step(mut book: Book, line: str) fails { Fault } {
+    if line.contains("\t") || line.contains("\r") { fail Fault { code: "Use spaces between arguments" } }
+    let sep = line.find(" ") ?? { fail Fault { code: "Missing arguments" } }
+    let op = line[..sep].clone()
+    let rest = line[sep + 1..].trim()
+    if op == "CLONE" || op == "USE" || op == "SHEET" {
+        select_sheet(mut book, rest, op == "CLONE")?
+        return
+    }
+    let split = rest.find(" ") ?? rest.len()
+    let target = rest[..split].clone()
+    let raw = if split < rest.len() { rest[split + 1..].trim() } else { "" }
+    if op == "TEXT" {
+        if book.remaining == 0 { fail Fault { code: "Macro write limit reached" } }
+        let text = std.json.decode<str>(raw) ?? { fail Fault { code: "TEXT requires a quoted string" } }
+        book.remaining -= 1
+        book.current.set(target, text)?
+        return
+    }
+    if op == "ASSERT" {
+        let actual = book.current.get(target)?
+        if actual != raw { fail Fault { code: "$target expected '$raw', got '$actual'" } }
+        return
+    }
+    if op != "SET" && op != "FILL" && op != "CLEAR" && op != "FREEZE" {
+        fail Fault { code: "Unknown command $op" }
+    }
+    let parts = target.split(":")
+    if parts.is_empty() || parts.len() > 2 || (op == "SET" && parts.len() != 1) {
+        fail Fault { code: "Invalid target" }
+    }
+    if (op == "FREEZE" || op == "CLEAR") && !raw.is_empty() { fail Fault { code: "Unexpected argument" } }
+    if (op == "FILL" || op == "SET") && raw.is_empty() { fail Fault { code: "Missing value" } }
+    let a = address(parts[0])?
+    let b = address(parts[parts.len() - 1])?
+    let left = a % 16384
+    let top = a / 16384
+    let right = b % 16384
+    let bottom = b / 16384
+    if right < left || bottom < top { fail Fault { code: "Range must start at upper left" } }
+    let count = (right - left + 1) * (bottom - top + 1)
+    if count > book.remaining { fail Fault { code: "Macro write limit reached" } }
+    book.remaining -= count
+    for y in top..=bottom {
+        for x in left..=right {
+            let name = "${column(x)}${y + 1}"
+            if op == "FREEZE" {
+                let v = evaluate(mut book.current, y * 16384 + x, 0)
+                if !v.error.is_empty() { fail Fault { code: v.error } }
+                let text = display(v)
+                if v.string { text = "'$text" }
+                book.current.set(name, text)?
+            } else if op == "FILL" {
+                book.current.set(name, translate(raw, x - left, y - top)?)?
+            } else { book.current.set(name, raw)? }
+        }
+    }
+}
+
+priv fn automate(original: Sheet, script: str, selection: str) -> Sheet fails { Fault } {
+    let book = Book { current: original.clone(), others: Map.new() }
+    let vm = compile_script(script)?
+    let reply = ""
+    while true {
+        try {
+            let line = advance(mut vm, reply)?
+            if line.is_empty() { break }
+            reply = ""
+            if line.starts_with("EVAL ") {
+                let expression = line[5..].trim()
+                let at: u64 = if expression.starts_with("=") { 1 } else { 0 }
+                let value = calculate(mut book.current, expression, at, 0)
+                if !value.error.is_empty() { fail Fault { code: value.error } }
+                reply = display(value)
+            } else {
+                step(mut book, line)?
+            }
+        } catch {
+            Fault { code } => { fail macro_error(vm.current_line, code) },
+        }
+    }
+    if !selection.is_empty() { select_sheet(mut book, selection, false)? }
+    book.current
+}

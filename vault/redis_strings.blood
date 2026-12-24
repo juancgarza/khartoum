@@ -1,0 +1,118 @@
+namespace vault
+
+priv fn set_command(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let nx=r.op=="setnx"
+    let xx=false
+    let get=r.op=="getset"
+    let keep=false
+    let expiry:i64=0
+    let index:u64=2
+    if r.op=="setex" || r.op=="psetex" {
+        let n=integer_arg(r,2)?
+        if n<=0 { fail redis_fault("invalid expire time") }
+        expiry=time_target(if r.op=="setex" {"ex"} else {"px"},n,now)?
+        index=3
+    }
+    if r.op=="set" {
+        let i:u64=3
+        while i<r.args.len() {
+            let flag=lower(arg(r,i))
+            i+=1
+            if flag=="nx" && !xx { nx=true }
+            else if flag=="xx" && !nx { xx=true }
+            else if flag=="get" { get=true }
+            else if flag=="keepttl" && expiry==0 { keep=true }
+            else if (flag=="ex" || flag=="px" || flag=="exat" || flag=="pxat") && i<r.args.len() && !keep && expiry==0 {
+                let n=integer_arg(r,i)?
+                if n<=0 { fail redis_fault("invalid expire time") }
+                i+=1
+                expiry=time_target(flag,n,now)?
+            } else { fail syntax() }
+        }
+    }
+    let exists=!info.kind.is_empty()
+    if get && exists && info.kind!="string" { fail wrong_type() }
+    let old=if get && exists { reply_bulk(string_value(mut db,key)?) } else { reply_nil() }
+    if (nx && exists) || (xx && !exists) {
+        if r.op=="setnx" { return reply_num(0) }
+        return old
+    }
+    if keep { expiry=info.expires }
+    if expiry!=0 && expiry<=now { let _=delete_key(mut db,key)? }
+    else { write_string(mut db,key,r.args[index],expiry)? }
+    if r.op=="setnx" { return reply_num(1) }
+    if get { old } else { reply_ok() }
+}
+
+priv fn index_slice(start:i64,end:i64,n:u64) -> Slice {
+    let len=n.to_i64()
+    let first=if start<0 { std.num.max(0,start+len) } else { std.num.min(start,len) }
+    let last=if end<0 { end+len } else { std.num.min(end,len-1) }
+    if last<first { return Slice {start:0,end:0} }
+    Slice {start:first.to_u64(),end:last.to_u64()+1}
+}
+
+priv fn as_integer(value:[u8]) -> i64 fails { Fault } {
+    let text=std.text.from_utf8_slice(value) ?? { fail number_error() }
+    let n=std.num.parse_i64(text) ?? { fail number_error() }
+    if "$n"!=text { fail number_error() }
+    n
+}
+priv fn string_command(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let op=r.op
+    if op=="set" || op=="getset" || op=="setnx" || op=="setex" || op=="psetex" { return set_command(mut db,r,key,info,now)? }
+    let exists=!info.kind.is_empty()
+    if exists && info.kind!="string" { fail wrong_type() }
+    let val=if exists { string_value(mut db,key)? } else { [] }
+    if op=="get" || op=="getdel" || op=="getex" {
+        if op=="getex" && r.args.len()>2 {
+            let unit=lower(arg(r,2))
+            let expiry:i64=0
+            if unit=="persist" && r.args.len()==3 { expiry=0 }
+            else if (unit=="ex" || unit=="px" || unit=="exat" || unit=="pxat") && r.args.len()==4 {
+                let n=integer_arg(r,3)?
+                if n<=0 { fail redis_fault("invalid expire time") }
+                expiry=time_target(unit,n,now)?
+            } else { fail syntax() }
+            if exists && expiry!=0 && expiry<=now { let _=delete_key(mut db,key)? }
+            else if exists { set_expiry(mut db,key,expiry)? }
+        }
+        if !exists { return reply_nil() }
+        if op=="getdel" { let _=delete_key(mut db,key)? }
+        return reply_bulk(val)
+    }
+    if op=="strlen" { return reply_num(val.len().to_i64()) }
+    if op=="getrange" {
+        let span=index_slice(integer_arg(r,2)?,integer_arg(r,3)?,val.len())
+        return reply_bulk(val.view_of()[span.start..span.end])
+    }
+    if op=="append" || op=="setrange" {
+        let offset=if op=="append" { val.len().to_i64() } else { integer_arg(r,2)? }
+        let i:u64=if op=="append" {2} else {3}
+        let n=r.args[i].len()
+        if offset<0 || offset.to_u64()>MAX_BULK-n { fail redis_fault("value exceeds 8 MiB") }
+        if op=="setrange" && n==0 { return reply_num(val.len().to_i64()) }
+        let pos=offset.to_u64()
+        let buf=std.bytes.Bytes.new()
+        buf.push_bytes(val.view_of()[..std.num.min(pos,val.len())])
+        if pos>val.len() { buf.resize(pos,0) }
+        buf.push_bytes(r.args[i])
+        if pos+n<val.len() { buf.push_bytes(val.view_of()[pos+n..]) }
+        write_string(mut db,key,buf,info.expires)?
+        return reply_num(buf.len().to_i64())
+    }
+    if op=="incrbyfloat" {
+        let base=if exists { std.num.parse_f64(std.text.from_utf8_slice(val) ?? "") ?? { fail redis_fault("not a number") } } else {0.0}
+        let n=base+float_arg(r,2)?
+        if !std.f64.is_finite(n) { fail redis_fault("not a finite number") }
+        write_string(mut db,key,"$n",info.expires)?
+        return reply_bulk("$n")
+    }
+    if op!="incr" && op!="decr" && op!="incrby" && op!="decrby" { fail redis_fault("unknown string command") }
+    let base=if exists { as_integer(val)? } else {0}
+    let step:i64=if r.args.len()==3 { integer_arg(r,2)? } else {1}
+    let next=if op=="decr" || op=="decrby" { std.i64.checked_sub(base,step) ?? { fail number_error() } }
+        else { std.i64.checked_add(base,step) ?? { fail number_error() } }
+    write_string(mut db,key,"$next",info.expires)?
+    reply_num(next)
+}

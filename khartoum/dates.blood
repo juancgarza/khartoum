@@ -1,0 +1,241 @@
+namespace khartoum
+
+// The 1900 date system reserves serial 60 for 1900-02-29. Keep that
+// convention separate from the host calendar and avoid DST arithmetic.
+@derive(Copy)
+priv struct CalendarDate { year: i64, month: i64, day: i64 }
+
+priv fn month_length(year: i64, month: i64) -> i64 {
+    if month == 2 {
+        if year == 1900 || (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) { return 29 }
+        return 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+priv fn jan_one(year: i64) -> i64 {
+    let prev = year - 1
+    (year - 1900) * 365 + prev/4 - prev/100 + prev/400 - 460 + (if year > 1900 { 2 } else { 1 })
+}
+
+priv fn date_serial(y: i64, m: i64, d: i64) -> i64 fails { Fault } {
+    if y < 0 || y > 9999 { fail Fault { code: "#NUM!" } }
+    let total = y * 12 + m - 1
+    let year = total / 12
+    let month = total % 12 + 1
+    if year < 1899 || year > 10000 { fail Fault { code: "#NUM!" } }
+    let result = jan_one(year) + d - 1
+    let i: i64 = 1
+    while i < month {
+        result += month_length(year, i)
+        i += 1
+    }
+    if result < 0 || result > 2958465 { fail Fault { code: "#NUM!" } }
+    result
+}
+
+priv fn calendar(serial: i64) -> CalendarDate fails { Fault } {
+    if serial < 0 || serial > 2958465 { fail Fault { code: "#NUM!" } }
+    let year: i64 = 1900
+    let end: i64 = 10000
+    while end - year > 1 {
+        let mid = (year+end)/2
+        if jan_one(mid) <= serial { year = mid } else { end = mid }
+    }
+    let day = serial - jan_one(year) + 1
+    let month: i64 = 1
+    while day > month_length(year, month) {
+        day -= month_length(year, month)
+        month += 1
+    }
+    CalendarDate { year, month, day }
+}
+
+priv fn parse_part(text: str) -> i64 fails { Fault } {
+    let n = std.num.parse_i64(text) ?? { fail Fault { code: "#VALUE!" } }
+    if n < 0 || n > 9999 { fail Fault { code: "#VALUE!" } }
+    n
+}
+
+priv fn date_text(text: str) -> i64 fails { Fault } {
+    let parts = text.trim().replace("/", "-").split("-")
+    if parts.len() != 3 { fail Fault { code: "#VALUE!" } }
+    let iso = parts[0].len() == 4
+    let year = parse_part(parts[if iso { 0 } else { 2 }])?
+    let month = parse_part(parts[if iso { 1 } else { 0 }])?
+    let day = parse_part(parts[if iso { 2 } else { 1 }])?
+    if year < 1900 || month < 1 || month > 12 || day < 1 || day > month_length(year,month) { fail Fault { code: "#VALUE!" } }
+    date_serial(year, month, day)?
+}
+
+priv fn time_text(text: str) -> f64 fails { Fault } {
+    let input = uppercase(text.trim())
+    let am = input.ends_with("AM")
+    let pm = input.ends_with("PM")
+    if am || pm { input = input[..input.len()-2].trim() }
+    let parts = input.split(":")
+    if parts.len() < 2 || parts.len() > 3 { fail Fault { code: "#VALUE!" } }
+    let h = parse_part(parts[0])?
+    let m = parse_part(parts[1])?
+    let s: i64 = if parts.len() == 3 { parse_part(parts[2])? } else { 0 }
+    if am || pm {
+        if h == 0 || h > 12 { fail Fault { code: "#VALUE!" } }
+        h = h % 12
+        if pm { h += 12 }
+    }
+    if h >= 24 || m >= 60 || s >= 60 { fail Fault { code: "#VALUE!" } }
+    (h * 3600 + m * 60 + s).to_f64() / 86400.0
+}
+
+priv fn monday_index(day: i64) -> i64 { (day+5) % 7 }
+
+priv fn week_start(kind: i64) -> i64 fails { Fault } {
+    if kind == 1 { return 6 }
+    if kind == 2 || kind == 3 { return 0 }
+    if kind >= 11 && kind <= 17 { return kind - 11 }
+    fail Fault { code: "#NUM!" }
+}
+
+priv fn iso_week(day: i64, year: i64) -> i64 {
+    let thursday = day + 3 - monday_index(day)
+    let y = year
+    if thursday < jan_one(y) { y -= 1 }
+    if thursday >= jan_one(y+1) { y += 1 }
+    (thursday - jan_one(y)) / 7 + 1
+}
+
+priv fn get_date(mut sheet: Sheet, arg: str, depth: u64) -> i64 fails { Fault } {
+    let value = scalar(mut sheet,arg,depth)?
+    if value.string && (value.text.contains("-") || value.text.contains("/")) { return date_text(value.text)? }
+    let n = as_integer(value)?
+    if n < 0 || n > 2958465 { fail Fault { code: "#NUM!" } }
+    n
+}
+
+priv fn weekends(input: Value) -> str fails { Fault } {
+    if input.string {
+        if input.text.len() != 7 || !input.text.replace("0","").replace("1","").is_empty() { fail Fault { code: "#VALUE!" } }
+        return input.text.clone()
+    }
+    let n = as_integer(input)?
+    let both = ["0000011","1000001","1100000","0110000","0011000","0001100","0000110"]
+    let one = ["0000001","1000000","0100000","0010000","0001000","0000100","0000010"]
+    if n >= 1 && n <= 7 { return both[n.to_u64()-1].clone() }
+    if n >= 11 && n <= 17 { return one[n.to_u64()-11].clone() }
+    fail Fault { code: "#NUM!" }
+}
+
+priv fn business_days(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    let workday = op.starts_with("WORKDAY")
+    let holiday: u64 = if op.ends_with(".INTL") { 3 } else { 2 }
+    count_args(args, 2, holiday + 1)?
+    let start = get_date(mut sheet,args[0],depth)?
+    let steps = if workday { int_at(mut sheet,args,1,0,depth)? } else { get_date(mut sheet,args[1],depth)? - start }
+    let mask = "0000011"
+    if holiday == 3 && args.len() > 2 && !args[2].is_empty() { mask = weekends(scalar(mut sheet,args[2],depth)?)? }
+    if mask == "1111111" {
+        if workday { fail Fault { code: "#VALUE!" } }
+        return number(0.0)
+    }
+    let closed: Set<i64> = Set.new()
+    if args.len() > holiday {
+        let dates = operand(mut sheet,args[holiday],depth)?
+        for i in 0..dates.area.size() {
+            let v = fetch(mut sheet, dates, i, depth)?
+            if v.numeric { closed.insert(as_integer(v)?) }
+        }
+    }
+    let inc: i64 = if steps < 0 { -1 } else { 1 }
+    let day = start
+    let n: i64 = 0
+    if workday {
+        while n != steps {
+            day += inc
+            if day < 0 || day > 2958465 { fail Fault { code: "#NUM!" } }
+            if mask.byte(monday_index(day).to_u64()) == 48 && !closed.contains(day) { n += inc }
+        }
+        return number(day.to_f64())
+    }
+    while day != start + steps + inc {
+        if mask.byte(monday_index(day).to_u64()) == 48 && !closed.contains(day) { n += inc }
+        day += inc
+    }
+    number(n.to_f64())
+}
+
+priv fn date_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    if op == "NOW" || op == "TODAY" {
+        count_args(args,0,0)?
+        if sheet.now < 0.0 { fail Fault { code: "#N/A" } }
+        return number(if op == "TODAY" { std.f64.floor(sheet.now) } else { sheet.now })
+    }
+    if op.starts_with("NETWORKDAYS") || op.starts_with("WORKDAY") { return business_days(mut sheet,op,args,depth)? }
+    if op == "DATE" || op == "TIME" {
+        count_args(args,3,3)?
+        let a = int_at(mut sheet,args,0,0,depth)?
+        let b = int_at(mut sheet,args,1,0,depth)?
+        let c = int_at(mut sheet,args,2,0,depth)?
+        if op == "DATE" {
+            if a >= 0 && a < 1900 { a += 1900 }
+            return number(date_serial(a,b,c)?.to_f64())
+        }
+        if a > 32767 || b > 32767 || c > 32767 || a < -32767 || b < -32767 || c < -32767 { fail Fault { code: "#NUM!" } }
+        let total = a*3600 + b*60 + c
+        if total < 0 { fail Fault { code: "#NUM!" } }
+        return number((total%86400).to_f64() / 86400.0)
+    }
+    if op == "DATEVALUE" || op == "TIMEVALUE" {
+        count_args(args,1,1)?
+        let input = text_at(mut sheet,args,0,depth)?
+        if op == "DATEVALUE" { return number(date_text(input)?.to_f64()) }
+        return number(time_text(input)?)
+    }
+    if matches(" HOUR MINUTE SECOND ", op) {
+        count_args(args,1,1)?
+        let v = scalar(mut sheet,args[0],depth)?
+        let n = if v.string { time_text(v.text)? } else { as_number(v)? }
+        if n < 0.0 { fail Fault { code: "#NUM!" } }
+        let seconds = std.f64.round((n - std.f64.floor(n)) * 86400.0).to_i64() % 86400
+        if op == "HOUR" { return number((seconds/3600).to_f64()) }
+        if op == "MINUTE" { return number((seconds/60%60).to_f64()) }
+        return number((seconds%60).to_f64())
+    }
+    let two = matches(" DAYS EDATE EOMONTH ", op)
+    count_args(args, if two { 2 } else if op == "DATEDIF" { 3 } else { 1 }, if two || op == "WEEKDAY" || op == "WEEKNUM" { 2 } else if op == "DATEDIF" { 3 } else { 1 })?
+    let day = get_date(mut sheet,args[0],depth)?
+    let date = calendar(day)?
+    if op == "YEAR" { return number(date.year.to_f64()) }
+    if op == "MONTH" { return number(date.month.to_f64()) }
+    if op == "DAY" { return number(date.day.to_f64()) }
+    if op == "DAYS" { return number((day - get_date(mut sheet,args[1],depth)?).to_f64()) }
+    if op == "DATEDIF" {
+        let last = get_date(mut sheet,args[1],depth)?
+        if day > last { fail Fault { code: "#NUM!" } }
+        let end = calendar(last)?
+        let unit = uppercase(text_at(mut sheet,args,2,depth)?)
+        let months = (end.year-date.year)*12 + end.month - date.month
+        if end.day < date.day { months -= 1 }
+        if unit == "M" { return number(months.to_f64()) }
+        if unit == "Y" { return number((months/12).to_f64()) }
+        if unit == "D" { return number((last-day).to_f64()) }
+        if unit == "YM" { return number((months%12).to_f64()) }
+        if unit == "YD" { return number((last-date_serial(date.year+months/12,date.month,date.day)?).to_f64()) }
+        if unit == "MD" { return number((last-date_serial(date.year,date.month+months,date.day)?).to_f64()) }
+        fail Fault { code: "#NUM!" }
+    }
+    if op == "WEEKDAY" || op == "WEEKNUM" || op == "ISOWEEKNUM" {
+        let kind = int_at(mut sheet,args,1,1,depth)?
+        if op == "ISOWEEKNUM" || (kind == 21 && op == "WEEKNUM") { return number(iso_week(day,date.year).to_f64()) }
+        let start = week_start(kind)?
+        if op == "WEEKDAY" { return number(((monday_index(day)+7-start)%7 + (if kind == 3 { 0 } else { 1 })).to_f64()) }
+        if kind == 3 { fail Fault { code: "#NUM!" } }
+        let jan = jan_one(date.year)
+        return number(((day - jan + (monday_index(jan)+7-start)%7)/7 + 1).to_f64())
+    }
+    let months = int_at(mut sheet,args,1,0,depth)?
+    let first = date_serial(date.year,date.month+months,1)?
+    let shifted = calendar(first)?
+    let last = month_length(shifted.year,shifted.month)
+    let d = if op == "EDATE" { std.num.min(date.day,last) } else { last }
+    number((first+d-1).to_f64())
+}

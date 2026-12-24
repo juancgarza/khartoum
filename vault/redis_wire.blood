@@ -1,0 +1,134 @@
+namespace vault
+
+priv const MAX_BULK:u64=8388608
+priv const MAX_COMMAND:u64=16777216
+
+priv struct Command { op:str, args:Vec<Vec<u8>>, used:u64=0, expected_owner:str="" }
+priv fn redis_fault(detail:str) -> Fault { Fault {kind:"RedisError",detail:detail.clone()} }
+priv fn wrong_type() -> Fault { Fault {kind:"WRONGTYPE",detail:"Operation against a key holding the wrong kind of value"} }
+priv fn number_error() -> Fault { redis_fault("invalid integer or overflow") }
+priv fn syntax() -> Fault { redis_fault("syntax error") }
+
+// Validate the whole frame before copying any large values. An incomplete
+// bulk string simply waits for the next receive, including its final CRLF.
+priv fn decode_command(d:[u8]) -> Option<Command> fails { Fault } {
+    let bad=redis_fault("invalid RESP2 bulk-string array")
+    if d.len==0 { return .None }
+    if d[0]!=42 { fail bad }
+    let end=std.bytes.find(d,0,d.len,"\r\n")
+    if end>16 { fail bad }
+    if end==d.len { return .None }
+    let n=std.num.parse_u64(std.text.from_utf8_slice(d[1..end]) ?? "") ?? 0
+    if n<1 || n>4096 { fail bad }
+    let spans:Vec<Slice>=[]
+    let pos=end+2
+    for i in 0..n {
+        if pos>=d.len { return .None }
+        if d[pos]!=36 { fail bad }
+        let line=std.bytes.find(d,pos,d.len,"\r\n")
+        if line-pos>16 { fail bad }
+        if line==d.len { return .None }
+        let length=std.num.parse_u64(std.text.from_utf8_slice(d[pos+1..line]) ?? "") ?? { fail bad }
+        pos=line+2
+        if length>MAX_BULK || pos+length>MAX_COMMAND || (i==0 && length>64) { fail redis_fault("command or value too large") }
+        if pos+length+2>d.len { return .None }
+        if d[pos+length]!=13 || d[pos+length+1]!=10 { fail bad }
+        spans.push(Slice {start:pos,end:pos+length})
+        pos+=length+2
+    }
+    let args:Vec<Vec<u8>>=[]
+    for span in spans { args.push(std.slice.to_vec(d[span.start..span.end])) }
+    let op=lower(std.text.from_utf8_slice(args[0]) ?? "")
+    .Some(Command {op,args,used:pos})
+}
+priv fn arg(r:Command,i:u64) -> str { std.text.from_utf8_slice(r.args[i]) ?? "" }
+priv fn key_arg(r:Command,i:u64) -> str fails { Fault } {
+    let key=arg(r,i)
+    if key.is_empty() || key.len()>1024 || key.contains("\x00") {
+        fail redis_fault("use a nonempty UTF-8 key up to 1024 bytes")
+    }
+    key
+}
+priv fn integer_arg(r:Command,i:u64) -> i64 fails { Fault } { std.num.parse_i64(arg(r,i)) ?? { fail number_error() } }
+priv fn float_arg(r:Command,i:u64) -> f64 fails { Fault } {
+    let n=std.num.parse_f64(arg(r,i)) ?? { fail redis_fault("not a number") }
+    if !std.f64.is_finite(n) { fail redis_fault("not a finite number") }
+    n
+}
+priv fn reply_line(text:str) -> std.bytes.Bytes {
+    let out=std.bytes.Bytes.new()
+    out.push_str(text)
+    out.push_str("\r\n")
+    out
+}
+priv fn reply_ok() -> std.bytes.Bytes { reply_line("+OK") }
+priv fn reply_nil() -> std.bytes.Bytes { reply_line("$$-1") }
+priv fn reply_num(n:i64) -> std.bytes.Bytes { reply_line(":$n") }
+priv fn reply_bool(ok:bool) -> std.bytes.Bytes { reply_num(if ok {1} else {0}) }
+priv fn reply_array(n:u64) -> std.bytes.Bytes { reply_line("*$n") }
+priv fn append_bulk(mut out:std.bytes.Bytes,value:[u8]) {
+    out.push_str("$$${value.len}\r\n")
+    out.push_bytes(value)
+    out.push_str("\r\n")
+}
+priv fn reply_bulk(value:[u8]) -> std.bytes.Bytes {
+    let out=std.bytes.Bytes.new()
+    append_bulk(mut out,value)
+    out
+}
+priv fn reply_error(e:Fault) -> std.bytes.Bytes {
+    let code=if e.kind=="WRONGTYPE" || e.kind=="EXECABORT" || e.kind=="BUSYGROUP" || e.kind=="NOGROUP" { e.kind.clone() } else { "ERR" }
+    let text=e.detail.replace("\r"," ").replace("\n"," ")
+    reply_line("-$code $text")
+}
+
+priv fn validate_command(r:Command) fails { Fault } {
+    let n=r.args.len()
+    let legal=match r.op {
+        "ping" => n==1 || n==2,
+        "multi"|"exec"|"discard"|"unwatch"|"dbsize"|"quit"|"time" => n==1,
+        "echo"|"get"|"getdel"|"incr"|"decr"|"strlen"|"type"|"keys"|"ttl"|"pttl"|"persist"|"select"|"hgetall"|"hkeys"|"hvals"|"hlen"|"smembers"|"scard"|"llen"|"zcard" => n==2,
+        "getset"|"setnx"|"incrby"|"incrbyfloat"|"decrby"|"append"|"rename"|"renamenx"|"hget"|"hexists"|"sismember"|"lindex"|"zscore"|"zrank"|"zrevrank" => n==3,
+        "setex"|"psetex"|"getrange"|"setrange"|"hincrby"|"lrange"|"ltrim"|"zincrby" => n==4,
+        "lpop"|"rpop" => n==2 || n==3,
+        "zrange"|"zrevrange" => n==4 || n==5,
+        "expire"|"pexpire"|"expireat"|"pexpireat" => n==3 || n==4,
+        "del"|"unlink"|"exists"|"mget"|"watch"|"sinter"|"sunion"|"sdiff" => n>=2,
+        "hset"|"hmset" => n>=4 && n%2==0,
+        "mset"|"msetnx" => n>=3 && n%2==1,
+        "getex" => n>=2 && n<=4,
+        "scan" => n>=2 && n%2==0,
+        "set"|"sadd"|"srem"|"hdel"|"hmget"|"lpush"|"rpush"|"zrem" => n>=3,
+        "zadd" => n>=4,
+        "xlen" => n==2,
+        "xadd" => n>=5,
+        "xdel" => n>=3,
+        "xtrim"|"xread" => n>=4,
+        "xgroup" => n>=4,
+        "xinfo" => n==3 || n==4,
+        "xreadgroup" => n>=7,
+        "xack" => n>=4,
+        "xpending" => n==3 || (n>=6 && n<=9),
+        "xclaim"|"xautoclaim" => n>=6,
+        "xrange"|"xrevrange" => n==4 || n==6,
+        "client" => n>=2,
+        "info" => n==1 || n==2,
+        _ => { fail redis_fault("unknown command") },
+    }
+    if !legal { fail redis_fault("wrong number of arguments") }
+}
+
+test "RESP split frames, binary arguments and sizes" {
+    assert decode_command("*2\r\n$$4\r\nECHO\r\n$$3\r\none\r")?.is_none()
+    let echo=decode_command("*2\r\n$$4\r\nECHO\r\n$$3\r\nA\x00B\r\n")? ?? { assert false
+        return }
+    assert echo.op=="echo" && echo.args[1].len()==3 && echo.args[1][1]==0
+    assert !(try decode_command("*2\r\n$$3\r\nGET\r\n$$9999999999\r\n")).is_ok()
+}
+
+// Static sample and test commands with simple tokens only.
+priv fn line_command(s:str) -> Command {
+    let args:Vec<Vec<u8>>=[]
+    for token in s.split(" ") { args.push(std.bytes.of_str(token)) }
+    Command {op:lower(std.text.from_utf8_slice(args[0]) ?? ""),args}
+}

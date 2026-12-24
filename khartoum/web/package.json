@@ -1,0 +1,34 @@
+{
+  "name": "khartoum-worksheet",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "build:offline": "node bundle.cjs && node pack.cjs",
+    "test:site": "node react/test-site.mjs",
+    "test": "node suite.cjs",
+    "bench": "node bench.cjs",
+    "samples": "node samples.cjs",
+    "build:cloudflare": "vite build --outDir dist-cloudflare && node react/cloudflare.mjs",
+    "preview:cloudflare": "npm run build:cloudflare && npx --yes wrangler@4.177.0 dev --config wrangler.workers.jsonc --ip 127.0.0.1 --local",
+    "deploy:cloudflare": "npm run build:cloudflare && npx --yes wrangler@4.177.0 deploy --config wrangler.workers.jsonc",
+    "test:cloudflare": "npm run build:cloudflare && npx --yes --package=wrangler@4.177.0 -- node react/test-site.mjs --cloudflare",
+    "deploy:pages": "npm run build:cloudflare && npx --yes wrangler@4.177.0 pages deploy dist-cloudflare"
+  },
+  "dependencies": {
+    "@ironcalc/wasm-xlsx": "0.9.1",
+    "fflate": "0.8.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "ssf": "0.11.2"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "6.4.0",
+    "axe-core": "4.10.3",
+    "esbuild": "0.28.2",
+    "exceljs": "4.4.0",
+    "playwright-core": "1.56.1",
+    "vite": "8.4.5"
+  }
+}

@@ -1,0 +1,149 @@
+namespace vault
+
+priv fn list_command(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    require_kind(info,"list")?
+    let op=r.op
+    let n=member_count(mut db,key)?
+    if op=="llen" { return reply_num(n) }
+    if op=="lpush" || op=="rpush" {
+        if info.kind.is_empty() { create_collection(mut db,key,"list")? }
+        let left=op=="lpush"
+        let dir=if left { "ASC" } else { "DESC" }
+        let edge=read_db(mut db,"SELECT field FROM members WHERE key=? ORDER BY score $dir LIMIT 1",[sql_text(key)])?
+        let pos:i64=if edge.is_empty() {0} else {as_integer(cell_bytes(edge.rows[0].vals[0]))?}
+        for i in 2..r.args.len() {
+            pos+=if left {-1} else {1}
+            save_member(mut db,key,"$pos",r.args[i],pos.to_f64())?
+        }
+        touch_key(mut db,key)?
+        return reply_num(n+r.args.len().to_i64()-2)
+    }
+    if op=="lpop" || op=="rpop" {
+        let array=r.args.len()==3
+        let count=if array { integer_arg(r,2)? } else {1}
+        if count<0 { fail number_error() }
+        if n==0 { return reply_nil() }
+        if count==0 { return reply_array(0) }
+        let dir=if op=="lpop" { "ASC" } else { "DESC" }
+        let rows=read_db(mut db,"SELECT field,value FROM members WHERE key=? ORDER BY score $dir LIMIT ?",[sql_text(key),sql_int(std.num.min(count,n))])?
+        let out=std.bytes.Bytes.new()
+        if array { out.push_str("*${rows.len()}\r\n") }
+        for row in rows.rows {
+            append_bulk(mut out,cell_bytes(row.vals[1]))
+            if out.len()>MAX_OBJECT { fail redis_fault("response exceeds 64 MiB") }
+            let _=drop_member(mut db,key,cell_bytes(row.vals[0]))?
+        }
+        after_removal(mut db,key)?
+        return out
+    }
+    let start=integer_arg(r,2)?
+    let end=if op=="lindex" { start } else { integer_arg(r,3)? }
+    let slice=index_slice(start,end,n.to_u64())
+    let count=slice.end-slice.start
+    if op=="ltrim" {
+        if count==0 { let _=delete_key(mut db,key)? }
+        else if count!=n.to_u64() {
+            let rows=read_db(mut db,"SELECT field FROM members WHERE key=? ORDER BY score",[sql_text(key)])?
+            for i in 0..rows.len() {
+                if i<slice.start || i>=slice.end { let _=drop_member(mut db,key,cell_bytes(rows.rows[i].vals[0]))? }
+            }
+            touch_key(mut db,key)?
+        }
+        return reply_ok()
+    }
+    let rows=read_db(mut db,"SELECT value FROM members WHERE key=? ORDER BY score LIMIT ? OFFSET ?",[sql_text(key),sql_int(count.to_i64()),sql_int(slice.start.to_i64())])?
+    if op=="lindex" {
+        if rows.is_empty() { return reply_nil() }
+        return reply_bulk(cell_bytes(rows.rows[0].vals[0]))
+    }
+    let out=reply_array(rows.len())
+    for row in rows.rows {
+        append_bulk(mut out,cell_bytes(row.vals[0]))
+        if out.len()>MAX_OBJECT { fail redis_fault("response exceeds 64 MiB") }
+    }
+    out
+}
+
+priv fn zadd(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let nx=false
+    let xx=false
+    let lt=false
+    let gt=false
+    let changed=false
+    let increment=r.op=="zincrby"
+    let i:u64=2
+    while i<r.args.len() && r.op=="zadd" {
+        let opt=lower(arg(r,i))
+        if opt=="nx" { nx=true }
+        else if opt=="xx" { xx=true }
+        else if opt=="lt" { lt=true }
+        else if opt=="gt" { gt=true }
+        else if opt=="ch" { changed=true }
+        else if opt=="incr" { increment=true }
+        else { break }
+        i+=1
+    }
+    if (nx && (xx || lt || gt)) || (lt && gt) || i==r.args.len() || (r.args.len()-i)%2!=0 || (increment && i+2!=r.args.len()) { fail syntax() }
+    let additions:i64=0
+    let changes:i64=0
+    let result=""
+    while i<r.args.len() {
+        let score=float_arg(r,i)?
+        let name=r.args[i+1]
+        i+=2
+        let old=member(mut db,key,name)?
+        if old is .Some(bytes) {
+            if nx { continue }
+            let value=std.num.parse_f64(std.text.from_utf8_slice(bytes) ?? "") ?? { fail number_error() }
+            if increment { score+=value }
+            if !std.f64.is_finite(score) { fail redis_fault("not a finite score") }
+            if (lt && score>=value) || (gt && score<=value) { continue }
+            result="$score"
+            if score==value { continue }
+        } else {
+            if xx { continue }
+            if info.kind.is_empty() && additions==0 { create_collection(mut db,key,"zset")? }
+            additions+=1
+        }
+        result="$score"
+        save_member(mut db,key,name,result,score)?
+        changes+=1
+    }
+    if changes>0 { touch_key(mut db,key)? }
+    if increment {
+        if result.is_empty() { return reply_nil() }
+        return reply_bulk(result)
+    }
+    reply_num(if changed {changes} else {additions})
+}
+
+priv fn zset_command(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    require_kind(info,"zset")?
+    let op=r.op
+    if op=="zadd" || op=="zincrby" { return zadd(mut db,r,key,info)? }
+    if op=="zrem" { return remove_members(mut db,r,key)? }
+    if op=="zscore" || op=="zrank" || op=="zrevrank" {
+        let val=member(mut db,key,r.args[2])? ?? { return reply_nil() }
+        if op=="zscore" { return reply_bulk(val) }
+        let score=std.num.parse_f64(std.text.from_utf8_slice(val) ?? "") ?? { fail number_error() }
+        let cmp=if op=="zrank" {"<"} else {">"}
+        let rows=read_db(mut db,"SELECT COUNT(*) FROM members WHERE key=? AND (score $cmp ? OR (score=? AND field $cmp ?))",
+            [sql_text(key),bsqlite.OwnedVal.Real(score),bsqlite.OwnedVal.Real(score),sql_bytes(r.args[2])])?
+        return reply_num(cell_int(rows.rows[0].vals[0]))
+    }
+    let count=member_count(mut db,key)?
+    if op=="zcard" { return reply_num(count) }
+    let scores=r.args.len()==5
+    if scores && lower(arg(r,4))!="withscores" { fail syntax() }
+    let slice=index_slice(integer_arg(r,2)?,integer_arg(r,3)?,count.to_u64())
+    let dir=if op=="zrange" {"ASC"} else {"DESC"}
+    let rows=read_db(mut db,"SELECT field,value FROM members WHERE key=? ORDER BY score $dir,field $dir LIMIT ? OFFSET ?",
+        [sql_text(key),sql_int((slice.end-slice.start).to_i64()),sql_int(slice.start.to_i64())])?
+    let out=reply_array(if scores {rows.len()*2} else {rows.len()})
+    for row in rows.rows {
+        append_bulk(mut out,cell_bytes(row.vals[0]))
+        if scores { append_bulk(mut out,cell_bytes(row.vals[1])) }
+        if out.len()>MAX_OBJECT { fail redis_fault("response exceeds 64 MiB") }
+    }
+    out
+}

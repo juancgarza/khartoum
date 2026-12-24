@@ -1,0 +1,8 @@
+Package {
+    name: "film"
+    entry: "film.main"
+    deps: [
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "timeline", source: .Blood }
+    ]
+}

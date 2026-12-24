@@ -1,0 +1,109 @@
+namespace vault
+
+priv fn get_object(mut db:bsqlite.Database,req:Http,path:S3Path,mode:str) -> Response needs { std.sys.Fs } fails { Fault } {
+    let version=parameter(req,"versionId")
+    let obj=object_at(mut db,path.bucket,path.key,version)? ?? {
+        if !version.is_empty() { fail missing_version() }
+        fail missing_object()
+    }
+    let headers=version_header(mode,obj.version)
+    headers.push("Last-Modified: ${http_date(obj.modified)}\r\n")
+    if obj.deleted {
+        let response=s3_error(if version.is_empty() { missing_object() } else { bad_method() },req.path)
+        response.headers="${headers}x-amz-delete-marker: true\r\n"
+        return response
+    }
+    if req.query.contains("attributes") { return get_attributes(mut db,req,obj,headers)? }
+    let required=header(req,"if-match")
+    if !required.is_empty() && !tags_match(required,obj.etag) { fail precondition() }
+    headers.push("ETag: \"${obj.etag}\"\r\nAccept-Ranges: bytes\r\n")
+    if tags_match(header(req,"if-none-match"),obj.etag) { return Response {status:304,headers} }
+    let tags=tags_for(mut db,obj)?
+    if !tags.is_empty() { headers.push("x-amz-tagging-count: ${tags.len()}\r\n") }
+    headers.push(obj.meta)
+    let n=obj.size.to_u64()
+    let part=req.query.contains("partNumber")
+    let partial=req.headers.contains("range") || part
+    let checksum=object_sum(mut db,obj)?
+    let range=Slice {start:0,end:n}
+    if part {
+        if req.headers.contains("range") { fail bad_argument("Use a range or a part number separately.") }
+        let number=std.num.parse_i64(parameter(req,"partNumber")) ?? { fail bad_part_range() }
+        let parts=object_parts(mut db,obj)?
+        range=part_slice(parts,obj,number,mut checksum)?
+        if !parts.is_empty() { headers.push("x-amz-mp-parts-count: ${parts.len()}\r\n") }
+    } else if partial { range=read_range(header(req,"range"),n)? }
+    if (!partial || part) && header(req,"x-amz-checksum-mode")=="ENABLED" { headers.push(checksum_headers(checksum)) }
+    if partial && range.end>range.start { headers.push("Content-Range: bytes ${range.start}-${range.end-1}/$n\r\n") }
+    let response=Response {headers,mime:obj.mime,status:if partial {206} else {200},length:range.end-range.start}
+    if req.method=="HEAD" { return response }
+    let data=read_blob(obj.digest)?
+    if n!=data.len() { fail io_fault() }
+    if partial { response.body=std.slice.to_vec(data.view_of()[range.start..range.end]) }
+    else { response.body=move data }
+    response
+}
+
+priv fn copy_source(mut db:bsqlite.Database,req:Http) -> S3Object needs { std.sys.Fs } fails { Fault } {
+    let source=header(req,"x-amz-copy-source")
+    let at=source.find("?") ?? source.len()
+    let src=s3_path(source[..at].clone())?
+    let vid=""
+    if at<source.len() {
+        let param=source[at+1..].clone()
+        if !param.starts_with("versionId=") { fail bad_argument("Expected versionId in the copy source.") }
+        vid=decoded(param[10..].clone())?
+    }
+    let _=version_mode(mut db,src.bucket)?
+    let obj=object_at(mut db,src.bucket,src.key,vid)? ?? { fail missing_object() }
+    if obj.deleted { fail missing_object() }
+    let required=header(req,"x-amz-copy-source-if-match")
+    let excluded=header(req,"x-amz-copy-source-if-none-match")
+    if (!required.is_empty() && !tags_match(required,obj.etag)) || tags_match(excluded,obj.etag) { fail precondition() }
+    obj
+}
+priv fn copy_result(part:bool,etag:str,time:str,version:str,sum:S3Checksum) -> Response {
+    let root=if part { "CopyPartResult" } else { "CopyObjectResult" }
+    let result=xml_response(root,"<LastModified>$time</LastModified><ETag>&quot;$etag&quot;</ETag>${checksum_xml(sum)}")
+    if version!="null" { result.headers="x-amz-copy-source-version-id: $version\r\n" }
+    result
+}
+priv fn put_object(mut db:bsqlite.Database,req:Http,path:S3Path,mode:str,body:[u8]) -> Response needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    check_write_conditions(mut db,path,req)?
+    let algorithm=checksum_requested(req)?
+    let obj=S3Object {bucket:path.bucket.clone(),key:path.key.clone(),modified:iso_now(),mime:content_type(req),meta:metadata(req)?}
+    if req.headers.contains("x-amz-copy-source") {
+        let src=copy_source(mut db,req)?
+        if algorithm.is_empty() { algorithm=object_sum(mut db,src)?.algorithm }
+        let tag_mode=header(req,"x-amz-tagging-directive")
+        if tag_mode=="REPLACE" { obj.tags=tag_header(req)? }
+        else if tag_mode.is_empty() || tag_mode=="COPY" { obj.tags=tags_for(mut db,src)? }
+        else { fail bad_argument("Unsupported tagging directive.") }
+        let directive=header(req,"x-amz-metadata-directive")
+        if directive.is_empty() || directive=="COPY" {
+            obj.meta=src.meta
+            obj.mime=src.mime
+        } else if directive!="REPLACE" { fail bad_argument("Unsupported metadata directive.") }
+        obj.digest=src.digest.clone()
+        obj.size=src.size
+        // A normal copy creates a single object, even for multipart sources.
+        if src.etag.contains("-") { obj.etag=md5_tag(read_blob(src.digest)?) }
+        else { obj.etag=src.etag }
+        if algorithm=="SHA256" { obj.sum=digest_sum(obj.digest)? }
+        else { obj.sum=checksum_for(algorithm,read_blob(obj.digest)?,obj.digest)? }
+        let vid=put_version(mut db,obj,mode,"CopyObject","")?
+        let result=copy_result(false,obj.etag,obj.modified,src.version,obj.sum)
+        result.headers.push(version_header(mode,vid))
+        return result
+    }
+    obj.tags=tag_header(req)?
+    obj.digest=publish_blob(body)?
+    obj.size=body.len.to_i64()
+    obj.etag=md5_tag(body)
+    obj.sum=checksum_for(algorithm,body,obj.digest)?
+    let vid=put_version(mut db,obj,mode,"PutObject","")?
+    let headers=version_header(mode,vid)
+    headers.push(checksum_headers(obj.sum))
+    headers.push("ETag: \"${obj.etag}\"\r\n")
+    Response {headers}
+}

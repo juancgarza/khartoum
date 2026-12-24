@@ -1,0 +1,58 @@
+.print-window[open]{margin:0;inset:0;width:100%;height:100dvh;max-height:none;max-width:none;padding:0;display:flex;flex-direction:column;background:var(--ground);border:none;border-radius:0}
+.print-window .print-top{padding:10px 20px;min-height:61px;gap:10px;background:var(--surface);border-bottom:1px solid var(--line);flex:none}
+.print-top h2{margin:0;font:600 16px var(--mono)}
+.print-top .page-counter{font:13px var(--mono);white-space:nowrap}
+.print-top .primary{min-height:34px}
+.print-body{display:flex;flex:auto;min-height:0}
+.print-form{width:300px;flex-shrink:0;overflow:auto;background:var(--surface);border-right:1px solid var(--line);padding:23px;display:flex;flex-direction:column;gap:19px}
+.print-form .row{gap:12px}
+.print-form .field{display:flex;flex-direction:column;gap:7px;min-width:0}
+.print-form .row .field{flex:1}
+.print-form .caption{font:12px var(--mono);color:var(--muted)}
+.print-form select{min-width:0;border:1px solid var(--edge);border-radius:3px;background:var(--panel);height:35px;padding:0 7px;font:13px var(--sans)}
+.print-stage{flex:auto;position:relative;overflow:hidden;min-width:0;background:var(--ground)}
+.print-stage>p{padding:25px;color:var(--muted)}
+.print-options{padding-top:3px;display:grid;gap:13px}
+.print-options .check{display:flex;align-items:center;gap:9px;font:13px var(--sans)}
+.print-options .check:has(:disabled){color:var(--quiet)}
+.print-options input{width:16px;height:16px;padding:0;margin:0}
+.print-summary{color:var(--muted);font:12px/18px var(--mono);overflow-wrap:anywhere}
+.print-problem{color:var(--danger);font:13px/18px var(--sans);margin:0}
+.print-problem:empty{display:none}
+.print-form .outline{min-height:36px}
+.print-stage .paper-page{position:absolute;box-shadow:0 5px 30px var(--shadow)}
+.paper-page{background:#fff;color:#1a1719;position:relative;margin:0;overflow:hidden;font:13px Arial,sans-serif;color-scheme:light;transform-origin:0 0;text-rendering:geometricPrecision;print-color-adjust:exact;-webkit-print-color-adjust:exact;--link:#144995;--muted:#645d5d;--accent:#ae1730;--danger:#a50e28;--ink:#17171a;--select:#ae1730}
+.paper-page .paper-head,.paper-page .paper-foot{position:absolute;left:34px;right:34px;gap:12px}
+.paper-head{top:28px;height:31px;border-bottom:2px solid #bc1833;font:11px var(--mono);color:#514b4e}
+.paper-head b{font:600 17px Arial,sans-serif;letter-spacing:-.35px;color:#191618}
+.paper-head>*,.paper-foot>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.paper-foot{bottom:22px;height:26px;border-top:1px solid #c7c1c1;font:10px var(--mono);color:#635e5e}
+.paper-table{position:absolute;transform-origin:left top;font:13px/1.2 Arial,sans-serif;font-variant-numeric:tabular-nums}
+.paper-cell,.paper-label{position:absolute;display:flex;align-items:center;overflow:hidden;white-space:pre;padding:0 8px}
+.paper-cell>span{width:100%;min-width:0;text-overflow:ellipsis;overflow:hidden}
+.paper-cell .wrapped{white-space:pre-wrap;overflow-wrap:anywhere}
+.paper-cell.num{text-align:right}
+.paper-cell.err{color:#a01629}
+.paper-cell.linked{color:#164785;text-decoration:underline}
+.paper-cell .paper-check{font:18px sans-serif}
+.paper-label{background:#efedeb;color:#5d5757;justify-content:center;font:11px var(--mono)}
+.ruled{outline:1px solid #d0cdcc}
+.ruled .paper-cell,.paper-label{border-right:1px solid #d0cdcc;border-bottom:1px solid #d0cdcc}
+.paper-page .plot-svg{border:1px solid #dcd8d6;border-radius:3px}
+#printout{display:none}
+@media(max-width:750px){
+ .print-window .print-top{min-height:50px;padding:7px;gap:4px}
+ .print-top h2{display:none}
+ .print-top .primary{font-size:12px;padding:6px}
+ .print-top button{padding:5px}
+ .print-body{flex-direction:column-reverse}
+ .print-body .print-form{width:100%;height:43%;border-right:none;border-top:1px solid var(--line);padding:15px;gap:13px}
+ .print-options{grid-template-columns:1fr 1fr}
+}
+@media print{
+ html,body.printing{background:white!important;color:black!important;width:auto!important;height:auto!important;overflow:visible!important;margin:0!important;padding:0!important}
+ body.printing>*:not(#printout),body.printing dialog::backdrop{display:none!important}
+ body.printing>#printout{display:block;position:static}
+ #printout .paper-page{break-inside:avoid;break-after:page}
+ #printout .paper-page:last-child{break-after:auto}
+}

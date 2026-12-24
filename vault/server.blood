@@ -1,0 +1,165 @@
+namespace vault
+
+priv struct Config {
+    port:u16,
+    app:str,
+    access:str,
+    secret:str,
+    sample:str="",
+}
+
+priv fn check_local(req:Http, config:Config) fails { Fault } {
+    let host=lower(header(req,"host"))
+    let port=config.port
+    if host!="localhost:$port" && host!="127.0.0.1:$port" && !(port==80 && (host=="localhost" || host=="127.0.0.1")) {
+        fail Fault { status:403,kind:"AccessDenied",detail:"Use the local Vault address." }
+    }
+    let origin=lower(header(req,"origin"))
+    if !origin.is_empty() && origin!="http://$host" { fail Fault { status:403,kind:"AccessDenied",detail:"Cross-origin requests are disabled." } }
+}
+
+priv fn data_endpoint(mut db: bsqlite.Database, req:Http, payload:std.json.Value) -> Response needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        if req.path=="/_vault/redis" { return redis_http(mut db,payload)? }
+        if req.path=="/_vault/catalog" {
+            script(mut db,"BEGIN")?
+            errdefer rollback(mut db)
+            expire_due(mut db,millis_now())?
+            script(mut db,"COMMIT")?
+        }
+        if req.path=="/_vault/schema" { return db_schema(mut db)? }
+        if req.path=="/_vault/tables" { return upload_table(mut db,payload,std.time.wall_ns())? }
+        db_request(mut db,payload,req.path=="/_vault/execute",std.time.wall_ns())?
+    } catch { Fault { status,kind,detail } => json_error(Fault { status,kind,detail }) }
+}
+
+priv fn api_route(req:Http, body:[u8], config:Config, user:std.sync.Mutex<bsqlite.Database>, catalog:std.sync.Mutex<bsqlite.Database>) -> Response needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    let get=req.method=="GET" || req.method=="HEAD"
+    if get && req.path=="/_vault/health" {
+        let signed=!config.secret.is_empty()
+        let demo=!config.sample.is_empty()
+        return json("{\"service\":\"Vault\",\"version\":2,\"signedS3\":$signed,\"demo\":$demo,\"protocols\":[\"SQL\",\"S3\",\"RESP2\",\"PG3\"]}")
+    }
+    if get && req.path=="/_vault/app" && !config.app.is_empty() {
+        let html=std.sys.Fs.read(config.app) ?? { fail Fault { status:404,detail:"Khartoum application file is unavailable." } }
+        return Response { mime:"text/html; charset=utf-8",app:true,body:html }
+    }
+    if get && req.path=="/_vault/database.sqlite" {
+        let result=user.with { mut db => try export_database(db) }
+        return result?
+    }
+    if get && req.path=="/_vault/schema" {
+        return user.with { mut db => user_endpoint(mut db,req,std.json.Value.Null) }
+    }
+    if req.method=="POST" && (req.path=="/_vault/query" || req.path=="/_vault/execute" || req.path=="/_vault/tables" || req.path=="/_vault/catalog" || req.path=="/_vault/redis") {
+        let mime=lower(header(req,"content-type")).split(";")
+        if mime.is_empty() || mime[0].trim()!="application/json" { fail Fault { detail:"Use Content-Type application/json." } }
+        if body.len>16777216 { fail Fault {status:413,detail:"SQL requests are limited to 16 MiB."} }
+        let payload=std.json.decode_value_bytes(body,12) ?? { fail Fault { detail:"Invalid request JSON." } }
+        if req.path=="/_vault/catalog" || req.path=="/_vault/redis" {
+            return catalog.with { mut db => data_endpoint(mut db,req,payload) }
+        }
+        return user.with { mut db => user_endpoint(mut db,req,payload) }
+    }
+    fail Fault { status:404,detail:"Unknown API route." }
+}
+
+priv fn web_request(fd:std.os.Fd,req:Http,body:[u8],config:Config,user:std.sync.Mutex<bsqlite.Database>,catalog:std.sync.Mutex<bsqlite.Database>) needs { std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Net } fails { std.sys.IoError } {
+    if req.path.starts_with("/_vault/") {
+        let result=match (try api_route(req,body,config,user,catalog)) {
+            .Ok(response) => response,
+            .Err(e) => json_error(e),
+        }
+        return send_response(fd,result,req.method=="HEAD")?
+    }
+    if s3_request(req) {
+        let result=match (try s3_endpoint(catalog,req,body,config)) {
+            .Ok(response) => response,
+            .Err(e) => s3_error(e,req.path),
+        }
+        return send_response(fd,result,req.method=="HEAD")?
+    }
+    let result=catalog.with { mut db => try read_keys(mut db,req,body) }
+    let response=match result {
+        .Ok(response) => response,
+        .Err(e) => json_error(e),
+    }
+    send_response(fd,response,req.method=="HEAD")?
+}
+priv fn receive(fd:std.os.Fd, mut poller:std.sys.Poller, mut buf:std.bytes.Bytes) -> bool needs { std.sys.Net,std.sys.Poll } fails { std.sys.IoError } {
+    let events: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut poller,mut events,.Some(30000000000))? == 0 { return false }
+    std.sys.Net.recv_upto(fd,mut buf,65536)? > 0
+}
+priv fn http_session(fd:std.os.Fd, mut poller:std.sys.Poller, mut buf:std.bytes.Bytes, config:Config, user:std.sync.Mutex<bsqlite.Database>, catalog:std.sync.Mutex<bsqlite.Database>) needs { std.sys.Net,std.sys.Fs,std.sys.Poll,std.sys.Clock,std.sys.Random } fails { std.sys.IoError } {
+    let end=std.bytes.find(buf,0,buf.len(),"\r\n\r\n")
+    while end==buf.len() && end<=MAX_HEADER {
+        if !receive(fd,mut poller,mut buf)? { return }
+        end=std.bytes.find(buf,0,buf.len(),"\r\n\r\n")
+    }
+    if end>MAX_HEADER { return send_response(fd,Response {status:431},false)? }
+    let req=match (try parse_head(buf.view_range(0,end))) {
+        .Ok(req) => req,
+        .Err(e) => { return send_response(fd,json_error(e),false)? },
+    }
+    if (try check_local(req,config)) is .Err(e) { return send_response(fd,json_error(e),false)? }
+    buf.consume(end+4)
+    if req.expect && buf.len()==0 { std.sys.Net.send(fd,"HTTP/1.1 100 Continue\r\n\r\n")? }
+    if req.chunked {
+        let chunks=Chunks { data:std.bytes.Bytes.new() }
+        while true {
+            let done=match (try consume_chunks(mut chunks,mut buf)) {
+                .Ok(ok) => ok,
+                .Err(e) => { return send_response(fd,json_error(e),false)? },
+            }
+            if done { break }
+            if !receive(fd,mut poller,mut buf)? { return }
+        }
+        return web_request(fd,req,chunks.data,config,user,catalog)?
+    }
+    while buf.len()<req.size {
+        if !receive(fd,mut poller,mut buf)? { return }
+    }
+    web_request(fd,req,buf.view_range(0,req.size),config,user,catalog)?
+}
+
+priv fn session(fd:std.os.Fd, config:Config, user:std.sync.Mutex<bsqlite.Database>, catalog:std.sync.Mutex<bsqlite.Database>) needs { std.sys.Net,std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Poll } fails { std.sys.IoError } {
+    let poller=std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Poll.register_fd(mut poller,fd.borrow(),std.sys.Token { raw:1 },std.sys.Interest.of(.Readable))?
+    let buf=std.bytes.Bytes.new()
+    if !receive(fd,mut poller,mut buf)? { return }
+    if buf.view_of()[0] == 0 {
+        let pg = PgSession {}
+        if !pg_startup(fd, mut poller, mut buf, mut pg.tx)? { return }
+        if pg.tx.catalog { return pg_connection(fd, mut poller, mut buf, catalog, mut pg)? }
+        return pg_connection(fd, mut poller, mut buf, user, mut pg)?
+    }
+    if buf.view_of()[0]!=42 { return http_session(fd,mut poller,mut buf,config,user,catalog)? }
+    let conn=Connection {watching:Map.new()}
+    while true {
+        let frame=match (try decode_command(buf)) {
+            .Ok(found) => found,
+            .Err(e) => { return std.sys.Net.send(fd,reply_error(e))? },
+        }
+        if frame is .Some(req) {
+            if (req.op=="xread" || req.op=="xreadgroup") && !conn.multi {
+                buf.consume(req.used)
+                if (try validate_command(req)) is .Err(e) {
+                    std.sys.Net.send(fd,reply_error(e))?
+                    continue
+                }
+                if !stream_wait(fd,mut poller,mut buf,catalog,req)? { return }
+                continue
+            }
+            let res=catalog.with { mut db => try redis_handle(mut db,mut conn,req) }
+            let bytes=match res {
+                .Ok(data) => data,
+                .Err(e) => reply_error(e),
+            }
+            std.sys.Net.send(fd,bytes)?
+            if req.op=="quit" { return }
+            buf.consume(req.used)
+        } else if !receive(fd,mut poller,mut buf)? { return }
+    }
+}

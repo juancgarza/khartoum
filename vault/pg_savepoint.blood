@@ -1,0 +1,106 @@
+namespace vault
+
+// A savepoint created before the first write is purely logical. Rolling
+// back to it can release the writer entirely. Once a write is pending,
+// bsqlite keeps each nested boundary inside the same transaction.
+priv struct PgPoint {
+    name: str,
+    physical: bool,
+    epoch: u64,
+}
+priv struct PgPointCommand {
+    action: str,
+    name: str,
+}
+priv fn pg_failed_tx() -> Fault {
+    Fault { kind: "25P02", detail: "Transaction aborted. Use ROLLBACK or ROLLBACK TO SAVEPOINT." }
+}
+priv fn pg_point_syntax() -> Fault {
+    Fault { kind: "42601", detail: "Expected a single savepoint name." }
+}
+priv fn pg_point_command(src: [u8]) -> PgPointCommand fails { Fault } {
+    let pos: u64 = 0
+    let action = lower(copy_next(src, mut pos)?)
+    let token = copy_next(src, mut pos)?
+    if action == "rollback" {
+        if lower(token) == "work" || lower(token) == "transaction" { token = copy_next(src, mut pos)? }
+        if lower(token) != "to" { fail pg_point_syntax() }
+        token = copy_next(src, mut pos)?
+    }
+    if action != "savepoint" && lower(token) == "savepoint" { token = copy_next(src, mut pos)? }
+    if token.is_empty() || !copy_next(src, mut pos)?.is_empty() { fail pg_point_syntax() }
+    let quoted = token.starts_with("\"")
+    if !quoted && (!pg_word(token.byte(0)) || (token.byte(0) >= 48 && token.byte(0) <= 57)) { fail pg_point_syntax() }
+    let name = if quoted { token[1..token.len()-1].clone().replace("\"\"", "\"") } else { lower(token) }
+    if name.is_empty() || name.len() > 160 { fail pg_point_syntax() }
+    PgPointCommand { action, name }
+}
+
+// Only the numeric stack depth ever enters the internal SQL command.
+// Shadowed client names remain available after the inner point is released.
+priv fn pg_rewind(mut db: bsqlite.Database, mut tx: PgTx, depth: u64) needs { std.sys.Fs } fails { Fault } {
+    if tx.points[depth].physical {
+        if !tx.writer || !db.is_in_transaction() { fail io_fault() }
+        script(mut db, "ROLLBACK TO vault_pg_$depth")?
+    } else if tx.writer {
+        script(mut db, "ROLLBACK")?
+        tx.writer = false
+    }
+    let epoch = tx.points[depth].epoch
+    if tx.retire == 0 || tx.retire > epoch { tx.retire = epoch }
+    tx.points.truncate(depth+1)
+    tx.failed = false
+}
+priv fn pg_mark(mut db: bsqlite.Database, mut tx: PgTx, command: PgPointCommand, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Fault } {
+    if tx.failed && command.action != "rollback" { fail pg_failed_tx() }
+    if !tx.explicit { fail Fault { kind: "25P01", detail: "Savepoints require an explicit transaction." } }
+    let depth = tx.points.len()
+    if command.action == "savepoint" {
+        if depth >= 64 { fail pg_limit() }
+        if tx.writer { script(mut db, "SAVEPOINT vault_pg_$depth")? }
+        tx.epoch += 1
+        tx.points.push(PgPoint { name: command.name.clone(), physical: tx.writer, epoch: tx.epoch })
+        pg_complete(mut out, "SAVEPOINT")
+        return
+    }
+    while depth > 0 {
+        depth -= 1
+        if tx.points[depth].name != command.name { continue }
+        if command.action == "rollback" {
+            pg_rewind(mut db, mut tx, depth)?
+            pg_complete(mut out, "ROLLBACK")
+        } else {
+            // RELEASE removes this point and every nested point, including
+            // the first physical one when the named boundary was logical.
+            for i in depth..tx.points.len() {
+                if tx.points[i].physical {
+                    script(mut db, "RELEASE vault_pg_$i")?
+                    break
+                }
+            }
+            tx.points.truncate(depth)
+            pg_complete(mut out, "RELEASE")
+        }
+        return
+    }
+    fail Fault { kind: "3B001", detail: "Unknown savepoint." }
+}
+priv fn pg_trim_portals(mut session: PgSession) {
+    let epoch = session.tx.retire
+    if epoch == 0 { return }
+    session.tx.retire = 0
+    let old = session.portals.keys()
+    for name in old {
+        let portal = session.portals.get_view(name) ?? { continue }
+        if portal.epoch >= epoch { pg_discard_portal(mut session, name) }
+    }
+}
+
+test "savepoint identifiers are folded only when unquoted" {
+    let named = pg_point_command("ROLLBACK TRANSACTION TO SAVEPOINT \"A\"\";b\"")?
+    assert named.action == "rollback"
+    assert named.name == "A\";b"
+    assert pg_point_command("SAVEPOINT Work")?.name == "work"
+    assert pg_point_command("RELEASE SAVEPOINT work")?.name == "work"
+    assert (try pg_point_command("SAVEPOINT name injected")) is .Err(_)
+}

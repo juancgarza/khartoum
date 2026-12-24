@@ -1,0 +1,155 @@
+namespace vault
+
+priv const MAX_OBJECT: u64 = 67108864
+priv const MAX_HEADER: u64 = 32768
+
+priv struct Http {
+    method: str,
+    path: str,
+    raw_query: str,
+    headers: Map<str,str>,
+    query: Map<str,str>,
+    size: u64 = 0,
+    expect: bool = false,
+    chunked: bool = false,
+}
+priv fn header(req: Http, key: str) -> str { req.headers.get(key) ?? "" }
+priv fn parameter(req: Http, key: str) -> str { req.query.get(key) ?? "" }
+priv fn decoded(s: str) -> str fails { Fault } {
+    let result = ""
+    std.url.decode_segment(s,mut result) ?? { fail Fault { detail: "Invalid URL escape." } }
+    result
+}
+priv fn encoded(s: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out,s)
+    out
+}
+priv fn safe_header(s: str) -> bool {
+    for i in 0..s.len() {
+        if (s.byte(i)<32 && s.byte(i)!=9) || s.byte(i)==127 { return false }
+    }
+    true
+}
+priv fn parse_head(bytes: [u8]) -> Http fails { Fault } {
+    let bad = Fault { detail: "Malformed HTTP request." }
+    let head = std.text.from_utf8_slice(bytes) ?? { fail bad }
+    let lines = head.split("\r\n")
+    if lines.is_empty() || lines.len() > 128 { fail bad }
+    let start = lines[0].split(" ")
+    if start.len()!=3 || !start[1].starts_with("/") || !safe_header(start[1]) || (start[2]!="HTTP/1.1" && start[2]!="HTTP/1.0") { fail bad }
+    let uri = start[1].clone()
+    let split = uri.find("?") ?? uri.len()
+    let query = if split < uri.len() { uri[split+1..].clone() } else { "" }
+    let req = Http { method:start[0].clone(),path:uri[..split].clone(),raw_query:query.clone(),headers:Map.new(),query:Map.new() }
+    if !query.is_empty() {
+        for pair in query.split("&") {
+            let at = pair.find("=") ?? pair.len()
+            let name = decoded(pair[..at].clone())?
+            let value = if at < pair.len() { decoded(pair[at+1..].clone())? } else { "" }
+            if req.query.contains(name) { fail Fault { detail: "Duplicate query parameter." } }
+            req.query.insert(name,value)
+        }
+    }
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        let at = line.find(":") ?? { fail bad }
+        if at==0 || !safe_header(line) { fail bad }
+        let key = lower(line[..at].clone())
+        if key.contains(" ") || key.contains("\t") || req.headers.contains(key) { fail bad }
+        let value = line[at+1..].trim()
+        req.headers.insert(key,value)
+    }
+    if req.headers.contains("content-length") {
+        req.size = std.num.parse_u64(header(req,"content-length")) ?? { fail bad }
+        if req.size>MAX_OBJECT { fail Fault { status:413,kind:"EntityTooLarge",detail:"Requests are limited to 64 MiB." } }
+    }
+    if req.headers.contains("transfer-encoding") {
+        if lower(header(req,"transfer-encoding"))!="chunked" || req.headers.contains("content-length") { fail bad }
+        req.chunked = true
+    }
+    let expectation=lower(header(req,"expect"))
+    if !expectation.is_empty() && expectation!="100-continue" { fail Fault { status:417,detail:"Expected 100-continue." } }
+    req.expect=expectation=="100-continue"
+    req
+}
+
+priv fn status_text(status: u64) -> str {
+    match status {
+        200 => "OK", 201 => "Created", 204 => "No Content", 206 => "Partial Content",
+        304 => "Not Modified", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden",
+        404 => "Not Found", 405 => "Method Not Allowed", 408 => "Request Timeout", 409 => "Conflict",
+        411 => "Length Required", 412 => "Precondition Failed", 413 => "Content Too Large",
+        416 => "Range Not Satisfiable", 417 => "Expectation Failed", 422 => "Unprocessable Content",
+        431 => "Request Header Fields Too Large", 501 => "Not Implemented", 503 => "Service Unavailable",
+        _ => "Internal Server Error",
+    }
+}
+priv fn send_response(fd: std.os.Fd, result: Response, head: bool) needs { std.sys.Net } fails { std.sys.IoError } {
+    let size = if result.length > 0 { result.length } else { result.body.len() }
+    let status = result.status
+    let out = "HTTP/1.1 $status ${status_text(status)}\r\nConnection: close\r\nServer: Vault\r\nContent-Length: $size\r\n"
+    out.push("Content-Type: ${result.mime}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n")
+    if !result.app {
+        out.push("Content-Security-Policy: sandbox; default-src 'none'\r\n")
+    } else {
+        out.push("Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; object-src 'none'\r\n")
+    }
+    out.push(result.headers)
+    out.push("\r\n")
+    std.sys.Net.send(fd,out)?
+    if !head && !result.body.is_empty() { std.sys.Net.send(fd,result.body)? }
+}
+
+priv struct Chunks {
+    data: std.bytes.Bytes,
+    need: u64 = 0,
+    tail: bool = false,
+    trailer_len: u64 = 0,
+}
+
+priv fn chunk_size(text: [u8]) -> u64 fails { Fault } {
+    let size: u64 = 0
+    let n: u64 = 0
+    for c in text {
+        if c == 59 { break }
+        let digit = if c>=48 && c<=57 { c-48 } else if c>=65 && c<=70 { c-55 } else if c>=97 && c<=102 { c-87 } else { fail Fault { detail:"Bad chunk size." } }
+        size=size*16+digit.to_u64()
+        if size>MAX_OBJECT { fail Fault { status:413,kind:"EntityTooLarge",detail:"Chunk too large." } }
+        n+=1
+    }
+    if n==0 { fail Fault { detail:"Bad chunk size." } }
+    size
+}
+
+// Consume completed chunks only. Reading a fragmented upload never re-copies
+// parts that were already decoded on previous socket reads.
+priv fn consume_chunks(mut state: Chunks, mut buf: std.bytes.Bytes) -> bool fails { Fault } {
+    while true {
+        if state.need == 0 {
+            let at=std.bytes.find(buf,0,buf.len(),"\r\n")
+            if at>8192 { fail Fault { detail:"Chunk header too long." } }
+            if at==buf.len() { return false }
+            if state.tail {
+                state.trailer_len+=at+2
+                if state.trailer_len>MAX_HEADER { fail Fault { detail:"Invalid trailers." } }
+                buf.consume(at+2)
+                if at==0 { return true }
+                continue
+            }
+            let n=chunk_size(buf.view_range(0,at))?
+            if state.data.len()+n>MAX_OBJECT { fail Fault { status:413,kind:"EntityTooLarge",detail:"Upload exceeds 64 MiB." } }
+            state.need=n
+            buf.consume(at+2)
+            if n==0 { state.tail=true
+                continue }
+        }
+        let n=state.need
+        if buf.len()<n+2 { return false }
+        if buf.view_of()[n]!=13 || buf.view_of()[n+1]!=10 { fail Fault { detail:"Invalid chunk separator." } }
+        state.data.push_bytes(buf.view_range(0,n))
+        buf.consume(n+2)
+        state.need=0
+    }
+    false
+}

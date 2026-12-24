@@ -1,0 +1,121 @@
+namespace vault
+
+priv struct StreamRead {
+    keys: Vec<str> = [],
+    ranges: Vec<StreamRange> = [],
+    timeout: i64 = -1,
+    group: str = "",
+    consumer: str = "",
+    noack: bool = false,
+}
+
+// Resolve the special "$$" positions once, while capturing the initial
+// high watermarks. Re-resolving them on every retry would miss new entries.
+priv fn stream_read_request(mut db:bsqlite.Database,r:Command) -> StreamRead needs { std.sys.Fs } fails { Fault } {
+    let result=StreamRead {}
+    let i:u64=1
+    let limit:i64= -1
+    let n=r.args.len()
+    let grouped=r.op=="xreadgroup"
+    if grouped {
+        if n<7 || lower(arg(r,1))!="group" { fail syntax() }
+        result.group=key_arg(r,2)?
+        result.consumer=key_arg(r,3)?
+        i=4
+    }
+    while i<n && lower(arg(r,i))!="streams" {
+        if i+1>=n { fail syntax() }
+        let option=lower(arg(r,i))
+        if grouped && option=="noack" {
+            result.noack=true
+            i+=1
+            continue
+        }
+        let value=integer_arg(r,i+1)?
+        if value<0 { fail number_error() }
+        if option=="block" { result.timeout=value }
+        else if option=="count" { limit=if value==0 { -1 } else { value } }
+        else { fail syntax() }
+        i+=2
+    }
+    i+=1
+    if i>=n || (n-i)%2!=0 { fail syntax() }
+    let count=(n-i)/2
+    for j in 0..count {
+        let key=key_arg(r,i+j)?
+        require_kind(key_info(mut db,key)?,"stream")?
+        let token=arg(r,i+count+j)
+        let pos=StreamRange {start:stream_bound("-",false)?,stop:stream_bound("+",true)?,limit}
+        if grouped {
+            pos.start=if token==">" {""} else {stream_sort_id(stream_id(token)?)}
+            pos.left=true
+        } else if token=="+" {
+            pos.desc=true
+            pos.limit=1
+        } else {
+            let id=if token=="$$" { stream_last(mut db,key)? } else { stream_id(token)? }
+            pos.start=stream_sort_id(id)
+            pos.left=true
+        }
+        result.keys.push(key)
+        result.ranges.push(pos)
+    }
+    result
+}
+priv fn stream_fetch(mut db:bsqlite.Database,request:StreamRead,now:i64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { Fault } {
+    let count:u64=0
+    let data=std.bytes.Bytes.new()
+    for i in 0..request.keys.len() {
+        let key=request.keys[i].clone()
+        require_kind(key_info(mut db,key)?,"stream")?
+        let part=if request.group.is_empty() {
+            let rows=stream_rows(mut db,key,request.ranges[i])?
+            if rows.is_empty() { continue }
+            stream_reply(mut db,rows)?
+        } else { group_fetch(mut db,request,i,now)? ?? { continue } }
+        count+=1
+        data.push_str("*2\r\n")
+        append_bulk(mut data,key)
+        data.push_bytes(part)
+        if data.len()>MAX_OBJECT { fail redis_fault("stream response exceeds 64 MiB, use COUNT") }
+    }
+    if count==0 { return .None }
+    let out=reply_array(count)
+    out.push_bytes(data)
+    .Some(out)
+}
+priv fn stream_attempt(mut db:bsqlite.Database,r:Command,mut request:Option<StreamRead>) -> Option<std.bytes.Bytes> needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let now=millis_now()
+    expire_due(mut db,now)?
+    if request.is_none() { request=.Some(stream_read_request(mut db,r)?) }
+    let spec=request ?? { fail syntax() }
+    let result=stream_fetch(mut db,spec,now)?
+    script(mut db,"COMMIT")?
+    result
+}
+// Never hold the catalog mutex or a database transaction while waiting.
+// Poll the client too, so abandoned BLOCK 0 reads release their worker. Bytes
+// from pipelined commands remain queued until this command is answered.
+priv fn stream_wait(fd:std.os.Fd,mut poller:std.sys.Poller,mut buf:std.bytes.Bytes,catalog:std.sync.Mutex<bsqlite.Database>,r:Command) -> bool needs { std.sys.Net,std.sys.Fs,std.sys.Clock,std.sys.Poll } fails { std.sys.IoError } {
+    let timer=std.time.Timer.start()
+    let request:Option<StreamRead>=.None
+    while true {
+        let result=catalog.with { mut db => try stream_attempt(mut db,r,mut request) }
+        match result {
+            .Ok(.Some(data)) => { std.sys.Net.send(fd,data)?; return true },
+            .Ok(.None) => (),
+            .Err(e) => { std.sys.Net.send(fd,reply_error(e))?; return true },
+        }
+        let timeout=if request is .Some(spec) { spec.timeout } else { -1 }
+        let elapsed=timer.elapsed_ms()
+        if timeout<0 || (timeout>0 && elapsed>=timeout.to_u64()) { std.sys.Net.send(fd,"*-1\r\n")?; return true }
+        let delay=if timeout==0 { 40u64 } else { std.num.min(40u64,timeout.to_u64()-elapsed) }
+        let events:Vec<std.sys.PollEvent>=[]
+        if std.sys.Poll.wait(mut poller,mut events,.Some(delay*1000000))? > 0 {
+            if buf.len()>=MAX_COMMAND || std.sys.Net.recv_upto(fd,mut buf,65536)?==0 { return false }
+        }
+    }
+    false
+}

@@ -1,0 +1,123 @@
+namespace vault
+
+// Optional S3 request authentication. Verify the exact S3 URI, canonical
+// query, payload and signed headers using the standard Blood HMAC functions.
+priv const SIG_ALG:str="AWS4-HMAC-SHA256"
+priv fn denied() -> Fault { Fault {status:403,kind:"AccessDenied",detail:"Use signed S3 requests with the configured local key."} }
+priv fn mismatch() -> Fault { Fault {status:403,kind:"SignatureDoesNotMatch",detail:"The request signature did not match."} }
+priv fn aws_timestamp(s:str) -> std.time.Timestamp fails { Fault } {
+    if s.len()!=16 { fail denied() }
+    for i in 0..16 {
+        let c=s.byte(i)
+        if (i==8 && c==84) || (i==15 && c==90) { continue }
+        if c<48 || c>57 { fail denied() }
+    }
+    let dt="${s[..4]}-${s[4..6]}-${s[6..11]}:${s[11..13]}:${s[13..16]}"
+    std.time.parse_rfc3339(dt) ?? { fail denied() }
+}
+priv fn collapse_space(text:str) -> str {
+    let fields=text.replace("\t"," ").split(" ")
+    let out=""
+    for word in fields {
+        if word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+priv struct Credentials {
+    key:str="",
+    signed:str="",
+    signature:str="",
+    stamp:str="",
+    expiry:i64=900,
+    query:bool=false,
+}
+priv fn credentials(req:Http) -> Credentials fails { Fault } {
+    let details=Credentials {}
+    if req.query.contains("X-Amz-Algorithm") {
+        if parameter(req,"X-Amz-Algorithm")!=SIG_ALG || req.headers.contains("authorization") { fail denied() }
+        details.query=true
+        details.key=parameter(req,"X-Amz-Credential")
+        details.signed=parameter(req,"X-Amz-SignedHeaders")
+        details.signature=parameter(req,"X-Amz-Signature")
+        details.stamp=parameter(req,"X-Amz-Date")
+        details.expiry=std.num.parse_i64(parameter(req,"X-Amz-Expires")) ?? { fail denied() }
+        if details.expiry<1 || details.expiry>604800 { fail denied() }
+    } else {
+        let auth=header(req,"authorization")
+        if !auth.starts_with("$SIG_ALG ") { fail denied() }
+        for pair in auth[SIG_ALG.len()+1..].clone().split(",") {
+            let field=pair.trim()
+            if field.starts_with("Credential=") && details.key.is_empty() { details.key=field[11..].clone() }
+            else if field.starts_with("SignedHeaders=") && details.signed.is_empty() { details.signed=field[14..].clone() }
+            else if field.starts_with("Signature=") && details.signature.is_empty() { details.signature=field[10..].clone() }
+            else { fail denied() }
+        }
+        details.stamp=header(req,"x-amz-date")
+    }
+    details
+}
+
+priv fn authenticate_s3(req:Http,config:Config) needs { std.sys.Clock } fails { Fault } {
+    if config.secret.is_empty() { return }
+    let auth=credentials(req)?
+    let fields=auth.key.split("/")
+    let signed_at=aws_timestamp(auth.stamp)?
+    if fields.len()!=5 || fields[0]!=config.access || fields[1]!=auth.stamp[..8].clone() || fields[2].is_empty() || fields[3]!="s3" || fields[4]!="aws4_request" { fail denied() }
+    let now=std.sys.Clock.wall()
+    let latest=std.time.add(now,std.time.seconds(900)) ?? { fail denied() }
+    let expiry=std.time.add(signed_at,std.time.seconds(auth.expiry)) ?? { fail denied() }
+    if signed_at>latest || now>expiry { fail Fault {status:403,kind:"RequestTimeTooSkewed",detail:"The signed request is expired or outside the allowed clock window."} }
+    let query=signature_query(req,auth.query)
+    let canonical="${req.method}\n${req.path}\n$query\n"
+    let previous=""
+    let seen:Set<str>=Set.new()
+    for field in auth.signed.split(";") {
+        if field<=previous || !req.headers.contains(field) { fail mismatch() }
+        previous=field.clone()
+        let _=seen.insert(field.clone())
+        canonical.push("$field:${collapse_space(header(req,field))}\n")
+    }
+    if !seen.contains("host") || (!auth.query && !seen.contains("x-amz-date")) { fail denied() }
+    for name in req.headers.keys() {
+        if name.starts_with("x-amz-") && name!="x-amz-content-sha256" && name!="x-amz-user-agent" && !seen.contains(name) { fail denied() }
+    }
+    let hash=if auth.query { "UNSIGNED-PAYLOAD" } else { header(req,"x-amz-content-sha256") }
+    if hash.is_empty() { fail denied() }
+    canonical.push("\n${auth.signed}\n$hash")
+    let scope_text="${fields[1]}/${fields[2]}/s3/aws4_request"
+    let signing="$SIG_ALG\n${auth.stamp}\n$scope_text\n${std.enc.hex_str(std.crypto.sha256(canonical))}"
+    let date_key=std.crypto.hmac_sha256("AWS4${config.secret}",fields[1])
+    let region_key=std.crypto.hmac_sha256(date_key,fields[2])
+    let service_key=std.crypto.hmac_sha256(region_key,"s3")
+    let signing_key=std.crypto.hmac_sha256(service_key,"aws4_request")
+    let sig=std.enc.hex_decode_vec(auth.signature) ?? { fail mismatch() }
+    if !std.crypto.hmac_sha256_verify(signing_key,signing,sig) { fail mismatch() }
+}
+
+// Sort the encoded names before adding "=". Sorting complete pairs reverses
+// a prefix pair such as select and select-type. parse_head rejects duplicates.
+priv fn signature_query(req:Http,presigned:bool) -> str {
+    let keys:Vec<str>=[]
+    let values:Map<str,str>=Map.new()
+    for key in req.query.keys() {
+        if presigned && key=="X-Amz-Signature" { continue }
+        let name=encoded(key)
+        keys.push(name.clone())
+        values.insert(name,encoded(parameter(req,key)))
+    }
+    keys.sort()
+    let pairs:Vec<str>=[]
+    for name in keys {
+        let value=values.get(name) ?? ""
+        pairs.push("$name=$value")
+    }
+    std.text.join(pairs,"&")
+}
+
+test "signature canonical query sorts encoded names" {
+    let req=parse_head("POST /s3/book/a.csv?select-type=2&select HTTP/1.1\r\nHost: localhost")?
+    assert signature_query(req,false)=="select=&select-type=2"
+}

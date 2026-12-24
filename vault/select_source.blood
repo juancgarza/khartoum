@@ -1,0 +1,147 @@
+namespace vault
+
+priv struct SelectionData {
+    columns:Vec<str>=[],
+    labels:Map<str,u64>,
+    rows:Vec<Vec<bsqlite.OwnedVal>>=[],
+}
+priv fn select_shape(data:SelectionData) fails { Fault } {
+    if data.columns.len()>256 || data.rows.len()>50000 || data.rows.len()*data.columns.len()>250000 { fail select_limit() }
+}
+priv fn select_column(mut data:SelectionData,name:str) -> u64 fails { Fault } {
+    let key=lower(name)
+    if (try data.labels.get(key)) is .Ok(index) {
+        if data.columns[index]!=name { fail bad_argument("Field names must be distinct ignoring case.") }
+        return index
+    }
+    let _=identifier(name)?
+    let index=data.columns.len()
+    data.labels.insert(key,index)
+    data.columns.push(name.clone())
+    select_shape(data)?
+    index
+}
+priv fn select_csv(data:[u8],plan:Selection,mut dest:SelectionData,window:Slice) fails { Fault } {
+    let pos:u64=if std.bytes.starts_with(data,"\u{feff}") {3} else {0}
+    let first=true
+    // NUL is rejected by the CSV reader. This sentinel keeps empty strings
+    // distinct from missing values and avoids treating text like \N as NULL.
+    let reader=PgCopy {csv:true,delimiter:plan.delimiter,null_token:"\x00"}
+    let bad=Fault {kind:"CSVParsingError",detail:"Expected consistent, valid UTF-8 CSV rows."}
+    while pos<data.len {
+        if data[pos]==plan.comment {
+            let next=std.bytes.find(data,pos,data.len,"\n")
+            pos=if next==data.len {data.len} else {next+1}
+            continue
+        }
+        let start=pos
+        let values:Vec<bsqlite.OwnedVal>=[]
+        let header=first && plan.header!="none"
+        while true {
+            let value=copy_field(data,mut pos,reader) ?? { fail bad }
+            let text=value ?? { fail bad }
+            if !plan.quoted_records && (text.contains("\n") || text.contains("\r")) {
+                fail bad_argument("Set AllowQuotedRecordDelimiter for multiline CSV fields.")
+            }
+            if first {
+                let label=if plan.header=="use" { text.clone() } else { "_${values.len()+1}" }
+                if select_column(mut dest,label)?!=values.len() { fail bad_argument("Duplicate CSV column name.") }
+            }
+            values.push(sql_text(text))
+            if pos==data.len || data[pos]!=plan.delimiter { break }
+            if values.len()>=256 { fail select_limit() }
+            pos+=1
+        }
+        if values.len()!=dest.columns.len() { fail bad }
+        if pos<data.len && data[pos]==13 { pos+=1 }
+        if pos<data.len && data[pos]==10 { pos+=1 }
+        if !header && start>=window.start && start<window.end {
+            dest.rows.push(move values)
+            select_shape(dest)?
+        }
+        first=false
+    }
+}
+priv fn json_cell_value(value:std.json.Value) -> bsqlite.OwnedVal fails { Fault } {
+    if value is .Object || value is .List { return sql_text(std.json.encode<std.json.Value>(value)) }
+    sql_param(value)?
+}
+priv fn select_json_row(mut table:SelectionData,value:std.json.Value,include:bool) fails { Fault } {
+    let row:Vec<bsqlite.OwnedVal>=[]
+    if value is .Object {keys,values} {
+        for i in 0..keys.len() {
+            let col=select_column(mut table,keys.get(i))?
+            if include {
+                if col>=row.len() {
+                    row.reserve(col+1-row.len())
+                    while row.len()<=col { row.push(.Null) }
+                }
+                row[col]=json_cell_value(values.get(i))?
+            }
+        }
+    } else {
+        let col=select_column(mut table,"_1")?
+        if include {
+            if col>=row.len() {
+                row.reserve(col+1-row.len())
+                while row.len()<=col { row.push(.Null) }
+            }
+            row[col]=json_cell_value(value)?
+        }
+    }
+    if include { table.rows.push(move row) }
+    select_shape(table)?
+}
+priv fn select_json(data:[u8],plan:Selection,mut dest:SelectionData,window:Slice) fails { Fault } {
+    let pos:u64=if std.bytes.starts_with(data,"\u{feff}") {3} else {0}
+    let bad=Fault {kind:"JSONParsingError",detail:"Expected a JSON document or one object per line."}
+    if !plan.lines {
+        let json=std.json.decode_value_bytes(data[pos..],32) ?? { fail bad }
+        if json is .List {items} {
+            if items.len()>50000 { fail select_limit() }
+            for i in 0..items.len() { select_json_row(mut dest,items.get(i),true)? }
+        } else { select_json_row(mut dest,json,true)? }
+        return
+    }
+    while pos<data.len {
+        let end=std.bytes.find(data,pos,data.len,"\n")
+        let text=(std.text.from_utf8_slice(data[pos..end]) ?? { fail bad }).trim()
+        if !text.is_empty() {
+            let record=std.json.decode_value_bytes(text,32) ?? { fail bad }
+            select_json_row(mut dest,record,pos>=window.start && pos<window.end)?
+        }
+        pos=end+1
+    }
+}
+priv fn select_fill(mut db:bsqlite.Database,mut st:bsqlite.Statement,data:SelectionData) needs { std.sys.Fs } fails { Fault } {
+    for values in data.rows {
+        if values.len()==data.columns.len() { insert_row(mut db,mut st,values)? }
+        else {
+            let row=values.clone()
+            while row.len()<data.columns.len() { row.push(.Null) }
+            insert_row(mut db,mut st,row)?
+        }
+    }
+}
+priv fn select_import(mut db:bsqlite.Database,plan:Selection,source:[u8]) -> u64 needs { std.sys.Fs } fails { Fault } {
+    let data=SelectionData {labels:Map.new()}
+    let window=select_window(plan,source.len)?
+    if plan.input=="CSV" { select_csv(source,plan,mut data,window)? }
+    else { select_json(source,plan,mut data,window)? }
+    if data.columns.is_empty() { data.columns.push("_1") }
+    let names:Vec<str>=[]
+    let slots:Vec<str>=[]
+    for name in data.columns { names.push(identifier(name)?); slots.push("?") }
+    let fields=std.text.join(names,",")
+    let parameters=std.text.join(slots,",")
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let _=write_db(mut db,"CREATE TABLE S3Object($fields)",[])?
+    let st=prepare_insert(mut db,"INSERT INTO S3Object VALUES ($parameters)")?
+    let result=try select_fill(mut db,mut st,data)
+    let done=try finish_statement(move st,mut db)
+    result?
+    done?
+    script(mut db,"COMMIT")?
+    if window.start>=window.end {0} else {window.end-window.start}
+}

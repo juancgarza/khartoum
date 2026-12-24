@@ -1,0 +1,94 @@
+namespace vault
+
+priv fn clients(listener: std.os.Fd,config:Config,user:std.sync.Mutex<bsqlite.Database>,catalog:std.sync.Mutex<bsqlite.Database>) needs { std.sys.Net,std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Poll,std.tasks.Tasks } {
+    // Bound concurrent request buffers. A peer waiting for the rest of a
+    // pipeline or an open transaction occupies one of these slots.
+    scope {
+        let peers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..15 { peers.push_linear(fork { worker(listener,config,user,catalog) }) }
+        worker(listener,config,user,catalog)
+        for peer in move peers { std.tasks.Task.join_ok(move peer) }
+    }
+}
+
+priv fn worker(listener: std.os.Fd,config:Config,user:std.sync.Mutex<bsqlite.Database>,catalog:std.sync.Mutex<bsqlite.Database>) needs { std.sys.Net,std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Poll } {
+    while true {
+        let peer=std.sys.Net.accept(listener) ?? { return }
+        // A peer reset is local to that connection. Always close the
+        // descriptor, including after an interrupted response or upload.
+        session(peer,config,user,catalog) ?? ()
+        std.sys.Net.close(move peer) ?? ()
+    }
+}
+
+priv fn serve(config:Config) needs { std.sys.Net,std.sys.Fs,std.sys.Stdio,std.sys.Clock,std.sys.Random,std.sys.Poll,std.tasks.Tasks } fails { std.sys.IoError,std.os.Errno,Fault } {
+    std.sys.Fs.make_dir_all("objects/blobs")?
+    let lock=std.sys.Fs.open("objects/.lock",.ReadWriteCreateNoFollow)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+    let seed=!config.sample.is_empty() && new_sample()?
+    let data=open_store("objects/data.db")?
+    let user=std.sync.Mutex.new(move data)
+    defer bsqlite.Database.close(std.sync.Mutex.into_inner(move user))
+    let startup=user.with { mut db => try script(mut db,"PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=ON") }
+    startup?
+    let store=open_store("objects/catalog.db")?
+    let catalog=std.sync.Mutex.new(move store)
+    defer bsqlite.Database.close(std.sync.Mutex.into_inner(move catalog))
+    let ready=catalog.with { mut db => try init_catalog(mut db) }
+    ready?
+    if seed {
+        let table=user.with { mut db => try sample_database(mut db,config.sample) }
+        table?
+        let files=catalog.with { mut db => try sample_catalog(mut db,config.sample) }
+        files?
+        std.sys.Fs.write_durable("objects/.khartoum-sample","Khartoum demo 1\n",.Stable)?
+    }
+    let port=config.port
+    let listener=std.sys.Net.listen(.V4 { ip:std.sys.Ipv4Addr.LOCALHOST,port },std.sys.ListenOptions {})?
+    defer { std.sys.Net.close(move listener) ?? () }
+    std.sys.Stdio.eprintln("Vault listening on 127.0.0.1:$port")
+    let suffix=if config.sample.is_empty() {""} else {"?demo=stable"}
+    if !config.app.is_empty() { std.sys.Stdio.eprintln("Khartoum at http://127.0.0.1:$port/_vault/app$suffix") }
+    clients(listener,config,user,catalog)
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args=std.os.args()
+        if (args.len()==1 && (args[0]=="--check" || args[0]=="--gc" || args[0]=="--verify-backup")) ||
+           (args.len()==2 && (args[0]=="--backup" || args[0]=="--restore-to")) {
+            let dest=if args.len()==2 { args[1].clone() } else { "" }
+            try {
+                maintenance(args[0],dest)?
+                return 0
+            } catch {
+                Fault { detail,.. } => std.sys.Stdio.eprintln(detail),
+                std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("Maintenance failed at $path (${kind.message()})"),
+                std.os.Errno { code } => std.sys.Stdio.eprintln("Maintenance failed with OS error $code."),
+            }
+            return 1
+        }
+        let port=if args.is_empty() { 6389 } else { std.num.parse_u64(args[0]) ?? 0 }
+        let demo=args.len()==5 && args[3]=="--demo" && !args[4].is_empty()
+        if (args.len()>1 && ((args.len()!=3 && !demo) || args[1]!="--app")) || port==0 || port>65535 {
+            std.sys.Stdio.eprintln("Usage: vault [port [--app Khartoum.html [--demo EXAMPLES]]] | --check | --gc | --backup NEW_DIRECTORY | --verify-backup | --restore-to NEW_DIRECTORY")
+            return 2
+        }
+        let app=if args.len()>2 { args[2].clone() } else { "" }
+        let sample=if demo {args[4].clone()} else {""}
+        let config=Config { port:port.to_u16(),app,sample,access:std.sys.Env.var("VAULT_ACCESS_KEY") ?? "",secret:std.sys.Env.var("VAULT_SECRET_KEY") ?? "" }
+        if config.access.is_empty()!=config.secret.is_empty() {
+            std.sys.Stdio.eprintln("Set both Vault key variables, or neither.")
+            return 2
+        }
+        try {
+            serve(config)?
+            return 0
+        } catch {
+            Fault { detail,.. } => std.sys.Stdio.eprintln(detail),
+            std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("Vault failed at $path (${kind.message()}). Check the directory lock and port."),
+            std.os.Errno { code } => std.sys.Stdio.eprintln("Vault failed with OS error $code."),
+        }
+        1
+    }
+}

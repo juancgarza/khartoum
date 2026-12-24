@@ -1,0 +1,85 @@
+const test=require("./harness.cjs"),{studioTools,withVault}=require("./studio-harness.cjs");
+test("Consumer groups, claims, concurrent acknowledgements and pending SQL",async ctx=>{
+  const {p,run,press,assert}=ctx;
+  const {modal,button,byName,studio,fill,submit,results,shot,label}=studioTools(ctx);
+  const main=p.locator(".stream-groups[open]"),rows=main.locator(".delivery:not(.delivery-head)");
+  const on=async name=>byName(main,name).click();
+  const wait=async()=>{
+    await main.locator('.stream-work:not([aria-busy="true"])').waitFor();
+    assert.equal(await main.locator(".studio-problem").textContent(),"");
+  };
+  const perform=async name=>{await on(name);await wait()};
+  const nested=async name=>{
+    await byName(modal,name).click();
+    await p.waitForFunction(()=>document.querySelectorAll(".studio-modal[open]").length===1||
+      document.querySelector(".studio-modal[open]:last-of-type .studio-problem")?.textContent);
+    assert.equal(await modal.locator(".studio-problem").textContent(),"");
+    await wait();
+  };
+  const worker=async name=>{await on("Switch consumer");await fill("Consumer name",name);await nested("Use consumer")};
+  const redis=(...args)=>run(async a=>keyDisplay(parseReply(await vaultAPI("redis",{args:a}))),args);
+  const k="s3:horse-sheets",g="horse's events";
+  await withVault(async url=>{
+    await p.goto(url);await p.waitForFunction(()=>window.khartoumReady);
+    await press("Alt+4");await button("Consumer groups");await wait();
+    assert.equal(await redis("XINFO","GROUPS",k),"(empty array)");
+    await on("New group");await fill("Group name",g);await nested("Create group");
+    await shot("groups-empty");await perform("Read next");
+    assert.equal(await rows.count(),6);
+    await shot("groups");
+    assert.equal(await rows.locator("input:enabled").count(),6);
+    const entry=rows.first().locator(".inspect-delivery"),id=await entry.locator("span").textContent();assert.equal(await entry.locator("b").textContent(),"Expenses.csv");
+    await entry.click();await modal.locator("dl").waitFor();
+    assert.match(await modal.innerText(),/Expenses\.csv/);
+    await shot("group-entry");await nested("Done");
+    await rows.first().locator("input").check();
+    assert.match(await redis("XCLAIM",k,g,"other",0,id),/Expenses\.csv/);
+    await perform("Acknowledge");
+    assert.match(await main.innerText(),/Acknowledged 0 of 1/);
+    assert.equal(await rows.locator("input:disabled").count(),1);
+    await worker("backup");
+    assert.equal(await rows.locator("input:disabled").count(),6);
+    await on("Claim idle");await fill("Idle seconds","0");await nested("Claim entries");
+    assert.equal(await rows.locator("input:enabled").count(),6);
+    assert.match(await main.innerText(),/Claimed 6/);
+    await rows.first().locator("input").check();await perform("Acknowledge");
+    assert.equal(await rows.count(),5);
+    await p.setViewportSize({width:390,height:800});
+    await shot("groups-phone");await worker("other");
+    await main.getByText("Mine only").click();await wait();assert.equal(await rows.count(),0);
+    await worker("backup");await main.getByText("Mine only").click();await wait();
+    assert.equal(await rows.count(),5);
+    for(const width of [320,375,490,491,660,661,760,800]){
+      await p.setViewportSize({width,height:760});
+      assert(await main.evaluate(el=>el.scrollWidth<=el.clientWidth+1),"No overflow at "+width);
+    }
+    await p.setViewportSize({width:1320,height:884});
+    await perform("Read next");
+    assert.match(await main.innerText(),/No unread entries/);
+    await on("Query pending");
+    await button("Run query");
+    const data=await results();
+    assert.equal(data.length,5);
+    assert.equal(data[0][1],"backup");
+    await shot("groups-query");
+    await button("Redis");await button("Consumer groups");await wait();
+    assert.equal(await label("Consumer group",main).inputValue(),g);
+    await label("Select my visible entries",main).check();
+    await perform("Acknowledge");
+    assert.equal(await rows.count(),0);
+    await on("New group");await fill("Group name","future");
+    await label("Start reading",modal).selectOption("$");await nested("Create group");
+    await perform("Read next");assert.equal(await rows.count(),0);
+    const id2=await redis("XADD",k,"*","event","audit","key","Rent");
+    await perform("Read next");assert.equal(await rows.count(),1);
+    await redis("XDEL",k,id2);await perform("Refresh deliveries");
+    assert.match(await main.innerText(),/Missing/);
+    await on("Claim idle");await nested("Claim entries");assert.equal(await rows.count(),0);
+    await submit("Done");
+    const console=label("Redis command",studio);
+    await console.fill("XINFO GROUPS "+k);await console.press("Enter");
+    await p.waitForFunction(()=>document.querySelector(".key-log")?.textContent.includes("future"));
+    assert(await byName(studio,"Consumer groups").isVisible());
+    await button("Sheet");
+  },null,true);
+});

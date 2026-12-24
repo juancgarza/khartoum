@@ -1,0 +1,142 @@
+namespace vault
+
+priv struct Connection {
+    watching:Map<str,i64>,
+    queue:Vec<Command>=[],
+    bytes:u64=0,
+    multi:bool=false,
+    dirty:bool=false,
+}
+
+priv fn redis_op(mut db:bsqlite.Database,r:Command,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let op=r.op
+    if op=="ping" && r.args.len()==1 { return reply_line("+PONG") }
+    if op=="ping" || op=="echo" { return reply_bulk(r.args[1]) }
+    if op=="quit" { return reply_ok() }
+    if op=="select" {
+        if arg(r,1)!="0" { fail redis_fault("only database 0 is available") }
+        return reply_ok()
+    }
+    if op=="client" {
+        let cmd=lower(arg(r,1))
+        if cmd=="setinfo" || cmd=="setname" { return reply_ok() }
+        fail redis_fault("unknown CLIENT subcommand")
+    }
+    if op=="time" {
+        let result=reply_array(2)
+        append_bulk(mut result,"${now/1000}")
+        append_bulk(mut result,"${(now%1000)*1000}")
+        return result
+    }
+    if op=="keys" || op=="scan" { return scan_keys(mut db,r)? }
+    if op=="dbsize" || op=="info" {
+        let rows=read_db(mut db,"SELECT COUNT(*),SUM(CASE WHEN expires_ms>0 THEN 1 ELSE 0 END) FROM kv",[])?
+        let n=cell_int(rows.rows[0].vals[0])
+        if op=="dbsize" { return reply_num(n) }
+        let expires=cell_int(rows.rows[0].vals[1])
+        return reply_bulk("# Server\r\nserver_name:vault\r\nvault_version:2.0\r\n# Keyspace\r\ndb0:keys=$n,expires=$expires,avg_ttl=0\r\n")
+    }
+    if op=="del" || op=="unlink" || op=="exists" || op=="mget" || op=="mset" || op=="msetnx" { return multi_value(mut db,r)? }
+    if op=="xgroup" || op=="xinfo" { return group_command(mut db,r,now)? }
+    if op=="xread" || op=="xreadgroup" {
+        let request=stream_read_request(mut db,r)?
+        return stream_fetch(mut db,request,now)? ?? reply_line("*-1")
+    }
+    let key=key_arg(r,1)?
+    let info=key_info(mut db,key)?
+    if op.starts_with("x") { return stream_command(mut db,r,key,info,now)? }
+    if op=="type" { return reply_line(if info.kind.is_empty() { "+none" } else { "+${info.kind}" }) }
+    if op=="ttl" || op=="pttl" || op=="persist" || op=="expire" || op=="pexpire" || op=="expireat" || op=="pexpireat" {
+        return ttl_command(mut db,r,key,info,now)?
+    }
+    if op=="rename" || op=="renamenx" { return rename_key(mut db,r,key,info)? }
+    if op.starts_with("h") { return hash_command(mut db,r,key,info)? }
+    if op.starts_with("l") || op=="rpush" || op=="rpop" { return list_command(mut db,r,key,info)? }
+    if op.starts_with("z") { return zset_command(mut db,r,key,info)? }
+    if op=="sadd" || op=="srem" || op=="scard" || op=="sismember" || op=="smembers" || op=="sunion" || op=="sdiff" || op=="sinter" {
+        return set_members(mut db,r,key,info)?
+    }
+    string_command(mut db,r,key,info,now)?
+}
+
+priv fn execute_queue(mut db:bsqlite.Database,conn:Connection,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    if conn.dirty { fail Fault {kind:"EXECABORT",detail:"Transaction discarded because of previous errors."} }
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    expire_due(mut db,now)?
+    for key in conn.watching.keys() {
+        if revision(mut db,key)?!=(conn.watching.get(key) ?? 0) {
+            script(mut db,"COMMIT")?
+            return reply_line("*-1")
+        }
+    }
+    let out=reply_array(conn.queue.len())
+    for command in conn.queue {
+        // Redis reports command errors as individual EXEC replies while
+        // running the other commands. A storage failure aborts the full unit.
+        script(mut db,"SAVEPOINT kv_op")?
+        match (try redis_op(mut db,command,now)) {
+            .Ok(data) => out.push_bytes(data),
+            .Err(e) => {
+                if e.kind!="RedisError" && e.kind!="WRONGTYPE" && e.kind!="BUSYGROUP" && e.kind!="NOGROUP" { fail e }
+                script(mut db,"ROLLBACK TO kv_op")?
+                out.push_bytes(reply_error(e))
+            },
+        }
+        script(mut db,"RELEASE kv_op")?
+        if out.len()>MAX_OBJECT { fail redis_fault("transaction result exceeds 64 MiB") }
+    }
+    script(mut db,"COMMIT")?
+    out
+}
+
+priv fn redis_handle(mut db:bsqlite.Database,mut conn:Connection,r:Command) -> std.bytes.Bytes needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    if (try validate_command(r)) is .Err(e) {
+        if conn.multi { conn.dirty=true }
+        fail e
+    }
+    let now=millis_now()
+    let op=r.op
+    if op=="multi" {
+        if conn.multi { fail redis_fault("MULTI calls cannot be nested") }
+        conn.multi=true
+        return reply_ok()
+    }
+    if op=="discard" || op=="exec" {
+        if !conn.multi { fail redis_fault("no active transaction") }
+        defer { conn=Connection {watching:Map.new()} }
+        if op=="discard" { return reply_ok() }
+        return execute_queue(mut db,conn,now)?
+    }
+    if conn.multi {
+        if op=="watch" { fail redis_fault("WATCH inside MULTI is not allowed") }
+        if conn.queue.len()>=4096 || conn.bytes+r.used>MAX_COMMAND {
+            conn.dirty=true
+            fail redis_fault("transaction too large")
+        }
+        conn.bytes+=r.used
+        conn.queue.push(Command {op:r.op.clone(),args:r.args.clone(),used:r.used})
+        return reply_line("+QUEUED")
+    }
+    if op=="unwatch" { conn.watching.clear()
+        return reply_ok() }
+    if op=="ping" || op=="quit" || op=="echo" || op=="select" || op=="time" || op=="client" { return redis_op(mut db,r,now)? }
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    expire_due(mut db,now)?
+    if op=="watch" {
+        for i in 1..r.args.len() {
+            let key=key_arg(r,i)?
+            if !conn.watching.contains(key) {
+                if conn.watching.len()>=4096 { fail redis_fault("too many watched keys") }
+                let rev=revision(mut db,key)?
+                conn.watching.insert(key,rev)
+            }
+        }
+        script(mut db,"COMMIT")?
+        return reply_ok()
+    }
+    let data=redis_op(mut db,r,now)?
+    script(mut db,"COMMIT")?
+    data
+}

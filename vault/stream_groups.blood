@@ -1,0 +1,94 @@
+namespace vault
+
+// A consumer group belongs to the logical stream, not to any one entry.
+// Pending IDs must outlive XDEL and XTRIM, including across a restart.
+priv struct StreamGroup {
+    id: i64 = 0,
+    cursor: str = "",
+    read: i64 = -1,
+}
+priv struct StreamStats { added:i64 = 0, deleted:str = "0-0" }
+priv fn no_group() -> Fault { Fault {kind:"NOGROUP",detail:"No such stream or consumer group"} }
+priv fn stream_stats(mut db:bsqlite.Database,key:str) -> StreamStats needs { std.sys.Fs } fails { Fault } {
+    let data=read_db(mut db,"SELECT added,max_deleted FROM stream_stats WHERE key=?",[sql_text(key)])?
+    if data.is_empty() { return StreamStats {} }
+    StreamStats {added:cell_int(data.rows[0].vals[0]),deleted:cell_text(data.rows[0].vals[1])}
+}
+priv fn find_group(mut db:bsqlite.Database,key:str,name:str) -> StreamGroup needs { std.sys.Fs } fails { Fault } {
+    let data=read_db(mut db,"SELECT id,sort_id,entries_read FROM stream_groups WHERE key=? AND name=?",[sql_text(key),sql_text(name)])?
+    if data.is_empty() { return StreamGroup {} }
+    StreamGroup {id:cell_int(data.rows[0].vals[0]),cursor:cell_text(data.rows[0].vals[1]),read:cell_int(data.rows[0].vals[2])}
+}
+priv fn stream_consumer(mut db:bsqlite.Database,group:i64,name:str,now:i64) needs { std.sys.Fs } fails { Fault } {
+    let _=write_db(mut db,"INSERT INTO stream_consumers(group_id,name,seen_ms) VALUES(?,?,?) ON CONFLICT(group_id,name) DO UPDATE SET seen_ms=excluded.seen_ms",
+        [sql_int(group),sql_text(name),sql_int(now)])?
+}
+priv fn group_cursor(mut db:bsqlite.Database,group:i64,id:StreamId,read:i64) needs { std.sys.Fs } fails { Fault } {
+    let _=write_db(mut db,"UPDATE stream_groups SET delivered_id=?,sort_id=?,entries_read=? WHERE id=?",
+        [sql_text(stream_id_str(id)),sql_text(stream_sort_id(id)),sql_int(read),sql_int(group)])?
+}
+priv fn make_group(mut db:bsqlite.Database,r:Command,key:str,name:str,missing:bool,prior:StreamGroup) needs { std.sys.Fs } fails { Fault } {
+    let create=lower(arg(r,1))=="create"
+    if r.args.len()<5 { fail syntax() }
+    let mkstream=false
+    let read:i64= -1
+    let i:u64=5
+    while i<r.args.len() {
+        let op=lower(arg(r,i))
+        if op=="mkstream" && create { mkstream=true }
+        else if op=="entriesread" && i+1<r.args.len() {
+            i+=1
+            read=integer_arg(r,i)?
+            if read<0 { fail redis_fault("ENTRIESREAD must be nonnegative") }
+        } else { fail syntax() }
+        i+=1
+    }
+    if missing && !mkstream { fail redis_fault("The stream must exist. Use XGROUP CREATE with MKSTREAM to create it.") }
+    if missing { create_collection(mut db,key,"stream")? }
+    let target=arg(r,4)
+    let id=if target=="$$" { stream_last(mut db,key)? } else { stream_id(target)? }
+    if create {
+        if prior.id!=0 { fail Fault {kind:"BUSYGROUP",detail:"Consumer group name already exists"} }
+        let _=write_db(mut db,"INSERT INTO stream_groups(key,name,delivered_id,sort_id,entries_read) VALUES(?,?,?,?,?)",
+            [sql_text(key),sql_text(name),sql_text(stream_id_str(id)),sql_text(stream_sort_id(id)),sql_int(read)])?
+    } else {
+        if prior.id==0 { fail no_group() }
+        group_cursor(mut db,prior.id,id,read)?
+    }
+    touch_key(mut db,key)?
+}
+priv fn group_command(mut db:bsqlite.Database,r:Command,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let op=lower(arg(r,1))
+    let key=key_arg(r,2)?
+    let info=key_info(mut db,key)?
+    require_kind(info,"stream")?
+    if r.op=="xinfo" {
+        if info.kind.is_empty() { fail redis_fault("no such key") }
+        return stream_info(mut db,r,op,key,now)?
+    }
+    let name=key_arg(r,3)?
+    let group=find_group(mut db,key,name)?
+    if op=="create" || op=="setid" {
+        make_group(mut db,r,key,name,info.kind.is_empty(),group)?
+        return reply_ok()
+    }
+    if info.kind.is_empty() { fail redis_fault("The stream must exist") }
+    if op=="destroy" && r.args.len()==4 {
+        if group.id==0 { return reply_num(0) }
+        let _=write_db(mut db,"DELETE FROM stream_groups WHERE id=?",[sql_int(group.id)])?
+        touch_key(mut db,key)?
+        return reply_num(1)
+    }
+    if (op!="createconsumer" && op!="delconsumer") || r.args.len()!=5 { fail syntax() }
+    if group.id==0 { fail no_group() }
+    let owner=key_arg(r,4)?
+    let args:Vec<bsqlite.OwnedVal>=[sql_int(group.id),sql_text(owner)]
+    if op=="createconsumer" {
+        let count=write_db(mut db,"INSERT OR IGNORE INTO stream_consumers(group_id,name,seen_ms) VALUES(?,?,?)",[sql_int(group.id),sql_text(owner),sql_int(now)])?
+        if count>0 { touch_key(mut db,key)? }
+        return reply_num(count)
+    }
+    let pending=read_db(mut db,"SELECT COUNT(*) FROM stream_pending WHERE group_id=? AND owner=?",args)?
+    if write_db(mut db,"DELETE FROM stream_consumers WHERE group_id=? AND name=?",args)?>0 { touch_key(mut db,key)? }
+    reply_num(cell_int(pending.rows[0].vals[0]))
+}

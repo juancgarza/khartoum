@@ -1,0 +1,130 @@
+namespace khartoum
+
+priv struct Criterion {
+    op: str,
+    key: Value,
+    pattern: bool = false,
+}
+
+// Both inputs are case-folded by the caller. The last star can consume one
+// more character on mismatch, so a wildcard pattern needs no recursion.
+priv fn wildcard(pattern: str, value: str) -> bool {
+    let p: u64 = 0
+    let v: u64 = 0
+    let restart = pattern.len() + 1
+    let next: u64 = 0
+    while v < value.len() {
+        if p < pattern.len() && pattern.byte(p) == 42 {
+            p += 1
+            restart = p
+            next = v
+            continue
+        }
+        let ch = std.text.decode_char(value, v)
+        if p < pattern.len() {
+            let escaped = pattern.byte(p) == 126 && p + 1 < pattern.len() && (pattern.byte(p+1) == 42 || pattern.byte(p+1) == 63 || pattern.byte(p+1) == 126)
+            if escaped { p += 1 }
+            let token = std.text.decode_char(pattern, p)
+            if (!escaped && pattern.byte(p) == 63) || token.c == ch.c {
+                p += token.len
+                v += ch.len
+                continue
+            }
+        }
+        if restart > pattern.len() { return false }
+        next += std.text.decode_char(value, next).len
+        v = next
+        p = restart
+    }
+    while p < pattern.len() && pattern.byte(p) == 42 { p += 1 }
+    p == pattern.len()
+}
+
+priv fn criterion(key: Value) -> Criterion {
+    if !key.string { return Criterion { op: "=", key: key.clone() } }
+    let input = key.text.clone()
+    let op = "="
+    let offset: u64 = 0
+    for prefix in ["<>","<=",">=","=","<",">"] {
+        if input.starts_with(prefix) {
+            op = prefix.clone()
+            offset = op.len()
+            break
+        }
+    }
+    let text = uppercase(input[offset..].clone())
+    if text == "TRUE" || text == "FALSE" { return Criterion { op, key: logical(text == "TRUE") } }
+    if !text.is_empty() {
+        if (try std.num.parse_f64(text)) is .Ok(n) { return Criterion { op, key: number(n) } }
+        if text.ends_with("%") {
+            if (try std.num.parse_f64(text[..text.len()-1])) is .Ok(n) { return Criterion { op, key: number(n / 100.0) } }
+        }
+    }
+    let pattern = (op == "=" || op == "<>") && (text.contains("*") || text.contains("?") || text.contains("~"))
+    Criterion { op, key: string_value(text), pattern }
+}
+
+priv fn satisfies(rule: Criterion, v: Value) -> bool {
+    if !v.error.is_empty() { return rule.op == "<>" }
+    if rule.pattern {
+        let ok = v.string && wildcard(rule.key.text, uppercase(v.text))
+        return if rule.op == "=" { ok } else { !ok }
+    }
+    let c = compare(v, rule.key)
+    if v.string && rule.key.numeric && (rule.op == "=" || rule.op == "<>") {
+        if (try std.num.parse_f64(v.text)) is .Ok(n) { c = compare(number(n), rule.key) }
+    }
+    if rule.op == "=" { return c == 0 }
+    if rule.op == "<>" { return c != 0 }
+    if v.string != rule.key.string || v.logical != rule.key.logical || blank(v) { return false }
+    if rule.op == "<" { return c < 0 }
+    if rule.op == ">" { return c > 0 }
+    if rule.op == "<=" { return c <= 0 }
+    c >= 0
+}
+
+priv fn criteria_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    let single = op.ends_with("IF")
+    let count = op.starts_with("COUNT")
+    let first: u64 = if single || count { 0 } else { 1 }
+    let end = if single { 2 } else { args.len() }
+    count_args(args, first + 2, if single && count { 2 } else if single { 3 } else { 255 })?
+    if (end - first) % 2 != 0 { fail Fault { code: "#VALUE!" } }
+    let index: u64 = if single && args.len() == 3 { 2 } else { 0 }
+    let target = operand(mut sheet, args[index], depth)?
+    if !target.range { fail Fault { code: "#VALUE!" } }
+    let areas: Vec<Region> = []
+    let checks: Vec<Criterion> = []
+    let i = first
+    while i < end {
+        let area = resolve_region(mut sheet, args[i], depth)?
+        if single && i == first && index == 2 {
+            target.area.right = target.area.left + area.width() - 1
+            target.area.bottom = target.area.top + area.height() - 1
+            if target.area.right >= 16384 || target.area.bottom >= 1048576 { fail Fault { code: "#REF!" } }
+            if target.area.size() > 1048576 { fail Fault { code: "#SIZE!" } }
+            watch_region(mut sheet, target.area)
+        }
+        if area.width() != target.area.width() || area.height() != target.area.height() { fail Fault { code: "#VALUE!" } }
+        if i != index { watch_region(mut sheet, area) }
+        areas.push(area)
+        checks.push(criterion(scalar(mut sheet, args[i+1], depth)?))
+        i += 2
+    }
+    let stats = Stats {}
+    for pos in 0..target.area.size() {
+        let hit = for j in 0..areas.len() {
+            if !satisfies(checks[j], evaluate(mut sheet, areas[j].key(pos), depth)) {
+                break false
+            }
+        } else { true }
+        if !hit { continue }
+        if count { stats.n += 1 }
+        else {
+            let v = fetch(mut sheet, target, pos, depth)?
+            if v.numeric { include_number(mut stats, v.number) }
+        }
+    }
+    let name = if single { op[..op.len()-2].clone() } else { op[..op.len()-3].clone() }
+    summarize(name, stats)?
+}

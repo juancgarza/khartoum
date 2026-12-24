@@ -1,0 +1,256 @@
+namespace khartoum
+
+test "edits invalidate transitive dependencies" {
+    let s = Sheet.new()
+    s.set("AA2", "=a1*2")?
+    s.set("B1", "=AA2+AA2")?
+    s.set("a1", "4")?
+    assert evaluate(mut s, 1, 0).number == 16.0
+    s.set("A1", "2.5")?
+    assert evaluate(mut s, 1, 0).number == 10.0
+}
+
+test "precedence unary and left associativity" {
+    let s = Sheet.from_tsv("= 20/5/2 + 3 * -(2+1)")?
+    assert evaluate(mut s, 0, 0).number == -7.0
+}
+
+test "rectangles skip text and blanks" {
+    let s = Sheet.from_tsv("labels\t2\t=sum(B3:A1)\n-5\t\t=AVERAGE(A1:B3)\n6\t9\t=COUNT(A1:B3)\n=MIN(A1:B3)\t=MAX(A1:B3)")?
+    assert evaluate(mut s, 2, 0).number == 12.0
+    assert evaluate(mut s, 16386, 0).number == 3.0
+    assert evaluate(mut s, 32770, 0).number == 4.0
+    assert evaluate(mut s, 49152, 0).number == -5.0
+    assert evaluate(mut s, 49153, 0).number == 9.0
+}
+
+test "cycle through range recovers on edit" {
+    let s = Sheet.from_tsv("=SUM(B1:C1)\t=A1\t1")?
+    assert s.get("A1")? == "#CYCLE!"
+    s.set("B1", "2")?
+    assert evaluate(mut s, 0, 0).number == 3.0
+}
+
+test "cell errors stay local and propagate" {
+    let s = Sheet.from_tsv("=1/0\t=A1+1\t=1+\t=A0\ttext\t=E1+1\t=UNKNOWN(E1)\t=AVERAGE(Z1:Z2)")?
+    assert s.get("B1")? == "#DIV/0!"
+    assert s.get("C1")? == "#PARSE!"
+    assert s.get("D1")? == "#REF!"
+    assert s.get("F1")? == "#VALUE!"
+    assert s.get("G1")? == "#NAME?"
+    assert s.get("H1")? == "#DIV/0!"
+}
+
+test "sheet bounds" {
+    assert address("XFD1048576")? == 17179869183
+    assert (address("XFE1") ?? 42) == 42
+    assert (address("A1048577") ?? 42) == 42
+}
+
+test "VisiCalc inputs survive saving" {
+    let s = Sheet.from_tsv("2\t+A1*3\t@SUM(A1...B1)\n")?
+    assert s.get("C1")? == "8"
+    assert serialize(mut s, true)? == "2\t+A1*3\t@SUM(A1...B1)\n"
+}
+
+test "column labels and terminal controls" {
+    assert column(26) == "AA"
+    assert column(16383) == "XFD"
+    assert field("A\x1bB", 4, false) == "A?B "
+}
+
+test "range changes invalidate only related formulas" {
+    let s = Sheet.from_tsv("=SUM(B1:B3)\t2\t=6*7\t=A1+1")?
+    assert s.get("D1")? == "3"
+    assert s.get("C1")? == "42"
+    s.set("B3", "8")?
+    assert s.cache.contains(2)
+    assert !s.cache.contains(3)
+    assert s.get("D1")? == "11"
+    s.set("A1", "=C1")?
+    assert s.get("D1")? == "43"
+    s.set("B3", "9")?
+    assert s.cache.contains(3)
+}
+
+test "macro clones and fills in two dimensions" {
+    let s = Sheet.from_tsv("1\t2\t3\n4\t5\t6")?
+    let script = "CLONE Plan\nSET A1 10\nFILL A3:B4 =SUM(A1:B1)\nASSERT A3 12\nASSERT B4 11\nUSE Base\nASSERT A1 1"
+    let plan = automate(s, script, "Plan")?
+    assert plan.get("B3")? == "5"
+    assert plan.cells.get(address("B4")?)? == "=SUM(B2:C2)"
+    assert s.get("A1")? == "1"
+}
+
+test "failed assertion discards all edits" {
+    let s = Sheet.from_tsv("3")?
+    let message = try {
+        let _ = automate(s, "SET A1 50\nASSERT A1 3", "")?
+        "unexpected success"
+    } catch { Fault { code } => code }
+    assert message.starts_with("Macro line 2:")
+    assert s.get("A1")? == "3"
+}
+
+test "freeze keeps the computed number after clear" {
+    let s = Sheet.from_tsv("4\t=A1*9")?
+    let t = automate(s, "FREEZE B1\nCLEAR A1", "")?
+    assert t.get("B1")? == "36"
+    assert t.get("A1")? == ""
+}
+
+test "invalid macro ranges fail before writing" {
+    let s = Sheet.new()
+    assert (try { let _ = automate(s, "FILL A1:XFD100 1", "")?
+        false } catch { Fault { .. } => true })
+}
+
+test "mixed references and ranges fill correctly" {
+    assert translate("=$$A1+B$$2+$$C$$3", 2, 3)? == "=$$A4+D$$2+$$C$$3"
+    assert translate("=IF(A1>1,\"B2\",Sheet2!C1)", 1, 1)? == "=IF(B2>1,\"B2\",Sheet2!D2)"
+    let s = Sheet.from_tsv("3\t4\t=SUM($$A1:B$$1,ABS(-3),2^3)")?
+    assert s.get("C1")? == "18"
+}
+
+test "conditional evaluation tracks only the active branch" {
+    let s = Sheet.from_tsv("1\t=IF(A1>=1,ROUND(12.345,2),1/0)\t=IF(A1<>1,0,100*15%)")?
+    assert s.get("B1")? == "12.35"
+    assert s.get("C1")? == "15"
+    s.set("A1", "0")?
+    assert s.get("B1")? == "#DIV/0!"
+    assert s.get("C1")? == "0"
+}
+
+test "numeric functions and error handling" {
+    let s = Sheet.from_tsv("=PRODUCT(2,3,4)\t=MOD(-7,3)\t=POWER(3,2)+SQRT(9)\t=INT(-1.2)\t=SQRT(-1)")?
+    assert s.get("A1")? == "24"
+    assert s.get("B1")? == "2"
+    assert s.get("C1")? == "12"
+    assert s.get("D1")? == "-2"
+    assert s.get("E1")? == "#NUM!"
+}
+
+test "script compiler procedure loops and conditionals" {
+    let s = Sheet.from_tsv("1\n2\n3")?
+    let code = r#"SUB tag
+IF A${row} >= ${min} THEN
+    SET B${row} =A${row}*10
+ELSE
+    SET B${row} 0
+END IF
+END SUB
+LET min = A1 + 1
+FOR row = 1 TO 3
+    CALL tag
+NEXT row
+ASSERT B1 0
+ASSERT =SUM(B1:B3)=50"#
+    let result = automate(s, code, "")?
+    assert result.get("B3")? == "30"
+    assert s.get("B3")? == ""
+}
+
+test "decreasing loop and empty range" {
+    let code = r#"for i = 5 to 1 step -2
+SET A${i} ${i}
+next i
+FOR i = 1 TO 0
+SET A1 bad
+NEXT
+ASSERT A1 1"#
+    let s = automate(Sheet.new(), code, "")?
+    assert s.get("A5")? == "5"
+    assert s.get("A3")? == "3"
+    assert s.get("A2")? == ""
+}
+
+test "nested counters and quoted values" {
+    let code = r#"FOR i = 1 TO 2
+        FOR j = 1 TO 3
+            LET n = 3*(${i}-1)+${j}
+            SET A${n} =${i}*${j}
+        NEXT j
+    NEXT i
+    TEXT B1 "${not_a_variable} time "
+    ASSERT =SUM(A1:A6)=18"#
+    let s = automate(Sheet.new(), code, "")?
+    assert s.get("B1")? == "$${not_a_variable} time "
+}
+
+test "bad scripts abort with source line" {
+    let bad = ["SET A1 9\nIF 1 THEN", "SET A1 9\nNEXT", "FOR x = 1 TO 5\nNEXT z", "SET A1 9\nFOR i = 1 TO 2 STEP 0\nNEXT", "SET A1 9\nSET A2 $${missing}", "SET A1 9\nASSERT =A1=10", "SET A1 9\nCALL nothing"]
+    let original = Sheet.from_tsv("1")?
+    for source in bad {
+        let failure = try {
+            let _ = automate(original, source, "")?
+            ""
+        } catch { Fault { code } => code }
+        assert failure.starts_with("Macro line 2:")
+        assert original.get("A1")? == "1"
+    }
+    let recursive = try {
+        let _ = automate(original, "SUB recurse\nCALL recurse\nEND SUB\nCALL recurse", "")?
+        ""
+    } catch { Fault { code } => code }
+    assert recursive.contains("Procedure depth limit")
+}
+
+test "CSV and quoted TSV keep multiline cells, quotes, BOM and formulas" {
+    let input = "\u{feff}Name,Value,Summary,\r\n\"Feed, grade A\",15,\"=IF(B2>10,\"\"ok\"\",\"\"no\"\")\",\r\n\"North\nBarn\",8,\"=SUM(B2:B3)\",\r\n"
+    let sheet = Sheet.from_csv(input)?
+    assert sheet.get("A2")? == "Feed, grade A"
+    assert sheet.get("A3")? == "North\nBarn"
+    assert sheet.cols == 4
+    assert sheet.rows == 3
+    assert sheet.get("C2")? == "ok"
+    assert sheet.get("C3")? == "23"
+    let plain = sheet.to_csv()?
+    assert plain == "Name,Value,Summary,\n\"Feed, grade A\",15,ok,\n\"North\nBarn\",8,23,\n"
+    let csv = export_text(mut sheet,true,",")?
+    let loaded = Sheet.from_csv(csv)?
+    assert loaded.get("C2")? == "ok"
+    assert loaded.get("A3")? == "North\nBarn"
+    let quoted = Sheet.from_tsv("\"A\tB\"\t\"\"\"escaped\"\"\"\r\n\"one\ntwo\"\t42")?
+    assert quoted.get("A1")? == "A\tB"
+    assert quoted.get("B1")? == "\"escaped\""
+    assert quoted.to_tsv()? == "\"A\tB\"\t\"\"\"escaped\"\"\"\n\"one\ntwo\"\t42\n"
+    assert !(try Sheet.from_csv("\"broken")).is_ok()
+}
+
+test "freezing computed text cannot turn it into a formula" {
+    let s = Sheet.from_tsv("=\"=1+2\"\t=\"007\"\t=\"TRUE\"\t=TRUE")?
+    let t = automate(s,"FREEZE A1:D1","")?
+    assert t.get("A1")? == "=1+2"
+    assert t.get("B1")? == "007"
+    assert t.eval("ISTEXT(C1)") == "TRUE"
+    assert t.eval("ISLOGICAL(D1)") == "TRUE"
+    assert translate("=1E3+LOG10(A1)",1,1)? == "=1E3+LOG10(B2)"
+    assert translate("@SUM(A1...C1)",1,1)? == "@SUM(B2...D2)"
+    assert t.eval("@CONCAT(A1,\"...\")") == "=1+2..."
+    assert t.eval("=1+2") == "3"
+}
+
+test "reverse dependency index handles bands, wide ranges, branches and repeated edits" {
+    let s = Sheet.from_tsv("3\t1\t=IF(A1>0,SUM(B2:B100),SUM(B200:B1000))\t=C1+C1\t=SUM(X1:X100)")?
+    assert s.get("D1")? == "0"
+    assert s.get("E1")? == "0"
+    s.set("B65","5")?
+    assert s.get("D1")? == "10"
+    assert s.cache.contains(4)
+    s.set("A1","-1")?
+    assert s.get("D1")? == "0"
+    s.set("B65","7")?
+    assert s.cache.contains(3)
+    s.set("B987","9")?
+    assert !s.cache.contains(3)
+    assert s.get("D1")? == "18"
+    s.set("B987","")?
+    assert s.get("D1")? == "0"
+    s.set("C1","8")?
+    assert !s.reverse.contains(LONG_RANGES)
+    assert s.get("D1")? == "16"
+    s.set("D1","")?
+    s.set("E1","")?
+    assert s.reverse.is_empty()
+    assert s.deps.is_empty()
+}

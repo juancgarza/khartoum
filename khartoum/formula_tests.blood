@@ -1,0 +1,212 @@
+namespace khartoum
+
+priv fn fx(mut s: Sheet, expression: str) -> str {
+    display(calculate(mut s, expression, 0, 0))
+}
+
+test "scalar operations preserve types and nested conditionals are lazy" {
+    let s = Sheet.from_tsv("Feed\t42\tTRUE\t'007\t15%")?
+    assert fx(mut s, r#"IF(A1="FEED",B1*E1,1/0)"#) == "6.3"
+    assert fx(mut s, r#"A1&": "&D1&" """&C1&"""""#) == "Feed: 007 \"TRUE\""
+    assert fx(mut s, "1.5E+2+3e-1") == "150.3"
+    assert fx(mut s, r#"ISNUMBER(B1)&ISLOGICAL(C1)&ISTEXT(D1)&ISBLANK(F1)"#) == "TRUETRUETRUETRUE"
+    assert fx(mut s, r#"IFERROR(1/0,"bad")"#) == "bad"
+    assert fx(mut s, r#"IFNA(NA(),"missing")"#) == "missing"
+    assert fx(mut s, "IFNA(1/0,0)") == "#DIV/0!"
+    assert fx(mut s, r#"SWITCH(A1,"hay",1,"feed",2,1/0)"#) == "2"
+    assert fx(mut s, "CHOOSE(2,1/0,42)") == "42"
+    assert fx(mut s, "IFS(FALSE,1/0,TRUE,3)") == "3"
+    assert fx(mut s, "AND(C1,OR(FALSE,NOT(FALSE)),XOR(FALSE,TRUE))") == "TRUE"
+    assert fx(mut s, "ISNA(NA())") == "TRUE"
+    assert fx(mut s, "ISERR(1/0)") == "TRUE"
+    assert fx(mut s, "TYPE(NA())") == "16"
+}
+
+test "statistical functions visit ranges without counting labels" {
+    let s = Sheet.from_tsv("3\t2\n1\t4\n5\t6\n7\t8\nHay\t=\"\"")?
+    assert fx(mut s, "SUMPRODUCT(A1:A4,B1:B4)") == "96"
+    assert fx(mut s, "SUMPRODUCT(A1:B2,A1:A4)") == "#VALUE!"
+    assert fx(mut s, "COUNTA(A1:B6)") == "10"
+    assert fx(mut s, "COUNTBLANK(A1:B6)") == "3"
+    assert fx(mut s, "COUNT(A1:B6)") == "8"
+    assert fx(mut s, "MEDIAN(A1:B6)") == "4.5"
+    assert fx(mut s, "LARGE(A1:B4,2)") == "7"
+    assert fx(mut s, "SMALL(A1:B4,3)") == "3"
+    assert fx(mut s, "PERCENTILE.INC(A1:B4,0.25)") == "2.75"
+    assert fx(mut s, "RANK.EQ(5,A1:B4)") == "4"
+    assert fx(mut s, "RANK(5,A1:B4,1)") == "5"
+    assert fx(mut s, "VAR.P(A1:A4)") == "5"
+    assert fx(mut s, "ROUND(STDEV.S(A1:A4),4)") == "2.582"
+    assert fx(mut s, "SUBTOTAL(109,A1:A4)") == "16"
+    assert fx(mut s, "SUMSQ(A1:A4)") == "84"
+    assert fx(mut s, "VAR(1)") == "#DIV/0!"
+    assert fx(mut s, "LARGE(A1:A4,5)") == "#NUM!"
+    assert fx(mut s, "SUM(A1:XFD1000)") == "#SIZE!"
+}
+
+test "common numeric operations check domains" {
+    let s = Sheet.new()
+    assert fx(mut s, "ROUNDUP(-4.111,2)") == "-4.12"
+    assert fx(mut s, "TRUNC(1234,-2)") == "1200"
+    assert fx(mut s, "FLOOR.MATH(-3.2)") == "-4"
+    assert fx(mut s, "MOD(-3,2)") == "1"
+    assert fx(mut s, "FACT(6)") == "720"
+    assert fx(mut s, "ABS(SIN(RADIANS(30))-0.5)<1e-12") == "TRUE"
+    assert fx(mut s, "ATAN2(0,0)") == "#DIV/0!"
+    assert fx(mut s, "LOG(-1)") == "#NUM!"
+    assert fx(mut s, "ROUND(LOG(8,2),1)") == "3"
+}
+
+test "multiple criteria, wildcard escaping and conditional dependency changes" {
+    let s = Sheet.from_tsv("Feed\t4\tEast\nFarrier\t9\tWest\nFEED\t2\tWest\nFe*d\t5\tEast\nFoal\t6\tWest")?
+    assert fx(mut s, r#"SUMIF(A1:A5,"feed",B1:B5)"#) == "6"
+    assert fx(mut s, r#"SUMIFS(B1:B5,C1:C5,"west",B1:B5,">="&B1)"#) == "15"
+    assert fx(mut s, r#"COUNTIFS(A1:A5,"F*",C1:C5,"<>east")"#) == "3"
+    assert fx(mut s, r#"COUNTIF(A1:A5,"fe?d")"#) == "3"
+    assert fx(mut s, r#"SUMIF(A1:A5,"fe~*d",B1)"#) == "5"
+    assert fx(mut s, r#"AVERAGEIF(B1:B5,">4")"#) == "6.666666666666667"
+    assert fx(mut s, r#"MINIFS(B1:B5,C1:C5,"West")"#) == "2"
+    assert fx(mut s, r#"MAXIFS(B1:B5,C1:C5,"West")"#) == "9"
+    assert fx(mut s, r#"AVERAGEIFS(B1:B5,C1:C5,"West",B1:B5,"<0")"#) == "#DIV/0!"
+    assert fx(mut s, r#"COUNTIFS(A1:A4,"feed",B1:B5,">2")"#) == "#VALUE!"
+    s.set("D1", r#"=SUMIF(A1:A5,"feed",B1)"#)?
+    assert s.get("D1")? == "6"
+    s.set("B3","7")?
+    assert s.get("D1")? == "11"
+    assert wildcard("*?a?", "🐴abcad")
+}
+
+test "lookups choose the requested cell and skip unused errors" {
+    let s = Sheet.from_tsv("Hay\t1\t100\nFeed\t3\t90\nFeed\t5\t80\nShoes\t7\t70")?
+    assert fx(mut s, r#"VLOOKUP("FEED",A1:C4,3,FALSE)"#) == "90"
+    assert fx(mut s, r#"HLOOKUP(100,A1:C4,3,0)"#) == "80"
+    assert fx(mut s, r#"XLOOKUP("Feed",A1:A4,B1:B4,1/0,0,-1)"#) == "5"
+    assert fx(mut s, r#"XLOOKUP("Other",A1:A4,B1:B4,"missing")"#) == "missing"
+    assert fx(mut s, r#"INDEX(C1:C4,MATCH("Fe*",A1:A4,0))"#) == "90"
+    assert fx(mut s, "MATCH(4,B1:B4)") == "2"
+    assert fx(mut s, "XMATCH(4,B1:B4,1)") == "3"
+    assert fx(mut s, "XMATCH(4,B1:B4)") == "#N/A"
+    assert fx(mut s, "SUM(INDEX(A1:C4,0,2))") == "16"
+    assert fx(mut s, "SUM(OFFSET(A1,1,1,2,2))") == "178"
+    assert fx(mut s, r#"SUM(INDIRECT("B"&2&":B4"))"#) == "15"
+    assert fx(mut s, r#"ADDRESS(42,27,3,1,"My sheet")"#) == "'My sheet'!$$AA42"
+    assert fx(mut s, "ROWS(A:A)+COLUMNS(1:1)") == "1064960"
+    s.set("D5","=ROW()*COLUMN()+INDIRECT(ADDRESS(2,2))")?
+    assert s.get("D5")? == "23"
+    s.set("B2","4")?
+    assert s.get("D5")? == "24"
+    assert fx(mut s, "INDEX(A1:C4,5,1)") == "#REF!"
+    assert fx(mut s, "OFFSET(A1,-1,0)") == "#REF!"
+}
+
+test "text formulas operate on Unicode scalar boundaries" {
+    let s = Sheet.from_tsv("H🐴y\tcafé\nFeed\t\nshoe\tBale")?
+    assert fx(mut s, "LEN(A1)") == "3"
+    assert fx(mut s, "LEFT(A1,2)") == "H🐴"
+    assert fx(mut s, "MID(A1,2,1)") == "🐴"
+    assert fx(mut s, "RIGHT(B1,1)") == "é"
+    assert fx(mut s, "UNICHAR(UNICODE(RIGHT(B1,1)))") == "é"
+    assert fx(mut s, "UNICHAR(55296)") == "#VALUE!"
+    assert fx(mut s, r#"REPLACE(A1,2,1,"a")"#) == "Hay"
+    assert fx(mut s, r#"TEXTJOIN(", ",TRUE,A1:B3)"#) == "H🐴y, café, Feed, shoe, Bale"
+    assert fx(mut s, r#"CONCAT(A1," ",B1)"#) == "H🐴y café"
+    assert fx(mut s, r#"SUBSTITUTE("ha ha ha","ha","hay",2)"#) == "ha hay ha"
+    assert fx(mut s, r#"TEXTAFTER("a.b.c",".",-1)"#) == "c"
+    assert fx(mut s, r#"TEXTBEFORE("a.b.C",".c",1,TRUE)"#) == "a.b"
+    assert fx(mut s, r#"FIND("y",A1)"#) == "3"
+    assert fx(mut s, r#"SEARCH("F?",B1)"#) == "3"
+    assert fx(mut s, r#"SEARCH("e",A2,3)"#) == "3"
+    assert fx(mut s, r#"TRIM(PROPER("  FRESH   hay  "))"#) == "Fresh Hay"
+    assert fx(mut s, r#"REPT("go",3)"#) == "gogogo"
+    assert fx(mut s, r#"VALUE("$1,500.20")"#) == "1500.2"
+    assert fx(mut s, r#"VALUE("20%")"#) == "0.2"
+    assert fx(mut s, r#"REPT("A",1000000000)"#) == "#SIZE!"
+}
+
+test "Excel serials, the compatibility leap day and boundary weeks" {
+    let s = Sheet.new()
+    s.now = 25569.5
+    assert fx(mut s, "NOW()-TODAY()") == "0.5"
+    assert fx(mut s, "DATE(1900,1,1)") == "1"
+    assert fx(mut s, "DATE(1900,2,29)") == "60"
+    assert fx(mut s, "DATE(1900,3,1)") == "61"
+    assert fx(mut s, "DATE(1970,1,1)") == "25569"
+    assert fx(mut s, "DATE(9999,12,31)") == "2958465"
+    assert fx(mut s, "DAY(60)") == "29"
+    assert fx(mut s, "YEAR(DATE(2023,13,1))") == "2024"
+    assert fx(mut s, "DAY(EOMONTH(DATE(2024,3,1),-1))") == "29"
+    assert fx(mut s, "DAY(EDATE(DATE(2025,1,31),1))") == "28"
+    assert fx(mut s, "ISOWEEKNUM(DATE(2021,1,1))") == "53"
+    assert fx(mut s, "WEEKDAY(DATE(2024,1,1),2)") == "1"
+    assert fx(mut s, r#"DAYS("2024-03-01","02/28/2024")"#) == "2"
+    assert fx(mut s, r#"DATEDIF("2020-02-01","2024-01-01","M")"#) == "47"
+    assert fx(mut s, "TIME(24,30,15)=TIME(0,30,15)") == "TRUE"
+    assert fx(mut s, r#"HOUR(TIMEVALUE("1:15 PM"))"#) == "13"
+    assert fx(mut s, "SECOND(DATE(2024,1,1)+TIME(19,2,59))") == "59"
+    assert fx(mut s, r#"DATEVALUE("2023-02-29")"#) == "#VALUE!"
+}
+
+test "working days skip custom weekends and holidays in either direction" {
+    let s = Sheet.from_tsv("=DATE(2024,1,1)\n=DATE(2024,1,4)")?
+    assert fx(mut s, "NETWORKDAYS(A1,A1+6)") == "5"
+    assert fx(mut s, "NETWORKDAYS(A1,A1+6,A1:A2)") == "3"
+    assert fx(mut s, "NETWORKDAYS(A1+6,A1,A1:A2)") == "-3"
+    assert fx(mut s, "WORKDAY(A1,4,A2)-A1") == "7"
+    assert fx(mut s, "WORKDAY(A1+7,-4,A2)-A1") == "0"
+    assert fx(mut s, r#"NETWORKDAYS.INTL(A1,A1+6,"1010101")"#) == "3"
+    assert fx(mut s, "WORKDAY.INTL(A1,5,7)-A1") == "7"
+    assert fx(mut s, "WORKDAY(A1,0)") == fx(mut s, "A1")
+}
+
+test "loan payments, timing and amortization reconcile" {
+    let s = Sheet.from_tsv("=6%/12\t36\t10000\t=PMT(A1,B1,C1)")?
+    assert fx(mut s,"ROUND(D1,2)") == "-304.22"
+    assert fx(mut s,"ROUND(IPMT(A1,1,B1,C1),2)") == "-50"
+    assert fx(mut s,"ROUND(PPMT(A1,1,B1,C1),2)") == "-254.22"
+    assert fx(mut s,"IPMT(A1,1,B1,C1,0,1)") == "0"
+    assert fx(mut s,"ROUND(CUMPRINC(A1,B1,C1,1,36,0),2)") == "-10000"
+    assert fx(mut s,"ROUND(CUMPRINC(A1,B1,C1,1,36,1),2)") == "-10000"
+    assert fx(mut s,"ROUND(CUMIPMT(A1,B1,C1,1,36,0),2)") == "-951.9"
+    assert fx(mut s,"ABS(IPMT(A1,7,B1,C1)+PPMT(A1,7,B1,C1)-D1)<1e-9") == "TRUE"
+    assert fx(mut s,"ABS(RATE(B1,D1,C1)-A1)<1e-9") == "TRUE"
+    assert fx(mut s,"ROUND(NPER(A1,D1,C1),4)") == "36"
+    assert fx(mut s,"ROUND(PV(A1,B1,D1),4)") == "10000"
+    assert fx(mut s,"ABS(FV(A1,B1,D1,C1))<1e-9") == "TRUE"
+    assert fx(mut s,"PMT(0,5,100)") == "-20"
+    assert fx(mut s,"PMT(0,0,100)") == "#DIV/0!"
+    assert fx(mut s,"ROUND(NOMINAL(EFFECT(6%,12),12),6)") == "0.06"
+    assert fx(mut s,"SLN(1000,100,5)") == "180"
+}
+
+test "cash flow discounting, dates and invalid cash flow errors" {
+    let s = Sheet.from_tsv("-100\t=DATE(2021,1,1)\n110\t=DATE(2022,1,1)\n120\t=DATE(2023,1,1)")?
+    assert fx(mut s,"ROUND(IRR(A1:A2),6)") == "0.1"
+    assert fx(mut s,"ROUND(XIRR(A1:A2,B1:B2),6)") == "0.1"
+    assert fx(mut s,"ROUND(NPV(10%,A2:A3),4)") == "199.1736"
+    assert fx(mut s,"ROUND(XNPV(10%,A1:A3,B1:B3),4)") == "99.1736"
+    assert fx(mut s,"ABS(NPV(IRR(A1:A3),A1:A3))<1e-7") == "TRUE"
+    assert fx(mut s,"IRR(A2:A3)") == "#NUM!"
+    assert fx(mut s,"XIRR(A1:A2,B1:B3)") == "#NUM!"
+}
+
+test "LET scopes and lambda calls do not leak across cells or failed formulas" {
+    let s = Sheet.from_tsv("1\t=price*2\n2\n3")?
+    assert fx(mut s,"LET(price,10,units,A3,price*units)") == "30"
+    assert fx(mut s,"LET(d,A1:A3,SUM(d)+ROWS(d))") == "9"
+    assert fx(mut s,"LET(d,A1:A3,INDEX(d,2))") == "2"
+    assert fx(mut s,"LET(price,10,IFERROR(B1,1))") == "1"
+    assert fx(mut s,"LET(price,10,1/0)") == "#DIV/0!"
+    assert fx(mut s,"price") == "#NAME?"
+    assert fx(mut s,"LAMBDA(x,x*2)(21)") == "42"
+    assert fx(mut s,"LAMBDA(x,x*2)") == "#CALC!"
+    assert fx(mut s,"LET(rate,1.1,apply,LAMBDA(x,x*rate),LET(rate,0,apply(10)))") == "11"
+    assert fx(mut s,"LET(f,LAMBDA(k,IF(k<=1,1,k*f(k-1))),f(5))") == "120"
+    assert fx(mut s,"REDUCE(0,A1:A3,LAMBDA(acc,x,acc+x*x))") == "14"
+    assert fx(mut s,"LET(mult,LAMBDA(acc,x,acc*x),REDUCE(1,A1:A3,mult))") == "6"
+    assert fx(mut s,"LET(f,LAMBDA(x,f(x)),f(1))") == "#DEPTH!"
+    assert s.bindings.is_empty()
+    s.set("C1","=LET(data,A1:A3,REDUCE(0,data,LAMBDA(acc,x,acc+x)))")?
+    assert s.get("C1")? == "6"
+    s.set("A1","7")?
+    assert s.get("C1")? == "12"
+}

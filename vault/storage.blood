@@ -1,0 +1,25 @@
+namespace vault
+
+priv fn sql_text(value: str) -> bsqlite.OwnedVal {
+    bsqlite.OwnedVal.Text(std.bytes.of_str(value))
+}
+
+priv fn sql_int(value: i64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(value) }
+
+priv fn cell_text(value: bsqlite.OwnedVal) -> str {
+    match value {
+        .Null => "",
+        .Int(n) => "$n",
+        .Real(v) => "$v",
+        .Text(s) => std.text.from_utf8_slice(s) ?? "",
+        .Blob(b) => std.enc.hex_str(b),
+    }
+}
+
+priv fn db_write(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.exec_params(sql, params.view_of())?
+}
+
+priv fn db_read(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.query_params(sql, params.view_of())?
+}

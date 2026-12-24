@@ -1,0 +1,60 @@
+namespace vault
+
+// Message boundaries are arbitrary. Keep a bounded stream until CopyDone,
+// then bind complete records inside one transaction. A dropped connection
+// or CopyFail has no partially imported rows to reconcile.
+priv struct PgStream {
+    active: bool = false,
+    simple: bool = false,
+    plan: PgCopy = PgCopy {},
+    data: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+priv fn copy_header(mut out: std.bytes.Bytes, width: u64, input: bool) fails { Fault } {
+    if width == 0 || width > 256 { fail pg_limit() }
+    let at = pg_begin(mut out, if input { "G" } else { "H" })
+    out.push_byte(0)
+    out.push_u16_be(width.to_u16())
+    for i in 0..width { out.push_u16_be(0) }
+    pg_end(mut out, at)
+}
+priv fn pg_copy(mut db: bsqlite.Database, mut tx: PgTx, call: PgCall, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Fault } {
+    if !call.values.is_empty() { fail pg_unsupported() }
+    let plan = copy_plan(call.query.sql)?
+    if !plan.input {
+        let rows = read_db(mut db,plan.select_sql,[])?
+        copy_header(mut out,rows.columns.len(),false)?
+        return copy_export(mut out,rows,plan)?
+    }
+    if tx.catalog || tx.read_only { fail Fault { kind: "25006", detail: "COPY FROM requires a writable database." } }
+    if tx.blocked { fail pg_busy() }
+    plan.columns = pg_columns(mut db, plan.select_sql, [])?
+    if !plan.fields.is_empty() {
+        for i in 0..plan.fields.len() {
+            if i >= plan.columns.len() || lower(identifier(plan.columns[i].name)?) != lower(plan.fields[i]) { fail copy_syntax() }
+        }
+    }
+    copy_header(mut out,plan.columns.len(),true)?
+    tx.stream = PgStream { active: true, simple: call.simple, plan }
+}
+priv fn pg_receive_copy(mut db: bsqlite.Database, mut tx: PgTx, packet: [u8], mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let tag = packet[0]
+    if tag == 100 {
+        if tx.stream.data.len()+packet.len-5 > PG_LIMIT { fail pg_limit() }
+        tx.stream.data.push_bytes(packet[5..])
+        return
+    }
+    if tag == 83 || tag == 72 { return }
+    if tag == 102 { fail Fault { kind: "57014", detail: "The client canceled the COPY operation." } }
+    if tag != 99 || packet.len != 5 { fail pg_bad_frame() }
+    if tx.blocked { fail pg_busy() }
+    if !tx.writer {
+        script(mut db,"BEGIN")?
+        tx.writer = true
+    }
+    db.set_clock_wall_ns(std.time.wall_ns())
+    let count = copy_import(mut db,tx.stream.plan,tx.stream.data)?
+    let simple = tx.stream.simple
+    tx.stream = PgStream {}
+    if simple && !tx.explicit { pg_reset(mut db,mut tx,true)? }
+    pg_complete(mut out,"COPY $count")
+}

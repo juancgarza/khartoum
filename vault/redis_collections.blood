@@ -1,0 +1,136 @@
+namespace vault
+
+// Collections share a binary field index. A list uses its integer position
+// as both the field and the ordered score. Deleting a key cascades to every
+// member in the same SQLite transaction.
+priv fn require_kind(info:KeyInfo,kind:str) fails { Fault } {
+    if !info.kind.is_empty() && info.kind!=kind { fail wrong_type() }
+}
+priv fn create_collection(mut db:bsqlite.Database,key:str,kind:str) needs { std.sys.Fs } fails { Fault } {
+    let _=write_db(mut db,"INSERT INTO kv(key,value,kind) VALUES(?,?,?)",[sql_text(key),sql_bytes(""),sql_text(kind)])?
+}
+priv fn member_count(mut db:bsqlite.Database,key:str) -> i64 needs { std.sys.Fs } fails { Fault } {
+    let rows=read_db(mut db,"SELECT COUNT(*) FROM members WHERE key=?",[sql_text(key)])?
+    cell_int(rows.rows[0].vals[0])
+}
+priv fn member(mut db:bsqlite.Database,key:str,field:[u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Fault } {
+    let row=read_db(mut db,"SELECT value FROM members WHERE key=? AND field=?",[sql_text(key),sql_bytes(field)])?
+    if row.is_empty() { return .None }
+    .Some(cell_bytes(row.rows[0].vals[0]))
+}
+priv fn save_member(mut db:bsqlite.Database,key:str,field:[u8],value:[u8],score:f64) needs { std.sys.Fs } fails { Fault } {
+    let _=write_db(mut db,"INSERT INTO members(key,field,value,score) VALUES(?,?,?,?) ON CONFLICT(key,field) DO UPDATE SET value=excluded.value,score=excluded.score",
+        [sql_text(key),sql_bytes(field),sql_bytes(value),bsqlite.OwnedVal.Real(score)])?
+}
+priv fn drop_member(mut db:bsqlite.Database,key:str,field:[u8]) -> i64 needs { std.sys.Fs } fails { Fault } {
+    write_db(mut db,"DELETE FROM members WHERE key=? AND field=?",[sql_text(key),sql_bytes(field)])?
+}
+priv fn after_removal(mut db:bsqlite.Database,key:str) needs { std.sys.Fs } fails { Fault } {
+    if member_count(mut db,key)?==0 { let _=delete_key(mut db,key)? }
+    else { touch_key(mut db,key)? }
+}
+priv fn remove_members(mut db:bsqlite.Database,r:Command,key:str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let count:i64=0
+    for i in 2..r.args.len() { count+=drop_member(mut db,key,r.args[i])? }
+    if count>0 { after_removal(mut db,key)? }
+    reply_num(count)
+}
+
+priv fn hash_command(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    require_kind(info,"hash")?
+    let op=r.op
+    if op=="hlen" { return reply_num(member_count(mut db,key)?) }
+    if op=="hdel" { return remove_members(mut db,r,key)? }
+    if op=="hget" || op=="hexists" {
+        let value=member(mut db,key,r.args[2])?
+        if op=="hexists" { return reply_bool(value.is_some()) }
+        if value is .Some(data) { return reply_bulk(data) }
+        return reply_nil()
+    }
+    if op=="hmget" {
+        let out=reply_array(r.args.len()-2)
+        for i in 2..r.args.len() {
+            if member(mut db,key,r.args[i])? is .Some(bytes) { append_bulk(mut out,bytes) }
+            else { out.push_str("$$-1\r\n") }
+            if out.len()>MAX_OBJECT { fail redis_fault("response exceeds 64 MiB") }
+        }
+        return out
+    }
+    if op=="hgetall" || op=="hkeys" || op=="hvals" {
+        let rows=read_db(mut db,"SELECT field,value FROM members WHERE key=? ORDER BY field",[sql_text(key)])?
+        let out=reply_array(if op=="hgetall" {rows.len()*2} else {rows.len()})
+        for row in rows.rows {
+            if op!="hvals" { append_bulk(mut out,cell_bytes(row.vals[0])) }
+            if op!="hkeys" { append_bulk(mut out,cell_bytes(row.vals[1])) }
+            if out.len()>MAX_OBJECT { fail redis_fault("response exceeds 64 MiB") }
+        }
+        return out
+    }
+    if op=="hincrby" {
+        let previous=member(mut db,key,r.args[2])?
+        let value:i64=0
+        if previous is .Some(data) { value=as_integer(data)? }
+        let next=std.i64.checked_add(value,integer_arg(r,3)?) ?? { fail number_error() }
+        if info.kind.is_empty() { create_collection(mut db,key,"hash")? }
+        save_member(mut db,key,r.args[2],"$next",0.0)?
+        touch_key(mut db,key)?
+        return reply_num(next)
+    }
+    if info.kind.is_empty() { create_collection(mut db,key,"hash")? }
+    let count:i64=0
+    let i:u64=2
+    while i<r.args.len() {
+        if member(mut db,key,r.args[i])?.is_none() { count+=1 }
+        save_member(mut db,key,r.args[i],r.args[i+1],0.0)?
+        i+=2
+    }
+    touch_key(mut db,key)?
+    if op=="hmset" { reply_ok() } else { reply_num(count) }
+}
+
+priv fn set_members(mut db:bsqlite.Database,r:Command,key:str,info:KeyInfo) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    require_kind(info,"set")?
+    if r.op=="scard" { return reply_num(member_count(mut db,key)?) }
+    if r.op=="srem" { return remove_members(mut db,r,key)? }
+    if r.op=="sismember" { return reply_bool(member(mut db,key,r.args[2])?.is_some()) }
+    if r.op=="sadd" {
+        if info.kind.is_empty() { create_collection(mut db,key,"set")? }
+        let count:i64=0
+        for i in 2..r.args.len() {
+            if member(mut db,key,r.args[i])?.is_none() {
+                save_member(mut db,key,r.args[i],"",0.0)?
+                count+=1
+            }
+        }
+        if count>0 { touch_key(mut db,key)? }
+        return reply_num(count)
+    }
+    // Keep binary values intact, including fields that are not UTF-8.
+    let values:Vec<Vec<u8>>=[]
+    let counts:Map<str,u64>=Map.new()
+    for i in 1..r.args.len() {
+        let name=key_arg(r,i)?
+        require_kind(key_info(mut db,name)?,"set")?
+        let rows=read_db(mut db,"SELECT field FROM members WHERE key=? ORDER BY field",[sql_text(name)])?
+        for row in rows.rows {
+            let field=cell_bytes(row.vals[0])
+            let token=std.enc.hex_str(field)
+            let old=counts.get(token) ?? 0
+            counts.insert(token,old+1)
+            if old==0 && (i==1 || r.op=="sunion") { values.push(field) }
+        }
+    }
+    let payload=std.bytes.Bytes.new()
+    let n:u64=0
+    for field in values {
+        let count=counts.get(std.enc.hex_str(field)) ?? 0
+        if r.op=="sinter" && count!=r.args.len()-1 { continue }
+        if r.op=="sdiff" && count!=1 { continue }
+        n+=1
+        append_bulk(mut payload,field)
+        if payload.len()>MAX_OBJECT { fail redis_fault("response exceeds 64 MiB") }
+    }
+    let out=reply_array(n)
+    out.push_bytes(payload)
+    out
+}

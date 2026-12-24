@@ -1,0 +1,64 @@
+namespace vault
+
+priv fn pending_set(mut db:bsqlite.Database,group:i64,entry:str,owner:str,now:i64,attempts:i64) needs { std.sys.Fs } fails { Fault } {
+    let id=stream_sort_id(stream_id(entry)?)
+    let _=write_db(mut db,r#"
+        INSERT INTO stream_pending(group_id,sort_id,entry_id,owner,delivered_ms,deliveries)
+        VALUES(?,?,?,?,?,?) ON CONFLICT(group_id,sort_id) DO UPDATE SET
+        owner=excluded.owner,delivered_ms=excluded.delivered_ms,deliveries=excluded.deliveries
+    "#,[sql_int(group),sql_text(id),sql_text(entry),sql_text(owner),sql_int(now),sql_int(attempts)])?
+}
+priv fn next_delivery(n:i64) -> i64 { std.i64.checked_add(n,1) ?? std.i64.MAX }
+
+// Reading an explicit ID replays only this consumer's pending entries. A
+// trimmed entry retains its ID and gets a null field list until acknowledged.
+priv fn replay_pending(mut db:bsqlite.Database,group:i64,key:str,owner:str,range:StreamRange,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let items=read_db(mut db,r#"
+        SELECT p.entry_id,p.sort_id,p.deliveries,e.id FROM stream_pending p
+        LEFT JOIN stream_entries e ON e.key=? AND p.sort_id=e.sort_id
+        WHERE p.group_id=? AND p.owner=? AND p.sort_id>? ORDER BY p.sort_id LIMIT ?
+    "#,[sql_text(key),sql_int(group),sql_text(owner),sql_text(range.start),sql_int(range.limit)])?
+    stream_consumer(mut db,group,owner,now)?
+    let out=reply_array(items.len())
+    for row in items.rows {
+        out.push_str("*2\r\n")
+        append_bulk(mut out,cell_text(row.vals[0]))
+        let entry=cell_int(row.vals[3])
+        if entry==0 {
+            out.push_str("*-1\r\n")
+        } else {
+            stream_field_reply(mut db,entry,mut out)?
+            let count=next_delivery(cell_int(row.vals[2]))
+            let _=write_db(mut db,"UPDATE stream_pending SET delivered_ms=?,deliveries=? WHERE group_id=? AND sort_id=?",
+                [sql_int(now),sql_int(count),sql_int(group),sql_text(cell_text(row.vals[1]))])?
+        }
+    }
+    if !items.is_empty() { touch_key(mut db,key)? }
+    out
+}
+priv fn group_fetch(mut db:bsqlite.Database,request:StreamRead,i:u64,now:i64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { Fault } {
+    let key=request.keys[i].clone()
+    let group=find_group(mut db,key,request.group)?
+    if group.id==0 { fail no_group() }
+    let owner=request.consumer
+    let range=request.ranges[i]
+    if !range.start.is_empty() {
+        return .Some(replay_pending(mut db,group.id,key,owner,range,now)?)
+    }
+    // Re-read the group's cursor inside every attempt. Concurrent readers
+    // must advance it and create pending rows in the same catalog commit.
+    let entries=stream_rows(mut db,key,StreamRange {start:group.cursor.clone(),left:true,stop:range.stop.clone(),limit:range.limit})?
+    if entries.is_empty() { return .None }
+    stream_consumer(mut db,group.id,owner,now)?
+    if !request.noack {
+        for row in entries.rows { pending_set(mut db,group.id,cell_text(row.vals[1]),owner,now,1)? }
+    }
+    let id=stream_id(cell_text(entries.rows[entries.len()-1].vals[1]))?
+    let read=if group.read<0 {
+        let stats=stream_stats(mut db,key)?
+        std.num.max(0,stats.added-group_lag(mut db,key,stream_sort_id(id))?)
+    } else { std.i64.checked_add(group.read,entries.len().to_i64()) ?? std.i64.MAX }
+    group_cursor(mut db,group.id,id,read)?
+    touch_key(mut db,key)?
+    .Some(stream_reply(mut db,entries)?)
+}

@@ -1,0 +1,99 @@
+namespace vault
+
+// A simple Query may contain multiple statements. Walk SQL quotes and
+// comments once to find the real boundaries and convert PostgreSQL $1
+// placeholders to bsqlite's ?1 form. Values never enter the SQL string.
+priv struct PgSql { sql: str, arity: u64, returns: bool }
+
+priv fn pg_delimiter(q: u8) -> bool {
+    q == 39 || q == 34 || q == 96 || q == 91
+}
+priv fn pg_quote_end(src: [u8], start: u64) -> u64 fails { Fault } {
+    let end = if src[start] == 91 { 93u8 } else { src[start] }
+    let pos = start + 1
+    while pos < src.len {
+        if src[pos] == end {
+            if end == 93 || pos + 1 == src.len || src[pos+1] != end { return pos + 1 }
+            pos += 1
+        }
+        pos += 1
+    }
+    fail Fault { kind: "42601", detail: "Unterminated SQL quote." }
+}
+priv fn pg_word(byte: u8) -> bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
+        (byte >= 48 && byte <= 57) || byte == 95 || byte >= 128
+}
+priv fn pg_split(src: [u8]) -> Vec<PgSql> fails { Fault } {
+    if src.len > 131072 { fail pg_limit() }
+    let queries: Vec<PgSql> = []
+    let pos: u64 = 0
+    let arity: u64 = 0
+    let returns = false
+    let text = std.bytes.Bytes.new()
+    while pos <= src.len {
+        if pos == src.len || src[pos] == 59 {
+            let sql = (text.to_str() ?? { fail pg_bad_frame() }).trim()
+            if !sql.is_empty() {
+                if queries.len() >= 256 { fail pg_limit() }
+                queries.push(PgSql { sql, arity, returns })
+            }
+            text.clear()
+            arity = 0
+            returns = false
+            pos += 1
+            continue
+        }
+        let c = src[pos]
+        if c == 0 { fail pg_bad_frame() }
+        if pg_delimiter(c) {
+            let end = pg_quote_end(src, pos)?
+            text.push_bytes(src[pos..end])
+            pos = end
+            continue
+        }
+        if c == 45 && pos + 1 < src.len && src[pos+1] == 45 {
+            pos = std.bytes.find(src, pos+2, src.len, "\n")
+            text.push_byte(32)
+            continue
+        }
+        if c == 47 && pos + 1 < src.len && src[pos+1] == 42 {
+            let end = std.bytes.find(src, pos+2, src.len, "*/")
+            if end == src.len { fail Fault { kind: "42601", detail: "Unterminated SQL comment." } }
+            pos = end + 2
+            text.push_byte(32)
+            continue
+        }
+        if c == 36 && pos + 1 < src.len && src[pos+1] >= 48 && src[pos+1] <= 57 {
+            let start = pos + 1
+            pos = start
+            while pos < src.len && src[pos] >= 48 && src[pos] <= 57 { pos += 1 }
+            let index = std.num.parse_u64(std.text.from_utf8_slice(src[start..pos]) ?? "") ?? 0
+            if index == 0 || index > 32766 { fail pg_bad_frame() }
+            arity = std.num.max(index, arity)
+            text.push_str("?$index")
+            continue
+        }
+        if pg_word(c) {
+            let start = pos
+            while pos < src.len && pg_word(src[pos]) { pos += 1 }
+            let word = src[start..pos]
+            if word.len == 9 && lower(std.text.from_utf8_slice(word) ?? "") == "returning" { returns = true }
+            text.push_bytes(word)
+            continue
+        }
+        text.push_byte(c)
+        pos += 1
+    }
+    queries
+}
+
+test "PostgreSQL parameters, comments, semicolons and escaped quotes" {
+    let parts = pg_split("select '$$1;it''s', $$1, $$2, $$1; -- ;\n /* $$4 */ select 2 as \"a;\";")?
+    assert parts.len() == 2
+    assert parts[0].sql == "select '$$1;it''s', ?1, ?2, ?1"
+    assert parts[0].arity == 2
+    assert parts[1].sql == "select 2 as \"a;\""
+    assert (try pg_split("select 1; /* no end")) is .Err(_)
+    assert (try pg_split("select $$0")) is .Err(_)
+}

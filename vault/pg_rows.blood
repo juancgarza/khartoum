@@ -1,0 +1,130 @@
+namespace vault
+
+// SQLite values have dynamic storage classes. Simple queries report the
+// common class of the result rows, falling back to text for mixed columns.
+// A prepared portal keeps its advertised types from Describe to Execute.
+priv const PG_TEXT: u32 = 25
+priv const PG_INT: u32 = 20
+priv const PG_FLOAT: u32 = 701
+priv const PG_BLOB: u32 = 17
+priv struct PgColumn { name: str, oid: u32, binary: bool = false }
+
+priv fn pg_decl_type(decl: str) -> u32 {
+    let text = lower(decl)
+    if text.contains("int") { return PG_INT }
+    if text.contains("real") || text.contains("double") || text.contains("float") { return PG_FLOAT }
+    if text.contains("blob") { return PG_BLOB }
+    PG_TEXT
+}
+
+priv fn pg_result_type(rows: bsqlite.RowSet, index: u64) -> u32 {
+    let oid: u32 = 0
+    for row in rows.rows {
+        let other = match row.vals[index] {
+            .Null => 0u32,
+            .Int(_) => PG_INT,
+            .Real(_) => PG_FLOAT,
+            .Text(_) => PG_TEXT,
+            .Blob(_) => PG_BLOB,
+        }
+        if other == 0 { continue }
+        if oid == 0 { oid = other }
+        if other != oid { return PG_TEXT }
+    }
+    if oid == 0 { pg_decl_type(rows.columns[index].decl) } else { oid }
+}
+
+priv fn pg_format(codes: Vec<u16>, total: u64, index: u64) -> bool fails { Fault } {
+    if codes.len() == 0 { return false }
+    if codes.len() != 1 && codes.len() != total { fail pg_bad_frame() }
+    let value = codes[if codes.len() == 1 { 0 } else { index }]
+    if value > 1 { fail pg_bad_frame() }
+    value == 1
+}
+
+priv fn pg_describe(mut out: std.bytes.Bytes, cols: Vec<PgColumn>) fails { Fault } {
+    if cols.len() > 32767 { fail pg_limit() }
+    if cols.is_empty() { pg_empty(mut out, "n"); return }
+    let start = pg_begin(mut out, "T")
+    out.push_u16_be(cols.len().to_u16())
+    for col in cols {
+        pg_cstring(mut out, col.name)
+        out.push_u32_be(0)
+        out.push_u16_be(0)
+        out.push_u32_be(col.oid)
+        out.push_u16_be(if col.oid == PG_INT || col.oid == PG_FLOAT { 8 } else { 65535 })
+        out.push_u32_be(4294967295)
+        out.push_u16_be(if col.binary { 1 } else { 0 })
+    }
+    pg_end(mut out, start)
+}
+priv fn pg_columns(mut db: bsqlite.Database, sql: str, formats: Vec<u16>) -> Vec<PgColumn> needs { std.sys.Fs } fails { Fault } {
+    let st = match (try db.prepare(sql)) {
+        .Ok(stmt) => stmt,
+        .Err(e) => { fail sql_error(e) },
+    }
+    let names: Vec<str> = []
+    let types: Vec<u32> = []
+    for i in 0..st.column_count().to_u64() {
+        let label = match (try st.column_name(i.to_u32())) {
+            .Ok(bytes) => std.text.from_utf8_slice(bytes) ?? "",
+            .Err(_) => "",
+        }
+        let decl = match (try st.column_decltype(i.to_u32())) {
+            .Ok(bytes) => std.text.from_utf8_slice(bytes) ?? "",
+            .Err(_) => "",
+        }
+        names.push(label)
+        types.push(pg_decl_type(decl))
+    }
+    finish_statement(move st, mut db)?
+    let cols: Vec<PgColumn> = []
+    for i in 0..names.len() {
+        cols.push(PgColumn { name: names[i].clone(), oid: types[i], binary: pg_format(formats, names.len(), i)? })
+    }
+    cols
+}
+
+priv fn pg_field(mut out: std.bytes.Bytes, col: PgColumn, value: bsqlite.OwnedVal) fails { Fault } {
+    if value is .Null { out.push_u32_be(4294967295); return }
+    let at = out.len()
+    out.push_u32_be(0)
+    let different = Fault { kind: "42804", detail: "A column's SQLite value does not match its declared type. Use CAST." }
+    if col.oid == PG_INT {
+        if value is .Int(n) {
+            if col.binary { out.push_u64_be(n.cast_unsigned()) } else { out.push_i64(n) }
+        } else { fail different }
+    } else if col.oid == PG_FLOAT {
+        let n = match value {
+            .Real(x) => x,
+            .Int(x) => x.to_f64(),
+            _ => { fail different },
+        }
+        if col.binary { out.push_u64_be(std.f64.to_bits(n)) } else { out.push_str("$n") }
+    } else if col.oid == PG_BLOB && col.binary {
+        if value is .Blob(bytes) { out.push_bytes(bytes) } else { fail different }
+    } else if value is .Blob(bytes) {
+        out.push_str("\\x")
+        out.push_str(std.enc.hex_str(bytes))
+    } else {
+        if col.oid == PG_BLOB { fail different }
+        let text = if value is .Text(bytes) { std.text.from_utf8_slice(bytes) ?? { fail different } } else { cell_text(value) }
+        if text.contains("\x00") { fail Fault { kind: "22021", detail: "PostgreSQL text cannot contain NUL. Use a BLOB." } }
+        out.push_str(text)
+    }
+    let length = out.len() - at - 4
+    out.put_u32_be(at, length.to_u32())
+}
+
+priv fn pg_rows(mut out: std.bytes.Bytes, rows: bsqlite.RowSet, cols: Vec<PgColumn>) fails { Fault } {
+    if cols.len() != rows.columns.len() { fail Fault { kind: "0A000", detail: "Result schema changed. Prepare the statement again." } }
+    for row in rows.rows {
+        let start = pg_begin(mut out, "D")
+        out.push_u16_be(cols.len().to_u16())
+        for i in 0..cols.len() {
+            pg_field(mut out, cols[i], row.vals[i])?
+            if out.len() > PG_LIMIT { fail pg_limit() }
+        }
+        pg_end(mut out, start)
+    }
+}

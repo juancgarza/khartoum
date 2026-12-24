@@ -1,0 +1,271 @@
+namespace vault
+
+// Only constant, server-authored SQL may use script(). All client statements
+// go through the one-statement parser with bound values.
+priv fn script(mut db: bsqlite.Database, sql: str) needs { std.sys.Fs } fails { Fault } {
+    if (try db.exec(sql)) is .Err(e) { fail sql_error(e) }
+}
+priv fn write_db(mut db: bsqlite.Database, sql: str, args: Vec<bsqlite.OwnedVal>) -> i64 needs { std.sys.Fs } fails { Fault } {
+    match (try db_write(mut db,sql,args)) {
+        .Ok(n) => n,
+        .Err(e) => { fail sql_error(e) },
+    }
+}
+priv fn read_db(mut db: bsqlite.Database, sql: str, args: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet needs { std.sys.Fs } fails { Fault } {
+    match (try db_read(mut db,sql,args)) {
+        .Ok(r) => r,
+        .Err(e) => { fail sql_error(e) },
+    }
+}
+priv fn rollback(mut db: bsqlite.Database) needs { std.sys.Fs } {
+    // A failed statement may already have ended its transaction. The
+    // original error remains primary. Poisoned handles refuse further work.
+    if !db.is_in_transaction() { return }
+    let _ = db.exec("ROLLBACK") ?? { return }
+}
+priv fn sql_param(item: std.json.Value) -> bsqlite.OwnedVal fails { Fault } {
+    match item {
+        .Null => bsqlite.OwnedVal.Null,
+        .Bool { value } => sql_int(if value { 1 } else { 0 }),
+        .Str { value } => sql_text(value),
+        .Number { value } => {
+            let integer: Option<i64> = try std.num.parse_i64(value.text)
+            if integer is .Some(n) { return sql_int(n) }
+            let real = std.num.parse_f64(value.text) ?? { fail Fault { detail: "Invalid number in parameters." } }
+            if !std.f64.is_finite(real) { fail Fault { detail: "Expected a finite number." } }
+            bsqlite.OwnedVal.Real(real)
+        },
+        .Object { keys, values } => {
+            if keys.len() == 1 && keys.get(0) == "base64" {
+                if values.get(0) is .Str { value } {
+                    return bsqlite.OwnedVal.Blob(std.enc.base64_decode_vec(value,.Standard) ?? { fail Fault { detail: "Invalid Base64." } })
+                }
+            }
+            fail Fault { detail: "Use scalar values or a Base64 object as parameters." }
+        },
+        .List { .. } => { fail Fault { detail: "Nested arrays are not scalar parameters." } },
+    }
+}
+priv fn sql_params(json_values: std.json.Value) -> Vec<bsqlite.OwnedVal> fails { Fault } {
+    let params: Vec<bsqlite.OwnedVal> = []
+    if json_values is .Null { return params }
+    if json_values is .List { items } {
+        if items.len() > 32766 { fail Fault { detail: "Too many query parameters." } }
+        for i in 0..items.len() { params.push(sql_param(items.get(i))?) }
+        return params
+    }
+    fail Fault { detail: "Expected an array of query parameters." }
+}
+priv fn json_cell(v: bsqlite.OwnedVal) -> str {
+    match v {
+        .Null => "null",
+        .Int(n) => if n < -9007199254740991 || n > 9007199254740991 { quote("$n") } else { "$n" },
+        .Real(n) => if std.f64.is_finite(n) { "$n" } else { "null" },
+        .Text(bytes) => {
+            if (try std.text.from_utf8_slice(bytes)) is .Ok(value) { return quote(value) }
+            let encoded = std.enc.base64_str(bytes,.Standard)
+            "{\"base64\":\"$encoded\"}"
+        },
+        .Blob(bytes) => {
+            let encoded = std.enc.base64_str(bytes,.Standard)
+            "{\"base64\":\"$encoded\"}"
+        },
+    }
+}
+priv fn result_json(rows: bsqlite.RowSet, limit: u64) -> str fails { Fault } {
+    let out = "{\"columns\":["
+    for i in 0..rows.columns.len() {
+        if i > 0 { out.push(",") }
+        out.push(quote(rows.columns[i].name))
+    }
+    out.push("],\"rows\":[")
+    let count = std.num.min(limit,rows.len())
+    for i in 0..count {
+        if i > 0 { out.push(",") }
+        out.push("[")
+        for j in 0..rows.rows[i].vals.len() {
+            if j > 0 { out.push(",") }
+            out.push(json_cell(rows.rows[i].vals[j]))
+            if out.len() > 16777216 {
+                fail Fault { status: 413, detail: "SQL output exceeds 16 MiB. Narrow the query." }
+            }
+        }
+        out.push("]")
+    }
+    let plan = quote(bsqlite.plan_text(rows.outcome.plan))
+    let more = count < rows.len()
+    out.push("],\"count\":$count,\"truncated\":$more,\"plan\":$plan}")
+    out
+}
+priv fn sql_verb(sql: str) -> str {
+    let i: u64 = 0
+    while i < sql.len() {
+        let ch = sql.byte(i)
+        if !(ch >= 65 && ch <= 90) && !(ch >= 97 && ch <= 122) { break }
+        i += 1
+    }
+    lower(sql[..i].clone())
+}
+priv fn client_statement(mut db: bsqlite.Database, request: std.json.Value, writable: bool) -> str needs { std.sys.Fs } fails { Fault } {
+    let sql = str_field(request,"sql").trim()
+    if sql.is_empty() || sql.len() > 131072 { fail Fault { detail: "Provide a SQL statement up to 128 KiB." } }
+    let verb = sql_verb(sql)
+    let params = sql_params(request.get("params") ?? std.json.Value.Null)?
+    let limit: u64 = 10000
+    if (request.get("limit") ?? std.json.Value.Null) is .Number { value } {
+        limit = std.num.parse_u64(value.text) ?? 0
+        if limit < 1 || limit > 50000 { fail Fault { detail: "Use a row limit from 1 to 50000." } }
+    }
+    if verb == "select" || verb == "with" || verb == "values" {
+        let rows = read_db(mut db,sql,params)?
+        return result_json(rows,limit)?
+    }
+    if !writable { fail Fault { status: 403, kind: "ReadOnly", detail: "Use SELECT, WITH or VALUES on this endpoint." } }
+    if !" create insert update replace delete drop alter ".contains(" $verb ") {
+        fail Fault { detail: "Unsupported statement. Transactions are managed by Vault." }
+    }
+    // RETURNING can yield rows before a late constraint failure. Drain the
+    // statement and serialize all results inside the enclosing transaction.
+    let ddl = verb == "create" || verb == "drop" || verb == "alter"
+    let output = "{\"columns\":[],\"rows\":[]"
+    if ddl {
+        let _ = write_db(mut db,sql,params)?
+    } else {
+        let rows = match (try db.returning_params(sql,params.view_of())) {
+            .Ok(data) => data,
+            .Err(e) => { fail sql_error(e) },
+        }
+        if !rows.columns.is_empty() {
+            let result = result_json(rows,limit)?
+            output = result[..result.len()-1].clone()
+        }
+    }
+    let affected: i64 = if ddl { 0 } else { db.changes() }
+    let id = json_cell(sql_int(db.last_insert_rowid()))
+    output.push(",\"changes\":$affected,\"lastInsertId\":$id}")
+    output
+}
+priv fn db_request(mut db: bsqlite.Database, request: std.json.Value, writable: bool, now_ns:i64) -> Response needs { std.sys.Fs } fails { Fault } {
+    db.set_clock_wall_ns(now_ns)
+    if !writable { return json(client_statement(mut db,request,false)?) }
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let output = ""
+    if (request.get("statements") ?? std.json.Value.Null) is .List { items } {
+        if items.len() == 0 || items.len() > 5000 { fail Fault { detail: "Send 1 to 5000 statements in a transaction." } }
+        output.push("{\"results\":[")
+        for i in 0..items.len() {
+            if i > 0 { output.push(",") }
+            output.push(client_statement(mut db,items.get(i),true)?)
+            if output.len() > 16777216 { fail Fault { status: 413, detail: "Transaction response too large." } }
+        }
+        output.push("]}")
+    } else { output = client_statement(mut db,request,true)? }
+    script(mut db,"COMMIT")?
+    json(output)
+}
+
+priv fn identifier(name: str) -> str fails { Fault } {
+    if name.trim().is_empty() || name.len() > 160 || name.contains("\x00") {
+        fail Fault { detail: "Expected a nonempty name up to 160 bytes." }
+    }
+    let safe = name.replace("\"","\"\"")
+    "\"$safe\""
+}
+
+priv fn finish_statement(move st: bsqlite.Statement, mut db: bsqlite.Database) needs { std.sys.Fs } fails { Fault } {
+    match move bsqlite.Statement.finish(move st, mut db) {
+        .Closed => (),
+        .Failed(e) => fail sql_error(e),
+        .WrongOwner(still) => {
+            bsqlite.internal.release_statement(move still)
+            fail Fault { status: 500, detail: "Database statement owner changed." }
+        },
+    }
+}
+
+// Bind every position again after reset. Reusing the statement avoids a
+// parse and a fresh query plan for every row in a worksheet or COPY input.
+priv fn insert_row(mut db: bsqlite.Database, mut st: bsqlite.Statement, row: Vec<bsqlite.OwnedVal>) needs { std.sys.Fs } fails { Fault } {
+    if row.len() != st.parameter_count().to_u64() { fail Fault { detail: "Incorrect number of columns." } }
+    for i in 0..row.len() {
+        if (try st.bind((i+1).to_u32(),row[i])) is .Err(e) { fail sql_error(e) }
+    }
+    match (try st.step(mut db)) {
+        .Ok(.Done) => (),
+        .Ok(.Row) => fail Fault { detail: "Unexpected result from row insert." },
+        .Err(e) => fail sql_error(e),
+    }
+    if (try st.reset(mut db)) is .Err(e) { fail sql_error(e) }
+}
+priv fn prepare_insert(mut db: bsqlite.Database, sql: str) -> bsqlite.Statement needs { std.sys.Fs } fails { Fault } {
+    match (try db.prepare(sql)) {
+        .Ok(st) => st,
+        .Err(e) => { fail sql_error(e) },
+    }
+}
+
+// Upload a rectangular block as a single transaction. Identifiers are quoted
+// separately and each cell is passed as an individual bound parameter.
+priv fn upload_table(mut db: bsqlite.Database, input: std.json.Value, now_ns:i64) -> Response needs { std.sys.Fs } fails { Fault } {
+    let table = identifier(str_field(input,"table"))?
+    let mode = str_field(input,"mode")
+    if mode != "create" && mode != "append" && mode != "replace" { fail Fault { detail: "Use create, append or replace." } }
+    let columns = input.get("columns") ?? std.json.Value.Null
+    let types = input.get("types") ?? std.json.Value.Null
+    let names: Vec<str> = []
+    let schema: Vec<str> = []
+    let slots: Vec<str> = []
+    let used: Set<str> = Set.new()
+    if columns is .List { items } {
+        for i in 0..items.len() {
+            let item = items.get(i)
+            if item is .Str { value } {
+                let field = identifier(value)?
+                if !used.insert(lower(value)) { fail Fault { detail: "Column names must be unique." } }
+                let kind = "TEXT"
+                if (types.at(i) ?? std.json.Value.Null) is .Str { value: sql_type } { kind = sql_type.clone() }
+                if kind != "INTEGER" && kind != "REAL" && kind != "TEXT" && kind != "BLOB" && kind != "NUMERIC" {
+                    fail Fault { detail: "Unsupported SQL column type." }
+                }
+                schema.push("$field $kind")
+                names.push(field)
+                slots.push("?")
+            } else { fail Fault { detail: "Column names must be strings." } }
+        }
+    }
+    if names.is_empty() || names.len() > 256 { fail Fault { detail: "Use 1 to 256 columns." } }
+    let declaration = std.text.join(schema,",")
+    let fields = std.text.join(names,",")
+    let values = std.text.join(slots,",")
+    let insert = "INSERT INTO $table ($fields) VALUES ($values)"
+    db.set_clock_wall_ns(now_ns)
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    if mode == "create" { let _ = write_db(mut db,"CREATE TABLE $table ($declaration)",[])? }
+    if mode == "replace" { let _ = write_db(mut db,"DELETE FROM $table",[])? }
+    let rows = input.get("rows") ?? std.json.Value.Null
+    let updated: u64 = 0
+    if rows is .List { items } {
+        if items.len() > 50000 || items.len()*names.len() > 250000 { fail Fault { status: 413, detail: "Table uploads support 50000 rows and 250000 cells." } }
+        let st = prepare_insert(mut db, insert)?
+        let result = try {
+            for i in 0..items.len() {
+                let params = sql_params(items.get(i))?
+                if params.len() != names.len() { fail Fault { detail: "Column count mismatch at row ${i+1}." } }
+                insert_row(mut db, mut st, params)?
+                updated += 1
+            }
+        }
+        let finalized = try finish_statement(move st, mut db)
+        result?
+        finalized?
+    } else { fail Fault { detail: "Expected rows as an array of arrays." } }
+    script(mut db,"COMMIT")?
+    json("{\"inserted\":$updated}")
+}
+
+priv fn db_schema(mut db:bsqlite.Database) -> Response needs { std.sys.Fs } fails { Fault } {
+    let rows=read_db(mut db,"SELECT name,type,sql FROM sqlite_master WHERE type IN ('table','view','index') ORDER BY type,name",[])?
+    json(result_json(rows,5000)?)
+}

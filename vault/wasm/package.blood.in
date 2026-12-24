@@ -1,0 +1,6 @@
+Package {
+    name: "vault"
+    version: "0.2.0"
+    ffi: Ffi { symbols: ["vault_sql"] }
+    deps: [Dep { name: "bsqlite", source: .Workspace, caps: [.Clock, .Fs, .Stdio] }]
+}

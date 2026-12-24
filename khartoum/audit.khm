@@ -1,0 +1,25 @@
+# Run on stable.tsv in the worksheet or in the terminal.
+# Adjust the units in B2:B4 to explore a different budget.
+SUB audit_row
+    SET E${row} =ROUND(D${row}/$$D$$5,4)
+    IF D${row} > ${average} THEN
+        SET F${row} Review
+    ELSE
+        SET F${row} OK
+    END IF
+END SUB
+
+LET average = AVERAGE(D2:D4)
+SET E1 Share
+SET F1 Status
+FOR row = 2 TO 4
+    CALL audit_row
+NEXT row
+SET E5 =SUM(E2:E4)
+SET F5 =COUNTIF(F2:F4,"Review")
+SET A8 Largest expense
+SET B8 =XLOOKUP(MAX(D2:D4),D2:D4,A2:A4)
+SET A9 Annual cost
+SET B9 =LET(monthly,SUM(D2:D4),monthly*12)
+ASSERT =ABS(E5-1)<0.001
+ASSERT =B9=D6

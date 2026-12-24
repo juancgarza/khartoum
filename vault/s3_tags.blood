@@ -1,0 +1,124 @@
+namespace vault
+
+priv struct S3Tag { name: str, value: str }
+
+priv fn invalid_tag() -> Fault {
+    Fault { kind: "InvalidTag", detail: "Use unique, nonempty tag keys up to 128 UTF-16 units and values up to 256." }
+}
+priv fn tag_length(text: str) -> u64 fails { Fault } {
+    let units: u64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte < 32 || byte == 127 { fail invalid_tag() }
+        if byte >= 240 { units += 2 }
+        else if byte < 128 || byte >= 192 { units += 1 }
+    }
+    units
+}
+priv fn add_tag(mut tags: Vec<S3Tag>, name: str, value: str, limit: u64) fails { Fault } {
+    if tags.len() >= limit { fail Fault { kind: "InvalidTag", detail: "This resource supports at most $limit tags." } }
+    if name.is_empty() || lower(name).starts_with("aws:") || tag_length(name)? > 128 || tag_length(value)? > 256 { fail invalid_tag() }
+    for tag in tags { if tag.name == name { fail invalid_tag() } }
+    tags.push(S3Tag { name: name.clone(), value: value.clone() })
+}
+priv fn tag_header(req: Http) -> Vec<S3Tag> fails { Fault } {
+    let tags: Vec<S3Tag> = []
+    let text = header(req,"x-amz-tagging")
+    if text.is_empty() { return tags }
+    for pair in text.split("&") {
+        let split = pair.find("=") ?? { fail invalid_tag() }
+        let name = decoded(pair[..split].clone().replace("+"," "))?
+        let value = decoded(pair[split+1..].clone().replace("+"," "))?
+        add_tag(mut tags,name,value,10)?
+    }
+    tags
+}
+priv fn tag_document(body: [u8], limit: u64) -> Vec<S3Tag> fails { Fault } {
+    let src = xml_open(body,"Tagging")?
+    let tags: Vec<S3Tag> = []
+    let start = xml_tag(mut src)?
+    if start == "TagSet" {
+        while true {
+            let tag = xml_tag(mut src)?
+            if tag == "/TagSet" { break }
+            if tag != "Tag" { fail invalid_xml() }
+            expect_tag(mut src,"Key")?
+            let name = xml_value(mut src,"Key")?
+            let field = xml_tag(mut src)?
+            let value = if field == "Value" { xml_value(mut src,"Value")? }
+                else if field == "Value/" || field == "Value /" { "" }
+                else { fail invalid_xml() }
+            expect_tag(mut src,"/Tag")?
+            add_tag(mut tags,name,value,limit)?
+        }
+    } else if start != "TagSet/" && start != "TagSet /" { fail invalid_xml() }
+    expect_tag(mut src,"/Tagging")?
+    xml_end(mut src)?
+    tags
+}
+
+priv fn tags_from(rows: bsqlite.RowSet) -> Vec<S3Tag> {
+    let tags: Vec<S3Tag> = []
+    for row in rows.rows {
+        tags.push(S3Tag { name: cell_text(row.vals[0]), value: cell_text(row.vals[1]) })
+    }
+    tags
+}
+priv fn tags_for(mut db: bsqlite.Database, obj: S3Object) -> Vec<S3Tag> needs { std.sys.Fs } fails { Fault } {
+    if obj.key.is_empty() {
+        return tags_from(read_db(mut db,"SELECT name,value FROM bucket_tags WHERE bucket=? ORDER BY name",[sql_text(obj.bucket)])?)
+    }
+    tags_from(read_db(mut db,"SELECT name,value FROM object_tags WHERE version=? ORDER BY name",[sql_int(obj.id)])?)
+}
+priv fn store_tags(mut db: bsqlite.Database, id: i64, tags: Vec<S3Tag>) needs { std.sys.Fs } fails { Fault } {
+    for tag in tags {
+        let _ = write_db(mut db,"INSERT INTO object_tags(version,name,value) VALUES(?,?,?)",[sql_int(id),sql_text(tag.name),sql_text(tag.value)])?
+    }
+}
+priv fn tag_response(tags: Vec<S3Tag>) -> Response {
+    let xml_tags = "<TagSet>"
+    for tag in tags {
+        xml_tags.push("<Tag><Key>${xml(tag.name)}</Key><Value>${xml(tag.value)}</Value></Tag>")
+    }
+    xml_tags.push("</TagSet>")
+    xml_response("Tagging",xml_tags)
+}
+
+priv fn s3_tagging(mut db: bsqlite.Database, req: Http, path: S3Path, mode: str, body: [u8]) -> Response needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let bucket = path.key.is_empty()
+    let version = parameter(req,"versionId")
+    let obj = if bucket { S3Object { bucket: path.bucket.clone(), key: "" } }
+        else {
+            object_at(mut db,path.bucket,path.key,version)? ?? {
+                if !version.is_empty() { fail missing_version() }
+                fail missing_object()
+            }
+        }
+    if obj.deleted { fail missing_object() }
+    let headers = version_header(mode,obj.version)
+    if req.method == "GET" {
+        let tags = tags_for(mut db,obj)?
+        if bucket && tags.is_empty() { fail Fault { status:404, kind:"NoSuchTagSet", detail:"This bucket has no tags." } }
+        let result = tag_response(tags)
+        result.headers = headers
+        return result
+    }
+    let remove = req.method == "DELETE"
+    let tags: Vec<S3Tag> = if remove { [] } else { tag_document(body, if bucket { 50 } else { 10 })? }
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    if bucket {
+        let _ = write_db(mut db,"DELETE FROM bucket_tags WHERE bucket=?",[sql_text(path.bucket)])?
+        for tag in tags {
+            let _ = write_db(mut db,"INSERT INTO bucket_tags(bucket,name,value) VALUES(?,?,?)",[sql_text(path.bucket),sql_text(tag.name),sql_text(tag.value)])?
+        }
+    } else {
+        let _ = write_db(mut db,"DELETE FROM object_tags WHERE version=?",[sql_int(obj.id)])?
+        store_tags(mut db,obj.id,tags)?
+    }
+    let operation = if bucket { if remove { "DeleteBucketTagging" } else { "PutBucketTagging" } }
+        else { if remove { "DeleteObjectTagging" } else { "PutObjectTagging" } }
+    record(mut db,operation,obj,obj.version)?
+    script(mut db,"COMMIT")?
+    Response { status: if remove || bucket { 204 } else { 200 }, headers }
+}

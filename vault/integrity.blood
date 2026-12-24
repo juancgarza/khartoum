@@ -1,0 +1,36 @@
+namespace vault
+
+// PRAGMAs are prepared statements, outside the SELECT-only client parser.
+priv fn check_pragma(mut db:bsqlite.Database,query:str,expect_ok:bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let st=db.prepare(query)?
+    let checked=try {
+        if expect_ok {
+            if !(st.step(mut db)? is .Row) { fail bsqlite.Error.Corrupt }
+            let value=st.column(0)?
+            if value is .Text(data) {
+                if (std.text.from_utf8_slice(data.view_of()) ?? "")!="ok" { fail bsqlite.Error.Corrupt }
+            } else { fail bsqlite.Error.Corrupt }
+        }
+        if !(st.step(mut db)? is .Done) { fail bsqlite.Error.Corrupt }
+        true
+    }
+    finish_owned(move st,mut db)?
+    if checked is .Err(e) { fail e }
+}
+priv fn finish_owned(move st:bsqlite.Statement,mut db:bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    match bsqlite.Statement.finish(move st,mut db) {
+        .Closed => (),
+        .Failed(e) => { fail e },
+        // prepare and finish always borrow the same database here. A mismatch
+        // signals an internal ownership error. Stop maintenance immediately.
+        .WrongOwner(back) => {
+            bsqlite.internal.release_statement(move back)
+            fail bsqlite.Error.Usage
+        },
+    }
+}
+priv fn verify_sqlite(mut db:bsqlite.Database) needs { std.sys.Fs } fails { Fault } {
+    if (try check_pragma(mut db,"PRAGMA integrity_check",true)) is .Err(e) { fail sql_error(e) }
+    if (try check_pragma(mut db,"PRAGMA foreign_key_check",false)) is .Err(e) { fail sql_error(e) }
+}
+

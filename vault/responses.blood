@@ -1,0 +1,50 @@
+namespace vault
+
+// Internal application errors carry both the HTTP status and an S3 code.
+// Bodies are byte buffers so RESP and object payloads need not be UTF-8.
+priv struct Fault {
+    status: u64 = 400,
+    kind: str = "InvalidRequest",
+    detail: str,
+}
+
+priv struct Response {
+    status: u64 = 200,
+    mime: str = "application/octet-stream",
+    headers: str = "",
+    length: u64 = 0,
+    app: bool = false,
+    body: Vec<u8> = [],
+}
+
+priv fn message(status: u64, text: str, mime: str) -> Response {
+    Response { status, mime: mime.clone(), body: std.bytes.of_str(text) }
+}
+priv fn json(text: str) -> Response { message(200,text,"application/json; charset=utf-8") }
+
+priv fn json_error(e: Fault) -> Response {
+    let detail = std.json.encode(e.detail)
+    let code = std.json.encode(e.kind)
+    message(e.status,"{\"error\":$detail,\"code\":$code}","application/json; charset=utf-8")
+}
+
+priv fn sql_error(e: bsqlite.Error) -> Fault {
+    let detail = match e {
+        .Constraint => "A unique, foreign key or column constraint failed.",
+        .NotFound => "Table, column or function not found.",
+        .Busy => "Database is busy. Retry the transaction.",
+        .Unsupported => "Unsupported SQLite feature or SQL expression.",
+        .Sql { at } => "SQL syntax error near byte $at.",
+        .Usage => "Expected one statement and a matching list of parameters.",
+        .ResourceLimit => "Query exceeds the database limit.",
+        _ => "Database error: ${std.text.show(e)}",
+    }
+    let status: u64 = if e is .Busy { 503 } else if e is .Constraint { 409 } else if e is .Io || e is .Corrupt { 500 } else { 400 }
+    Fault { status, kind: "DatabaseError", detail }
+}
+
+priv fn quote(s: str) -> str { std.json.encode(s) }
+priv fn str_field(obj: std.json.Value, name: str) -> str {
+    if (obj.get(name) ?? std.json.Value.Null) is .Str { value } { return value.clone() }
+    ""
+}

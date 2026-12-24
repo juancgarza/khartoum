@@ -1,0 +1,149 @@
+namespace vault
+
+// Both the HTTP and wire interfaces use the one rollback-journal writer.
+// It holds edits privately until COMMIT. While another session is writing,
+// readers can open the last committed main file under the same database
+// mutex. Bound this fallback and never read a live WAL as a bare image.
+priv fn committed_snapshot() -> bsqlite.Database needs { std.sys.Fs, std.sys.Random } fails { Fault } {
+    let path = "objects/data.db"
+    if std.sys.Fs.exists("$path-wal") ?? true { fail pg_busy() }
+    let bytes = if std.sys.Fs.exists(path) ?? true {
+        std.sys.Fs.read_regular_bounded_nofollow(path, 67108864) ?? { fail pg_busy() }
+    } else { std.bytes.Bytes.new() }
+    let key = std.crypto.SipKey.random() ?? { fail io_fault() }
+    let access = if bytes.len() == 0 { bsqlite.Access.Exclusive } else { bsqlite.Access.Reader }
+    match (try bsqlite.Database.open_memory_with_key(bytes, access, key)) {
+        .Ok(snapshot) => snapshot,
+        .Err(e) => { fail sql_error(e) },
+    }
+}
+priv fn user_endpoint(mut db: bsqlite.Database, req: Http, payload: std.json.Value) -> Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if db.is_poisoned() { return json_error(io_fault()) }
+    if !db.is_in_transaction() { return data_endpoint(mut db, req, payload) }
+    if req.path != "/_vault/query" && req.path != "/_vault/schema" { return json_error(pg_busy()) }
+    let snapshot = match (try committed_snapshot()) {
+        .Ok(handle) => handle,
+        .Err(e) => { return json_error(e) },
+    }
+    defer bsqlite.Database.close(move snapshot)
+    data_endpoint(mut snapshot, req, payload)
+}
+
+priv struct PgSession {
+    statements: Map<str, PgPrepared> = Map.new(),
+    portals: Map<str, PgPortal> = Map.new(),
+    used: u64 = 0,
+    tx: PgTx = PgTx {},
+    ignoring: bool = false,
+}
+priv fn pg_process(mut db: bsqlite.Database, mut session: PgSession, packet: [u8], mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let tag = packet[0]
+    if session.tx.catalog && (tag == 81 || tag == 69) {
+        script(mut db, "BEGIN")?
+        errdefer rollback(mut db)
+        expire_due(mut db, millis_now())?
+        script(mut db, "COMMIT")?
+    }
+    if tag == 81 {
+        let _ = session.statements.remove("")
+        pg_discard_portal(mut session, "")
+        return pg_query(mut db, mut session.tx, packet[5..], mut out)?
+    }
+    if tag == 83 {
+        if packet.len != 5 { fail pg_bad_frame() }
+        if !session.tx.explicit { pg_reset(mut db, mut session.tx, true)? }
+        return
+    }
+    if tag == 72 && packet.len == 5 { return }
+    pg_extended(mut db, mut session, packet, mut out)?
+}
+priv fn pg_dispatch(mut db: bsqlite.Database, mut session: PgSession, packet: [u8], mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Fault } {
+    if db.is_poisoned() { fail io_fault() }
+    session.tx.blocked = db.is_in_transaction() && !session.tx.writer
+    if session.tx.stream.active { return pg_receive_copy(mut db,mut session.tx,packet,mut out)? }
+    if session.tx.blocked {
+        let snapshot = committed_snapshot()?
+        defer bsqlite.Database.close(move snapshot)
+        return pg_process(mut snapshot, mut session, packet, mut out)?
+    }
+    pg_process(mut db, mut session, packet, mut out)?
+}
+
+// Extended query errors ignore messages up to the next Sync. A failed
+// explicit transaction stays in the failed state until a transaction end.
+priv fn pg_message(mut db: bsqlite.Database, mut session: PgSession, packet: [u8]) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let out = std.bytes.Bytes.new()
+    let tag = packet[0]
+    if session.ignoring && tag != 83 { return out }
+    let copying = session.tx.stream.active
+    let copy_simple = copying && session.tx.stream.simple
+    if !copying && (tag == 100 || tag == 99 || tag == 102) { return out }
+    session.ignoring = false
+    if (try pg_dispatch(mut db, mut session, packet, mut out)) is .Err(e) {
+        pg_abort(mut db, mut session.tx)
+        pg_error(mut out, e)
+        session.ignoring = !copy_simple && tag != 81 && tag != 83
+    }
+    pg_trim_portals(mut session)
+    if !session.tx.stream.active && (tag == 81 || tag == 83 || copy_simple) {
+        if !session.tx.explicit || (session.tx.failed && session.tx.points.is_empty()) {
+            session.portals.clear()
+            session.used = 0
+        }
+        pg_ready(mut out, session.tx)
+    }
+    out
+}
+priv fn pg_startup(fd: std.os.Fd, mut poller: std.sys.Poller, mut buf: std.bytes.Bytes, mut tx: PgTx) -> bool needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    // Accept a libpq SSL or GSSENC probe, then negotiate local plaintext.
+    for attempt in 0..3 {
+        while buf.len() < 8 {
+            if !receive(fd, mut poller, mut buf)? { return false }
+        }
+        let size = std.bytes.load_u32_be(buf, 0).to_u64()
+        if size < 8 || size > 10000 { return false }
+        let protocol = std.bytes.load_u32_be(buf, 4)
+        while buf.len() < size {
+            if !receive(fd, mut poller, mut buf)? { return false }
+        }
+        if size == 8 && (protocol == 80877103 || protocol == 80877104) {
+            std.sys.Net.send(fd, "N")?
+            buf.consume(8)
+            continue
+        }
+        if protocol == 80877102 { return false }
+        let out = std.bytes.Bytes.new()
+        if (try pg_welcome(buf.view_range(4, size), mut out, mut tx)) is .Err(e) {
+            pg_error(mut out, e)
+            std.sys.Net.send(fd, out)?
+            return false
+        }
+        buf.consume(size)
+        std.sys.Net.send(fd, out)?
+        return true
+    }
+    false
+}
+
+priv fn pg_connection(fd: std.os.Fd, mut poller: std.sys.Poller, mut buf: std.bytes.Bytes, database: std.sync.Mutex<bsqlite.Database>, mut session: PgSession) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    defer {
+        if session.tx.writer {
+            // A disconnect ends the entire transaction, not a subtransaction.
+            database.with { mut db => rollback(mut db) }
+        }
+    }
+    while true {
+        while buf.len() < 5 {
+            if !receive(fd, mut poller, mut buf)? { return }
+        }
+        let length = std.bytes.load_u32_be(buf, 1).to_u64()
+        if length < 4 || length > PG_LIMIT { return }
+        while buf.len() < length+1 {
+            if !receive(fd, mut poller, mut buf)? { return }
+        }
+        if buf.view_of()[0] == 88 { return }
+        let response = database.with { mut db => pg_message(mut db, mut session, buf.view_range(0, length+1)) }
+        if response.len() > 0 { std.sys.Net.send(fd, response)? }
+        buf.consume(length+1)
+    }
+}

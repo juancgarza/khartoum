@@ -1,0 +1,192 @@
+namespace khartoum
+
+priv const CRITERIA: str = " COUNTIF COUNTIFS SUMIF SUMIFS AVERAGEIF AVERAGEIFS MINIFS MAXIFS "
+priv const LOOKUPS: str = " INDEX MATCH XMATCH XLOOKUP VLOOKUP HLOOKUP OFFSET INDIRECT ROW ROWS COLUMN COLUMNS ADDRESS "
+priv const TEXT_OPS: str = " LEFT RIGHT MID LEN LENB REPT UPPER LOWER PROPER TRIM CLEAN EXACT VALUE CHAR UNICHAR CODE UNICODE T JOIN TEXTJOIN CONCAT CONCATENATE FIND SEARCH SUBSTITUTE REPLACE TEXTBEFORE TEXTAFTER "
+priv const DATES: str = " DATE TIME DATEVALUE TIMEVALUE TODAY NOW YEAR MONTH DAY DAYS DATEDIF HOUR MINUTE SECOND WEEKDAY WEEKNUM ISOWEEKNUM EDATE EOMONTH WORKDAY WORKDAY.INTL NETWORKDAYS NETWORKDAYS.INTL "
+priv const FINANCE: str = " PMT PPMT IPMT ISPMT CUMIPMT CUMPRINC PV FV NPER RATE NPV XNPV IRR XIRR EFFECT NOMINAL RRI PDURATION SLN SYD "
+priv const FUNCTIONAL: str = " LET LAMBDA REDUCE "
+priv const LOGIC: str = " TRUE FALSE IF IFERROR IFNA IFS SWITCH CHOOSE AND OR NOT XOR ISBLANK ISNUMBER ISTEXT ISNONTEXT ISLOGICAL ISERR ISERROR ISNA ISREF ISFORMULA FORMULATEXT ISODD ISEVEN NA N TYPE "
+priv const MATH: str = " ABS INT SIGN ROUND ROUNDUP ROUNDDOWN TRUNC MOD QUOTIENT POWER SQRT SQRTPI PI SIN COS TAN ASIN ACOS ATAN ATAN2 RADIANS DEGREES EXP LN LOG LOG10 CEILING FLOOR CEILING.MATH FLOOR.MATH MROUND FACT EVEN ODD "
+priv const STATS: str = " SUM COUNT COUNTA COUNTBLANK AVERAGE PRODUCT MIN MAX MEDIAN SUMSQ STDEV STDEVP STDEV.S STDEV.P VAR VARP VAR.S VAR.P LARGE SMALL RANK RANK.EQ PERCENTILE PERCENTILE.INC SUBTOTAL SUMPRODUCT "
+
+priv fn matches(group: str, op: str) -> bool { group.contains(" $op ") }
+
+priv fn call_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    if depth > 128 { fail Fault { code: "#DEPTH!" } }
+    let slot = bound_name(sheet,op)
+    if slot > 0 { return invoke_local(mut sheet,slot,args,depth)? }
+    if op == "LET" { return let_formula(mut sheet,args,depth)? }
+    if op == "REDUCE" { return reduce_formula(mut sheet,args,depth)? }
+    if op == "LAMBDA" { fail Fault { code: "#CALC!" } }
+    if matches(LOGIC, op) { return logic_function(mut sheet, op, args, depth)? }
+    if matches(CRITERIA, op) { return criteria_function(mut sheet, op, args, depth)? }
+    if matches(LOOKUPS, op) { return lookup_function(mut sheet, op, args, depth)? }
+    if matches(TEXT_OPS, op) { return text_function(mut sheet, op, args, depth)? }
+    if matches(DATES, op) { return date_function(mut sheet, op, args, depth)? }
+    if matches(FINANCE, op) { return checked_number(finance(mut sheet, op, args, depth)?)? }
+    if matches(STATS, op) { return stats_function(mut sheet, op, args, depth)? }
+    if matches(MATH, op) { return checked_number(math_function(mut sheet, op, args, depth)?)? }
+    fail Fault { code: "#NAME?" }
+}
+
+priv fn logic_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    if op == "TRUE" || op == "FALSE" || op == "NA" {
+        count_args(args, 0, 0)?
+        if op == "NA" { fail Fault { code: "#N/A" } }
+        return logical(op == "TRUE")
+    }
+    if op == "IF" {
+        count_args(args, 2, 3)?
+        if truth(scalar(mut sheet, args[0], depth)?)? { return scalar(mut sheet, args[1], depth)? }
+        if args.len() == 2 { return logical(false) }
+        return scalar(mut sheet, args[2], depth)?
+    }
+    if op == "IFERROR" || op == "IFNA" {
+        count_args(args, 2, 2)?
+        return try { scalar(mut sheet, args[0], depth)? } catch {
+            Fault { code } => {
+                if code == "#CYCLE!" || code == "#DEPTH!" || (op == "IFNA" && code != "#N/A") { fail Fault { code } }
+                scalar(mut sheet, args[1], depth)?
+            },
+        }
+    }
+    if op == "IFS" {
+        count_args(args, 2, 254)?
+        if args.len() % 2 != 0 { fail Fault { code: "#VALUE!" } }
+        for i in 0..args.len() / 2 {
+            if truth(scalar(mut sheet, args[i * 2], depth)?)? { return scalar(mut sheet, args[i * 2 + 1], depth)? }
+        }
+        fail Fault { code: "#N/A" }
+    }
+    if op == "CHOOSE" {
+        count_args(args, 2, 255)?
+        let n = as_integer(scalar(mut sheet, args[0], depth)?)?
+        if n < 1 || n >= args.len().to_i64() { fail Fault { code: "#VALUE!" } }
+        return scalar(mut sheet, args[n.to_u64()], depth)?
+    }
+    if op == "SWITCH" {
+        count_args(args, 3, 255)?
+        let key = scalar(mut sheet, args[0], depth)?
+        let i: u64 = 1
+        while i + 1 < args.len() {
+            if compare(key, scalar(mut sheet, args[i], depth)?) == 0 { return scalar(mut sheet, args[i + 1], depth)? }
+            i += 2
+        }
+        if i < args.len() { return scalar(mut sheet, args[i], depth)? }
+        fail Fault { code: "#N/A" }
+    }
+    if op == "AND" || op == "OR" || op == "XOR" {
+        count_args(args, 1, 255)?
+        let result = op == "AND"
+        let found = false
+        for arg in args {
+            let src = operand(mut sheet, arg, depth)?
+            for i in 0..src.area.size() {
+                let v = fetch(mut sheet, src, i, depth)?
+                if src.range && (blank(v) || v.string) { continue }
+                let positive = truth(v)?
+                found = true
+                if op == "AND" { result = result && positive }
+                if op == "OR" { result = result || positive }
+                if op == "XOR" { result = result != positive }
+            }
+        }
+        if !found { fail Fault { code: "#VALUE!" } }
+        return logical(result)
+    }
+    count_args(args, 1, 1)?
+    if op == "ISREF" { return logical((try parse_region(args[0])).is_ok()) }
+    if op == "FORMULATEXT" || op == "ISFORMULA" {
+        let id = address(args[0].replace("$$", ""))?
+        watch(mut sheet, id, id)
+        let raw = sheet.cells.get(id) ?? ""
+        let formula = raw.starts_with("=") || raw.starts_with("+") || raw.starts_with("@")
+        if op == "ISFORMULA" { return logical(formula) }
+        if !formula { fail Fault { code: "#N/A" } }
+        return string_value(raw)
+    }
+    let value = try { scalar(mut sheet, args[0], depth)? } catch { Fault { code } => Value { error: code } }
+    if op == "ISERROR" { return logical(!value.error.is_empty()) }
+    if op == "ISERR" { return logical(!value.error.is_empty() && value.error != "#N/A") }
+    if op == "ISNA" { return logical(value.error == "#N/A") }
+    if op == "ISNUMBER" { return logical(value.numeric) }
+    if op == "ISTEXT" { return logical(value.string) }
+    if op == "ISNONTEXT" { return logical(!value.string) }
+    if op == "ISLOGICAL" { return logical(value.logical) }
+    if op == "ISBLANK" { return logical(blank(value)) }
+    if op == "TYPE" { return number(if !value.error.is_empty() { 16.0 } else if value.logical { 4.0 } else if value.string { 2.0 } else { 1.0 }) }
+    if !value.error.is_empty() { fail Fault { code: value.error } }
+    if op == "N" { return number(value.number) }
+    if op == "NOT" { return logical(!truth(value)?) }
+    logical((as_integer(value)? % 2 == 0) == (op == "ISEVEN"))
+}
+
+priv fn math_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> f64 fails { Fault } {
+    if op == "PI" {
+        count_args(args, 0, 0)?
+        return std.f64.PI
+    }
+    let two = matches(" MOD POWER ROUND ROUNDUP ROUNDDOWN QUOTIENT ATAN2 MROUND ", op)
+    let optional = matches(" LOG TRUNC CEILING FLOOR CEILING.MATH FLOOR.MATH ", op)
+    count_args(args, if two { 2 } else { 1 }, if two || optional { 2 } else { 1 })?
+    let x = as_number(scalar(mut sheet, args[0], depth)?)?
+    if op == "ABS" { return std.f64.abs(x) }
+    if op == "INT" { return std.f64.floor(x) }
+    if op == "SIGN" { return if x < 0.0 { -1.0 } else if x == 0.0 { 0.0 } else { 1.0 } }
+    if op == "SQRT" { return std.f64.sqrt(x) }
+    if op == "SQRTPI" { return std.f64.sqrt(x * std.f64.PI) }
+    if op == "LN" { return std.f64.ln(x) }
+    if op == "LOG10" { return std.f64.log10(x) }
+    if op == "EXP" { return std.f64.exp(x) }
+    if op == "RADIANS" { return x * std.f64.PI / 180.0 }
+    if op == "DEGREES" { return x * 180.0 / std.f64.PI }
+    if op == "SIN" { return std.f64.sin(x) }
+    if op == "COS" { return std.f64.cos(x) }
+    if op == "TAN" { return std.f64.tan(x) }
+    if op == "ASIN" { return std.f64.asin(x) }
+    if op == "ACOS" { return std.f64.acos(x) }
+    if op == "ATAN" { return std.f64.atan(x) }
+    if op == "FACT" {
+        if x < 0.0 || x >= 171.0 { fail Fault { code: "#NUM!" } }
+        let n: f64 = 1.0
+        for i in 1..x.to_u64() + 1 { n *= i.to_f64() }
+        return n
+    }
+    if op == "EVEN" || op == "ODD" {
+        let sign: f64 = if x < 0.0 { -1.0 } else { 1.0 }
+        let add: f64 = if op == "ODD" { 1.0 } else { 0.0 }
+        return sign * (std.f64.ceil((std.f64.abs(x) - add) / 2.0) * 2.0 + add)
+    }
+    let y = optional_number(mut sheet, args, 1, if op == "LOG" { 10.0 } else if op == "TRUNC" { 0.0 } else { 1.0 }, depth)?
+    if op == "POWER" { return std.f64.pow(x, y) }
+    if op == "LOG" {
+        if y == 1.0 { fail Fault { code: "#DIV/0!" } }
+        return std.f64.ln(x) / std.f64.ln(y)
+    }
+    if op == "ATAN2" {
+        if x == 0.0 && y == 0.0 { fail Fault { code: "#DIV/0!" } }
+        return std.f64.atan2(y, x)
+    }
+    if op == "MOD" || op == "QUOTIENT" {
+        if y == 0.0 { fail Fault { code: "#DIV/0!" } }
+        if op == "QUOTIENT" { return std.f64.trunc(x / y) }
+        return x - y * std.f64.floor(x / y)
+    }
+    if op == "MROUND" {
+        if x * y < 0.0 { fail Fault { code: "#NUM!" } }
+        return if y == 0.0 { 0.0 } else { std.f64.round(x / y) * y }
+    }
+    if op.starts_with("FLOOR") || op.starts_with("CEILING") {
+        let step_size = std.f64.abs(y)
+        if step_size == 0.0 { return 0.0 }
+        if op.starts_with("FLOOR") { return std.f64.floor(x / step_size) * step_size }
+        return std.f64.ceil(x / step_size) * step_size
+    }
+    let scale = std.f64.pow(10.0, std.f64.trunc(y))
+    if op == "ROUND" { return std.f64.round(x * scale) / scale }
+    if op == "ROUNDUP" {
+        return (if x < 0.0 { -1.0 } else { 1.0 }) * std.f64.ceil(std.f64.abs(x) * scale) / scale
+    }
+    std.f64.trunc(x * scale) / scale
+}

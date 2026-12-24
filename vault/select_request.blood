@@ -1,0 +1,172 @@
+namespace vault
+
+// SelectObjectContent has two independent serializations. The expression is
+// evaluated in a new in-memory database containing only the selected data.
+priv struct Selection {
+    sql: str = "",
+    // A local extension for worksheet queries. CSV/JSON retain S3's wire
+    // format. VaultRows preserves headings even when no row matches.
+    parameters: str = "",
+    input: str = "",
+    output: str = "",
+    header: str = "none",
+    delimiter: u8 = 44,
+    comment: u8 = 35,
+    lines: bool = false,
+    quoted_records: bool = false,
+    gzip: bool = false,
+    output_field: u8 = 44,
+    output_row: str = "\n",
+    quote_all: bool = false,
+    progress: bool = false,
+    start: Option<u64> = .None,
+    end: Option<u64> = .None,
+}
+priv fn select_limit() -> Fault { Fault {status:413,kind:"OverMaxRecordSize",detail:"Select up to 16 MiB, 50,000 rows, 256 columns and 250,000 cells."} }
+priv fn select_unsupported(detail:str) -> Fault { Fault {status:501,kind:"NotImplemented",detail:detail.clone()} }
+priv fn select_boolean(text:str) -> bool fails { Fault } {
+    if text=="true" || text=="1" { return true }
+    if text=="false" || text=="0" { return false }
+    fail invalid_xml()
+}
+priv fn select_byte(value:str) -> u8 fails { Fault } {
+    if value.len()!=1 || value.byte(0)>127 || value.byte(0)==0 || value=="\r" || value=="\n" || value=="\"" {
+        fail bad_argument("Use a single ASCII delimiter.")
+    }
+    value.byte(0)
+}
+priv fn select_option(mut plan:Selection,input:bool,kind:str,name:str,value:str) fails { Fault } {
+    if kind=="JSON" {
+        if input && name=="Type" {
+            if value!="DOCUMENT" && value!="LINES" { fail bad_argument("Use JSON DOCUMENT or LINES.") }
+            plan.lines=value=="LINES"
+            return
+        }
+        if !input && name=="RecordDelimiter" && value.len()>0 && value.len()<=2 {
+            plan.output_row=value.clone()
+            return
+        }
+        fail invalid_xml()
+    }
+    if input && name=="FileHeaderInfo" {
+        let mode=lower(value)
+        if mode!="none" && mode!="use" && mode!="ignore" { fail bad_argument("Use NONE, USE or IGNORE for FileHeaderInfo.") }
+        plan.header=mode
+    } else if input && name=="Comments" { plan.comment=select_byte(value)? }
+    else if input && name=="AllowQuotedRecordDelimiter" { plan.quoted_records=select_boolean(value)? }
+    else if name=="RecordDelimiter" {
+        if input && value!="\n" && value!="\r\n" && value!="\r" { fail select_unsupported("Use newline-delimited CSV input.") }
+        if !input {
+            if value.len()==0 || value.len()>2 { fail bad_argument("Invalid record separator.") }
+            plan.output_row=value.clone()
+        }
+    } else if name=="FieldDelimiter" {
+        if input { plan.delimiter=select_byte(value)? }
+        else { plan.output_field=select_byte(value)? }
+    } else if name=="QuoteCharacter" || name=="QuoteEscapeCharacter" {
+        if value!="\"" { fail select_unsupported("Use double-quoted CSV with doubled quotes.") }
+    } else if !input && name=="QuoteFields" {
+        if value!="ALWAYS" && value!="ASNEEDED" { fail invalid_xml() }
+        plan.quote_all=value=="ALWAYS"
+    } else { fail invalid_xml() }
+}
+priv fn select_serialization(mut src:XmlInput,mut plan:Selection,input:bool) fails { Fault } {
+    let close=if input { "/InputSerialization" } else { "/OutputSerialization" }
+    let kind=""
+    let compression=""
+    while true {
+        let tag=xml_tag(mut src)?
+        if tag==close { break }
+        if tag=="CompressionType" && input && compression.is_empty() {
+            compression=xml_value(mut src,tag)?
+            if compression!="GZIP" && compression!="NONE" { fail select_unsupported("Select accepts plain or GZIP data.") }
+            plan.gzip=compression=="GZIP"
+            continue
+        }
+        let empty=tag.ends_with("/")
+        if !kind.is_empty() { fail invalid_xml() }
+        kind=if empty { tag[..tag.len()-1].trim() } else { tag.clone() }
+        if !input && kind=="VaultRows" && empty { continue }
+        if kind!="CSV" && kind!="JSON" { fail select_unsupported("Use CSV or JSON serialization.") }
+        if empty { continue }
+        let names:Set<str>=Set.new()
+        while true {
+            let name=xml_tag(mut src)?
+            if name=="/$kind" { break }
+            if !names.insert(name.clone()) { fail invalid_xml() }
+            let value=xml_value(mut src,name)?
+            select_option(mut plan,input,kind,name,value)?
+        }
+    }
+    if kind.is_empty() { fail invalid_xml() }
+    if input { plan.input=kind } else { plan.output=kind }
+}
+priv fn scan_limits(mut src:XmlInput,mut plan:Selection) fails { Fault } {
+    while true {
+        let name=xml_tag(mut src)?
+        if name=="/ScanRange" { break }
+        let n=std.num.parse_u64(xml_value(mut src,name)?) ?? { fail invalid_xml() }
+        if name=="Start" && plan.start.is_none() { plan.start=.Some(n) }
+        else if name=="End" && plan.end.is_none() { plan.end=.Some(n) }
+        else { fail invalid_xml() }
+    }
+    if plan.start.is_none() && plan.end.is_none() { fail invalid_xml() }
+}
+priv fn selection_plan(data:[u8]) -> Selection fails { Fault } {
+    let src=xml_open(data,"SelectObjectContentRequest")?
+    let plan=Selection {}
+    let seen:Set<str>=Set.new()
+    while true {
+        let tag=xml_tag(mut src)?
+        if tag=="/SelectObjectContentRequest" { break }
+        if !seen.insert(tag.clone()) { fail invalid_xml() }
+        if tag=="Expression" { plan.sql=xml_value(mut src,tag)? }
+        else if tag=="ExpressionType" {
+            if xml_value(mut src,tag)?!="SQL" { fail bad_argument("Only SQL expressions are supported.") }
+        } else if tag=="InputSerialization" || tag=="OutputSerialization" {
+            select_serialization(mut src,mut plan,tag=="InputSerialization")?
+        } else if tag=="VaultParameters" {
+            plan.parameters=xml_value(mut src,tag)?
+        } else if tag=="RequestProgress" {
+            expect_tag(mut src,"Enabled")?
+            plan.progress=select_boolean(xml_value(mut src,"Enabled")?)?
+            expect_tag(mut src,"/RequestProgress")?
+        } else if tag=="ScanRange" { scan_limits(mut src,mut plan)? }
+        else { fail invalid_xml() }
+    }
+    xml_end(mut src)?
+    if plan.output!="VaultRows" && !plan.parameters.is_empty() { fail bad_argument("Use VaultRows for cell parameters.") }
+    if plan.input.is_empty() || plan.output.is_empty() || plan.sql.trim().is_empty() || !seen.contains("ExpressionType") { fail invalid_xml() }
+    if (plan.start.is_some() || plan.end.is_some()) && (plan.gzip || (plan.input=="JSON" && !plan.lines) || plan.quoted_records) {
+        fail bad_argument("ScanRange requires uncompressed row-oriented input without multiline CSV records.")
+    }
+    plan
+}
+
+// A range includes complete records whose first byte falls inside the
+// inclusive bounds. An End without a Start selects the last End bytes.
+priv fn select_window(plan:Selection,n:u64) -> Slice fails { Fault } {
+    if plan.start.is_none() && plan.end.is_none() { return Slice {start:0,end:n} }
+    let first=plan.start ?? 0
+    let end=plan.end ?? n
+    if plan.start.is_none() { return Slice {start:n-std.num.min(n,end),end:n} }
+    if first>end && plan.end.is_some() { fail bad_argument("ScanRange Start must be at or before End.") }
+    Slice {start:first,end:if end>=n {n} else {end+1}}
+}
+
+test "parse SelectObjectContent and bounded scan windows" {
+    let spec=r#"<SelectObjectContentRequest><Expression>SELECT * FROM S3Object AS s WHERE s.x &gt; 1</Expression><ExpressionType>SQL</ExpressionType><InputSerialization><CSV><FileHeaderInfo>USE</FileHeaderInfo></CSV></InputSerialization><OutputSerialization><JSON /></OutputSerialization><ScanRange><End>5</End></ScanRange></SelectObjectContentRequest>"#
+    let plan=selection_plan(spec)?
+    assert plan.input=="CSV" && plan.header=="use" && plan.output=="JSON"
+    assert plan.sql.ends_with("x > 1")
+    assert select_window(plan,10)?.start==5
+    assert (try selection_plan(spec.replace("<CSV>","<CompressionType>GZIP</CompressionType><CSV>"))) is .Err(_)
+}
+
+test "the worksheet can request column names and separately bound values" {
+    let spec="<SelectObjectContentRequest><Expression>SELECT ? FROM S3Object</Expression><ExpressionType>SQL</ExpressionType><InputSerialization><CSV/></InputSerialization><OutputSerialization><VaultRows/></OutputSerialization><VaultParameters>[123]</VaultParameters></SelectObjectContentRequest>"
+    let plan=selection_plan(spec)?
+    assert plan.output=="VaultRows"
+    assert plan.parameters=="[123]"
+    assert (try selection_plan(spec.replace("VaultRows/","JSON/"))) is .Err(_)
+}

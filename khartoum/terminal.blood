@@ -1,0 +1,212 @@
+namespace khartoum
+
+priv fn column(index: u64) -> str {
+    let n = index + 1
+    let label = ""
+    while n > 0 {
+        n -= 1
+        let c = std.text.from_scalar((65 + n % 26).to_u32())
+        label = "$c$label"
+        n /= 26
+    }
+    label
+}
+
+// Bound display width and keep file contents from emitting terminal escapes.
+priv fn field(s: str, width: u64, right: bool) -> str {
+    let text = ""
+    for c in s.chars() {
+        if text.len() == width { break }
+        if c >= 32 && c < 127 { text.push(std.text.from_scalar(c)) }
+        else { text.push("?") }
+    }
+    let pad = ""
+    for i in text.len()..width { pad.push(" ") }
+    if right { "$pad$text" } else { "$text$pad" }
+}
+
+priv struct Cursor {
+    x: u64 = 0,
+    y: u64 = 0,
+    mode: str = "",
+    draft: str = "",
+    note: str = "",
+    dirty: bool = false,
+}
+
+priv fn draw(mut sheet: Sheet, cur: Cursor, w: u64, h: u64) -> str {
+    if w < 42 || h < 7 { return "\x1b[H\x1b[2JEnlarge terminal to 42 x 7 or more. /Q quits." }
+    let cols = std.num.min((w - 8) / 16, 24)
+    let rows = std.num.min(h - 4, 100)
+    let x0 = cur.x / cols * cols
+    let y0 = cur.y / rows * rows
+    let name = "${column(cur.x)}${cur.y + 1}"
+    let raw = sheet.cells.get(cur.y * 16384 + cur.x) ?? ""
+    let dirty = if cur.dirty { "*" } else { " " }
+    let out = "\x1b[H\x1b[0;97;40m\x1b[2J\x1b[7m"
+    out.push(field(" KHARTOUM$dirty   $name  $raw", w, false))
+    out.push("\x1b[27m\r\n")
+    let prompt = if cur.mode.is_empty() { cur.note.clone() } else { "${cur.mode}> ${cur.draft}_" }
+    out.push(field(prompt, w - 1, false))
+    out.push("\r\n\x1b[7m       ")
+    for x in x0..std.num.min(x0 + cols, 16384) {
+        out.push(field("       ${column(x)}", 16, false))
+    }
+    out.push("\x1b[27m")
+    for y in y0..std.num.min(y0 + rows, 1048576) {
+        out.push("\r\n\x1b[7m${field("${y + 1}", 7, true)}\x1b[27m")
+        for x in x0..std.num.min(x0 + cols, 16384) {
+            let v = evaluate(mut sheet, y * 16384 + x, 0)
+            if x == cur.x && y == cur.y { out.push("\x1b[7m") }
+            out.push(field(display(v), 15, v.numeric))
+            out.push(" \x1b[27m")
+        }
+    }
+    out.push("\r\n\x1b[96m")
+    out.push(field(" >Goto  /Edit  /Blank  /Macro  /Undo  /Save  /Quit  Esc cancels", w - 1, false))
+    out
+}
+
+priv fn editor(mut sheet: Sheet, path: str) needs { std.sys.Fs, std.sys.Tty } fails { std.sys.IoError, Fault } {
+    let fd = std.sys.Fs.open("/dev/tty", .ReadWrite)?
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let old = std.sys.Tty.raw_mode(fd)?
+    defer { std.sys.Tty.restore(fd, old) ?? () }
+    std.sys.Fs.write_all(fd, "\x1b[?1049h\x1b[?25l")?
+    defer { std.sys.Fs.write_all(fd, "\x1b[0m\x1b[?25h\x1b[?1049l") ?? () }
+    let cur = Cursor { note: "Horse Sheets in Blood   / for commands" }
+    let history: Vec<Sheet> = []
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let size = std.sys.Tty.winsize(fd)?
+        std.sys.Fs.write_all(fd, draw(mut sheet, cur, size.cols.to_u64(), size.rows.to_u64()))?
+        buf.clear()
+        if std.sys.Fs.read_some(fd, mut buf)? == 0 { return }
+        let keys = buf.view_of()
+        let i: u64 = 0
+        while i < keys.len() {
+            let c = keys[i]
+            i += 1
+            if c == 3 { return }
+            cur.note = ""
+            if c == 27 {
+                if i + 1 < keys.len() && (keys[i] == 91 || keys[i] == 79) {
+                    let arrow = keys[i + 1]
+                    i += 2
+                    if arrow == 65 && cur.y > 0 { cur.y -= 1 }
+                    if arrow == 66 && cur.y < 1048575 { cur.y += 1 }
+                    if arrow == 67 && cur.x < 16383 { cur.x += 1 }
+                    if arrow == 68 && cur.x > 0 { cur.x -= 1 }
+                    if arrow == 72 {
+                        cur.x = 0
+                        cur.y = 0
+                    }
+                }
+                cur.mode = ""
+                cur.draft = ""
+                continue
+            }
+            let id = cur.y * 16384 + cur.x
+            if cur.mode == "COMMAND" {
+                cur.mode = ""
+                let cmd = upper(c)
+                if cmd == 81 {
+                    if !cur.dirty { return }
+                    cur.mode = "Discard changes? Y/N"
+                }
+                if cmd == 77 { cur.mode = "MACRO FILE" }
+                if cmd == 85 {
+                    if !history.is_empty() {
+                        let previous = history.pop() ?? Sheet.new()
+                        sheet = move previous
+                        cur.dirty = true
+                        cur.note = "Undone"
+                    } else { cur.note = "Nothing to undo" }
+                }
+                if cmd == 69 {
+                    cur.mode = "EDIT"
+                    cur.draft = sheet.cells.get(id) ?? ""
+                }
+                if cmd == 66 {
+                    remember(mut history, sheet)
+                    sheet.set("${column(cur.x)}${cur.y + 1}", "")?
+                    cur.dirty = true
+                }
+                if cmd == 83 {
+                    try {
+                        let src = export_text(mut sheet, true, if uppercase(path).ends_with(".CSV") { "," } else { "\t" })?
+                        std.sys.Fs.write_atomic(path, src)?
+                        cur.dirty = false
+                        cur.note = "Saved $path"
+                    } catch {
+                        std.sys.IoError { .. } => { cur.note = "Save failed. Check file permissions." },
+                        Fault { code } => { cur.note = "Save failed: $code" },
+                    }
+                }
+                continue
+            }
+            if cur.mode == "Discard changes? Y/N" {
+                if upper(c) == 89 { return }
+                cur.mode = ""
+                continue
+            }
+            if cur.mode.is_empty() {
+                if c == 47 {
+                    cur.mode = "COMMAND"
+                    continue
+                }
+                if c == 62 {
+                    cur.mode = "GOTO"
+                    continue
+                }
+                if c == 13 || c == 10 {
+                    if cur.y < 1048575 { cur.y += 1 }
+                    continue
+                }
+                if c < 32 || c > 126 { continue }
+                cur.mode = "INPUT"
+            }
+            if c == 13 || c == 10 {
+                if cur.mode == "MACRO FILE" {
+                    try {
+                        let code = std.sys.Fs.read_text(cur.draft)?
+                        let result = automate(sheet, code, "")?
+                        remember(mut history, sheet)
+                        sheet = move result
+                        cur.dirty = true
+                        cur.note = "Macro applied. /U to undo, /S to save."
+                    } catch {
+                        Fault { code } => { cur.note = code },
+                        std.sys.IoError { .. } => { cur.note = "Cannot open macro" },
+                        std.Malformed { .. } => { cur.note = "Expected UTF-8 macro" },
+                    }
+                } else if cur.mode == "GOTO" {
+                    let dest = address(cur.draft) ?? 17179869184
+                    if dest < 17179869184 {
+                        cur.x = dest % 16384
+                        cur.y = dest / 16384
+                    } else { cur.note = "Invalid cell address" }
+                } else {
+                    remember(mut history, sheet)
+                    sheet.set("${column(cur.x)}${cur.y + 1}", cur.draft)?
+                    cur.dirty = true
+                }
+                cur.mode = ""
+                cur.draft = ""
+            } else if c == 127 || c == 8 {
+                if !cur.draft.is_empty() {
+                    let end = cur.draft.floor_char_boundary(cur.draft.len() - 1)
+                    cur.draft = cur.draft[..end].clone()
+                }
+            } else if c >= 32 && c < 127 {
+                cur.draft.push(std.text.from_scalar(c.to_u32()))
+            }
+        }
+    }
+}
+
+
+priv fn remember(mut history: Vec<Sheet>, sheet: Sheet) {
+    if history.len() >= 20 { history = history.slice(1, 20) }
+    history.push(Sheet { cells: sheet.cells.clone(), rows: sheet.rows, cols: sheet.cols, now: sheet.now, cache: Map.new(), reverse: Map.new(), deps: Map.new() })
+}

@@ -1,0 +1,81 @@
+namespace vault
+
+priv fn pg_describe_query(mut db: bsqlite.Database, tx: PgTx, query: PgSql, formats: Vec<u16>) -> Vec<PgColumn> needs { std.sys.Fs } fails { Fault } {
+    let sql = pg_sql(query.sql, tx)
+    let verb = sql_verb(sql)
+    if !pg_read_op(verb) && !(pg_write_op(verb) && query.returns) { return [] }
+    pg_columns(mut db, sql, formats)?
+}
+priv fn pg_target(mut db: bsqlite.Database, mut session: PgSession, body: [u8], close: bool, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Fault } {
+    let pos: u64 = 1
+    let name = pg_identifier(body, mut pos)?
+    if pos != body.len || (body[0] != 83 && body[0] != 80) { fail pg_bad_frame() }
+    if close {
+        if body[0] == 83 { let _ = session.statements.remove(name) }
+        else { pg_discard_portal(mut session, name) }
+        pg_empty(mut out, "3")
+        return
+    }
+    if body[0] == 83 {
+        let stmt = session.statements.get_view(name) ?? { fail pg_no_statement() }
+        let cols = pg_describe_query(mut db, session.tx, stmt.query, [])?
+        let at = pg_begin(mut out, "t")
+        out.push_u16_be(stmt.types.len().to_u16())
+        for oid in stmt.types { out.push_u32_be(if oid == 0 { PG_TEXT } else { oid }) }
+        pg_end(mut out, at)
+        return pg_describe(mut out, cols)?
+    }
+    let portal = session.portals.remove(name) ?? { fail pg_no_portal() }
+    session.used -= portal.size
+    portal.call.columns = pg_describe_query(mut db, session.tx, portal.call.query, portal.call.formats)?
+    portal.call.described = true
+    pg_describe(mut out, portal.call.columns)?
+    session.used += portal.size
+    session.portals.insert(name, portal)
+}
+
+// Portal batches retain only already-encoded results. A resumed Execute
+// never reruns a SELECT or repeats a DML statement with RETURNING.
+priv fn pg_portal_execute(mut db: bsqlite.Database, mut session: PgSession, body: [u8], mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let pos: u64 = 0
+    let name = pg_identifier(body, mut pos)?
+    let limit = pg_word32(body, mut pos)?.to_u64()
+    if pos != body.len { fail pg_bad_frame() }
+    let portal = session.portals.remove(name) ?? { fail pg_no_portal() }
+    session.used -= portal.size
+    if portal.started && session.tx.failed { fail pg_failed_tx() }
+    if !portal.started {
+        pg_execute(mut db, mut session.tx, portal.call, mut portal.pending)?
+        portal.started = true
+    }
+    let offset: u64 = 0
+    let sent: u64 = 0
+    while offset < portal.pending.len() && portal.pending.view_of()[offset] == 68 && (limit == 0 || sent < limit) {
+        let width = std.bytes.load_u32_be(portal.pending, offset+1).to_u64()
+        offset += width + 1
+        sent += 1
+    }
+    if offset < portal.pending.len() && portal.pending.view_of()[offset] == 68 {
+        if session.used + portal.pending.len() > PG_LIMIT { fail pg_limit() }
+        out.push_bytes(portal.pending.view_range(0,offset))
+        portal.pending.consume(offset)
+        pg_empty(mut out, "s")
+        // Keep the name reserved while the portal is suspended.
+        portal.call.values.clear()
+        portal.size = portal.pending.len()
+        session.used += portal.size
+        session.portals.insert(name, portal)
+    } else {
+        out.push_bytes(portal.pending)
+    }
+}
+
+priv fn pg_extended(mut db: bsqlite.Database, mut session: PgSession, packet: [u8], mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let tag = packet[0]
+    let body = packet[5..]
+    if tag == 80 { return pg_parse(mut session, body, mut out)? }
+    if tag == 66 { return pg_bind(mut session, body, mut out)? }
+    if tag == 68 || tag == 67 { return pg_target(mut db, mut session, body, tag==67, mut out)? }
+    if tag == 69 { return pg_portal_execute(mut db, mut session, body, mut out)? }
+    fail pg_unsupported()
+}

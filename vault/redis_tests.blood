@@ -1,0 +1,49 @@
+namespace vault
+
+priv fn run_string(mut db:bsqlite.Database,s:str,now:i64) -> str needs { std.sys.Fs } fails { Fault } {
+    let r=line_command(s)
+    validate_command(r)?
+    let key=key_arg(r,1)?
+    expire_due(mut db,now)?
+    let info=key_info(mut db,key)?
+    let result=string_command(mut db,r,key,info,now)?
+    result.to_str() ?? ""
+}
+test "SET options, exact time expiry, overflow and revision tracking" {
+    provide { std.sys.Host } {
+        let db=bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        catalog_schema(mut db)?
+        assert run_string(mut db,"SET count 40 NX PX 100",100)?=="+OK\r\n"
+        assert run_string(mut db,"SET count 99 NX",109)?=="$$-1\r\n"
+        assert run_string(mut db,"INCRBY count 2",180)?==":42\r\n"
+        assert run_string(mut db,"GET count",199)?=="$$2\r\n42\r\n"
+        assert run_string(mut db,"GET count",200)?=="$$-1\r\n"
+        assert revision(mut db,"count")?==3
+        assert run_string(mut db,"SET large 9223372036854775807",201)?=="+OK\r\n"
+        assert !(try run_string(mut db,"INCR large",201)).is_ok()
+        assert run_string(mut db,"GETRANGE large -3 -1",201)?=="$$3\r\n807\r\n"
+    }
+}
+
+test "stream recovery includes the exact idle boundary and retains trimmed IDs until claimed" {
+    provide { std.sys.Host } {
+        let db=bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        catalog_schema(mut db)?
+        let _=redis_op(mut db,line_command("XGROUP CREATE tasks workers 0 MKSTREAM"),100)?
+        let _=redis_op(mut db,line_command("XADD tasks 1 k one"),101)?
+        let _=redis_op(mut db,line_command("XREADGROUP GROUP workers first STREAMS tasks >"),200)?
+        let early=redis_op(mut db,line_command("XCLAIM tasks workers second 100 1-0 JUSTID"),299)?
+        assert (early.to_str() ?? "")=="*0\r\n"
+        let due=redis_op(mut db,line_command("XCLAIM tasks workers second 100 1-0 JUSTID"),300)?
+        assert (due.to_str() ?? "")=="*1\r\n$$3\r\n1-0\r\n"
+        let _=redis_op(mut db,line_command("XTRIM tasks MAXLEN 0"),310)?
+        let missing=redis_op(mut db,line_command("XREADGROUP GROUP workers second STREAMS tasks 0"),320)?
+        assert (missing.to_str() ?? "").ends_with("$$3\r\n1-0\r\n*-1\r\n")
+        let cleaned=redis_op(mut db,line_command("XAUTOCLAIM tasks workers next 9999 0 COUNT 1"),321)?
+        assert (cleaned.to_str() ?? "")=="*3\r\n$$3\r\n0-0\r\n*0\r\n*1\r\n$$3\r\n1-0\r\n"
+        let summary=redis_op(mut db,line_command("XPENDING tasks workers"),330)?
+        assert (summary.to_str() ?? "")=="*4\r\n:0\r\n$$-1\r\n$$-1\r\n*-1\r\n"
+    }
+}

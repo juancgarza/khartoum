@@ -1,0 +1,86 @@
+namespace vault
+
+priv fn pending_summary(mut db:bsqlite.Database,group:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let total=read_db(mut db,"SELECT COUNT(*) FROM stream_pending WHERE group_id=?",[sql_int(group)])?
+    let count=cell_int(total.rows[0].vals[0])
+    let out=reply_array(4)
+    out.push_bytes(reply_num(count))
+    if count==0 {
+        out.push_str("$$-1\r\n$$-1\r\n*-1\r\n")
+        return out
+    }
+    for i in 0..2 {
+        let order=if i==0 {"ASC"} else {"DESC"}
+        let row=read_db(mut db,"SELECT entry_id FROM stream_pending WHERE group_id=? ORDER BY sort_id $order LIMIT 1",[sql_int(group)])?
+        append_bulk(mut out,cell_text(row.rows[0].vals[0]))
+    }
+    let owners=read_db(mut db,"SELECT owner,COUNT(*) FROM stream_pending WHERE group_id=? GROUP BY owner ORDER BY owner",[sql_int(group)])?
+    out.push_bytes(reply_array(owners.len()))
+    for row in owners.rows {
+        out.push_str("*2\r\n")
+        append_bulk(mut out,cell_text(row.vals[0]))
+        append_bulk(mut out,cell_text(row.vals[1]))
+        if out.len()>MAX_OBJECT { fail redis_fault("consumer list exceeds 64 MiB") }
+    }
+    out
+}
+priv fn pending_range(mut db:bsqlite.Database,r:Command,group:i64,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let n=r.args.len()
+    let i:u64=3
+    let idle:i64=0
+    if lower(arg(r,i))=="idle" {
+        idle=integer_arg(r,i+1)?
+        if idle<0 { fail number_error() }
+        i+=2
+    }
+    if n<i+3 || n>i+4 { fail syntax() }
+    let a=arg(r,i)
+    let b=arg(r,i+1)
+    let max=std.num.max(0,integer_arg(r,i+2)?)
+    let sql="SELECT entry_id,owner,delivered_ms,deliveries FROM stream_pending WHERE group_id=? AND delivered_ms<=?"
+    sql.push(if a.starts_with("(") {" AND sort_id>?"} else {" AND sort_id>=?"})
+    sql.push(if b.starts_with("(") {" AND sort_id<?"} else {" AND sort_id<=?"})
+    let args:Vec<bsqlite.OwnedVal>=[sql_int(group),sql_int(if idle==0 {std.i64.MAX} else {now-idle}),sql_text(stream_bound(a,false)?),sql_text(stream_bound(b,true)?)]
+    if n==i+4 { sql.push(" AND owner=?")
+        args.push(sql_text(key_arg(r,i+3)?)) }
+    sql.push(" ORDER BY sort_id LIMIT ?")
+    args.push(sql_int(max))
+    let data=read_db(mut db,sql,args)?
+    let out=reply_array(data.len())
+    for row in data.rows {
+        out.push_str("*4\r\n")
+        append_bulk(mut out,cell_text(row.vals[0]))
+        append_bulk(mut out,cell_text(row.vals[1]))
+        out.push_bytes(reply_num(std.num.max(0,now-cell_int(row.vals[2]))))
+        out.push_bytes(reply_num(cell_int(row.vals[3])))
+        if out.len()>MAX_OBJECT { fail redis_fault("response exceeds 64 MiB, use a lower count") }
+    }
+    out
+}
+priv fn pending_delete(mut db:bsqlite.Database,group:i64,sort:str) -> i64 needs { std.sys.Fs } fails { Fault } {
+    write_db(mut db,"DELETE FROM stream_pending WHERE group_id=? AND sort_id=?",[sql_int(group),sql_text(sort)])?
+}
+priv fn pending_command(mut db:bsqlite.Database,r:Command,key:str,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let name=key_arg(r,2)?
+    let group=find_group(mut db,key,name)?
+    if r.op=="xack" {
+        if group.id==0 { return reply_num(0) }
+        let count:i64=0
+        for i in 3..r.args.len() {
+            let sort=stream_sort_id(stream_id(arg(r,i))?)
+            if r.expected_owner.is_empty() {
+                count+=pending_delete(mut db,group.id,sort)?
+            } else {
+                count+=write_db(mut db,"DELETE FROM stream_pending WHERE group_id=? AND sort_id=? AND owner=?",[sql_int(group.id),sql_text(sort),sql_text(r.expected_owner)])?
+            }
+        }
+        if count>0 { touch_key(mut db,key)? }
+        return reply_num(count)
+    }
+    if group.id==0 { fail no_group() }
+    if r.op=="xpending" {
+        if r.args.len()==3 { return pending_summary(mut db,group.id)? }
+        return pending_range(mut db,r,group.id,now)?
+    }
+    claim_work(mut db,r,key,group,now)?
+}

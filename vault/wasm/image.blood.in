@@ -1,0 +1,13 @@
+namespace bsqlite
+
+// Narrow adapter over bsqlite's own private-volume exporter. Export is only
+// valid after COMMIT. There is no file handle or host filesystem in the tab.
+pub fn Database.append_workbook_image(mut db:Database,mut out:std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
+    let empty:[u8;0]=[]
+    let n=export_volume(mut db,mut empty)?
+    if n>33554432 { fail Error.ResourceLimit }
+    let start=out.len()
+    out.resize(start+n,0)
+    let actual=export_volume(mut db,mut out.slice_mut(start,start+n))?
+    if n!=actual { fail Error.Corrupt }
+}

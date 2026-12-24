@@ -1,0 +1,161 @@
+namespace vault
+
+// A bounded reader for the small, fixed S3 control documents. It does not
+// accept document type declarations, external entities or arbitrary nesting.
+priv struct XmlInput { text:str, at:u64=0 }
+priv fn invalid_xml() -> Fault {
+    Fault {kind:"MalformedXML",detail:"The request does not match the expected S3 XML format."}
+}
+priv fn xml_unescape(text:str) -> str fails { Fault } {
+    if !text.contains("&") { return text.clone() }
+    let parts=text.split("&")
+    let out=parts[0].clone()
+    for i in 1..parts.len() {
+        let end=parts[i].find(";") ?? { fail invalid_xml() }
+        let name=parts[i][..end].clone()
+        if name=="amp" { out.push("&") }
+        else if name=="lt" { out.push("<") }
+        else if name=="gt" { out.push(">") }
+        else if name=="quot" { out.push("\"") }
+        else if name=="apos" { out.push("'") }
+        else if name.starts_with("#") {
+            let hex=name.starts_with("#x")
+            let offset:u64=if hex {2} else {1}
+            let code=std.num.parse_u64_radix(name[offset..].clone(),if hex {16} else {10}) ?? { fail invalid_xml() }
+            if code==0 || code>1114111 || (code>=55296 && code<=57343) { fail invalid_xml() }
+            std.text.push_scalar(mut out,code.to_u32())
+        } else { fail invalid_xml() }
+        out.push(parts[i][end+1..].clone())
+    }
+    out
+}
+priv fn xml_space(mut src:XmlInput) {
+    while src.at<src.text.len() {
+        let c=src.text.byte(src.at)
+        if c!=32 && c!=10 && c!=13 && c!=9 { break }
+        src.at+=1
+    }
+}
+priv fn xml_tag(mut src:XmlInput) -> str fails { Fault } {
+    xml_space(mut src)
+    if src.at>=src.text.len() || src.text.byte(src.at)!=60 { fail invalid_xml() }
+    let start=src.at+1
+    let end=std.bytes.find(src.text,start,src.text.len(),">")
+    if end>=src.text.len() || end-start>1024 { fail invalid_xml() }
+    let tag=src.text[start..end].clone().trim()
+    if tag.is_empty() || tag.contains("<") { fail invalid_xml() }
+    src.at=end+1
+    tag
+}
+priv fn expect_tag(mut src:XmlInput,name:str) fails { Fault } {
+    if xml_tag(mut src)?!=name { fail invalid_xml() }
+}
+priv fn xml_value(mut src:XmlInput,name:str) -> str fails { Fault } {
+    let end=std.bytes.find(src.text,src.at,src.text.len(),"<")
+    if end>=src.text.len() || end-src.at>8192 { fail invalid_xml() }
+    let value=xml_unescape(src.text[src.at..end].clone())?
+    src.at=end
+    expect_tag(mut src,"/$name")?
+    value
+}
+priv fn xml_open(body:[u8],name:str) -> XmlInput fails { Fault } {
+    if body.len>2097152 { fail invalid_xml() }
+    let src=XmlInput {text:std.text.from_utf8_slice(body) ?? { fail invalid_xml() }}
+    let tag=xml_tag(mut src)?
+    if tag.starts_with("?xml ") && tag.ends_with("?") { tag=xml_tag(mut src)? }
+    if tag!=name && !tag.starts_with("$name xmlns=") { fail invalid_xml() }
+    src
+}
+priv fn xml_end(mut src:XmlInput) fails { Fault } {
+    xml_space(mut src)
+    if src.at!=src.text.len() { fail invalid_xml() }
+}
+priv fn version_setting(body:[u8]) -> str fails { Fault } {
+    let src=xml_open(body,"VersioningConfiguration")?
+    expect_tag(mut src,"Status")?
+    let value=xml_value(mut src,"Status")?
+    expect_tag(mut src,"/VersioningConfiguration")?
+    xml_end(mut src)?
+    if value!="Enabled" && value!="Suspended" { fail invalid_xml() }
+    value
+}
+
+priv struct DeleteItem { key:str,version:str="" }
+priv struct DeleteBatch { keys:Vec<DeleteItem>=[],quiet:bool=false }
+priv fn read_deletes(body:[u8]) -> DeleteBatch fails { Fault } {
+    let src=xml_open(body,"Delete")?
+    let batch=DeleteBatch {}
+    while true {
+        let tag=xml_tag(mut src)?
+        if tag=="/Delete" { break }
+        if tag=="Quiet" {
+            let value=xml_value(mut src,tag)?
+            if value!="true" && value!="false" { fail invalid_xml() }
+            batch.quiet=value=="true"
+            continue
+        }
+        if tag!="Object" || batch.keys.len()>=1000 { fail invalid_xml() }
+        expect_tag(mut src,"Key")?
+        let key=xml_value(mut src,"Key")?
+        check_key(key)?
+        if key.is_empty() { fail invalid_xml() }
+        let version=""
+        let close=xml_tag(mut src)?
+        if close=="VersionId" {
+            version=xml_value(mut src,close)?
+            if version.is_empty() { fail invalid_xml() }
+            close=xml_tag(mut src)?
+        }
+        if close!="/Object" { fail invalid_xml() }
+        batch.keys.push(DeleteItem {key,version})
+    }
+    xml_end(mut src)?
+    if batch.keys.is_empty() { fail invalid_xml() }
+    batch
+}
+
+priv struct PartEntry { number:i64, etag:str,algorithm:str,checksum:str }
+priv fn read_manifest(body:[u8]) -> Vec<PartEntry> fails { Fault } {
+    let src=xml_open(body,"CompleteMultipartUpload")?
+    let manifest:Vec<PartEntry>=[]
+    let last:i64=0
+    while true {
+        let tag=xml_tag(mut src)?
+        if tag=="/CompleteMultipartUpload" { break }
+        if tag!="Part" || manifest.len()>=10000 { fail invalid_xml() }
+        let number:i64=0
+        let etag=""
+        let algorithm=""
+        let checksum=""
+        while true {
+            let field=xml_tag(mut src)?
+            if field=="/Part" { break }
+            let val=xml_value(mut src,field)?
+            if field=="PartNumber" && number==0 {
+                number=std.num.parse_i64(val) ?? { fail invalid_xml() }
+            } else if field=="ETag" && etag.is_empty() {
+                etag=val
+            } else if field.starts_with("Checksum") && algorithm.is_empty() {
+                algorithm=field[8..].clone()
+                if val.is_empty() || !checksum_known(algorithm) { fail invalid_xml() }
+                checksum=val
+            } else { fail invalid_xml() }
+        }
+        if number<=0 || number>10000 || etag.is_empty() { fail invalid_xml() }
+        if number<=last { fail Fault {kind:"InvalidPartOrder",detail:"List parts in ascending order."} }
+        last=number
+        manifest.push(PartEntry {number,etag,algorithm,checksum})
+    }
+    xml_end(mut src)?
+    if manifest.is_empty() { fail invalid_xml() }
+    manifest
+}
+
+test "bounded S3 control documents and XML escaping" {
+    assert version_setting(r#"<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>Enabled</Status></VersioningConfiguration>"#)?=="Enabled"
+    let batch=read_deletes("<Delete><Object><Key> &amp;a&#x1F40E;&#10;</Key></Object><Quiet>true</Quiet></Delete>")?
+    assert batch.quiet
+    assert batch.keys[0].key==" &a🐎\n"
+    assert !(try read_deletes("<Delete><Object><Key>bird</Key></Object>")).is_ok()
+    assert !(try read_manifest("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>")).is_ok()
+}

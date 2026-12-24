@@ -1,0 +1,56 @@
+namespace film
+
+// After hours. Each time is a frame on the 30 fps edit clock.
+// Switch bottoms line up with the Foley peaks, including the three whispered letters.
+priv fn press(frame: u64, bottom: u64) -> f32 {
+    if frame + 5 < bottom { return 0.0 }
+    if frame < bottom {
+        let t = timeline.frame_to_ns(frame+5-bottom,30)
+        motion.curve_window(t,0,timeline.frame_to_ns(5,30),.Smoothstep)
+    } else {
+        let t = timeline.frame_to_ns(frame-bottom,30)
+        motion.sample(motion.Spring { duration:0.48, bounce:0.13 },1.0,0.0,0.0,t.to_f32()/1e9).x
+    }
+}
+
+priv fn lens(frame: u64, first: u64, end: u64, shot: u64) -> str {
+    let t = timeline.frame_to_ns(frame - first, 30)
+    let duration = timeline.frame_to_ns(end - first, 30)
+    let linear = motion.curve_window(t,0,duration,.Linear)
+    let ease = motion.curve_window(t,0,duration,.Smoothstep)
+    let travel = 0.31*linear + 0.69*ease
+    let drift = 0.18 + 0.76*travel
+    let reveal = motion.curve_window(t,0,timeline.ms(1100),.Smoothstep)
+    let entrance = motion.curve_window(t,0,timeline.ms(430),.Smoothstep)
+    let depart = motion.curve_window(t,duration - timeline.ms(350),timeline.ms(350),.Smoothstep)
+    let settle = motion.curve_window(t,0,timeline.ms(820),.CubicOut)
+    let a = press(frame,337) + press(frame,738)
+    let b = press(frame,93) + press(frame,228) + press(frame,768)
+    let c = press(frame,801) + press(frame,975)
+    let tick = timeline.frame_to_ns(frame,30)
+    let total = motion.curve_window(tick,timeline.ms(15850),timeline.ms(650),.Smoothstep)
+    let chart = motion.curve_window(tick,timeline.ms(21080),timeline.ms(920),.Smoothstep)
+    "$frame $shot $travel $drift $reveal $entrance $depart $settle $a $b $c $total $chart"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let cuts: Vec<u64> = [0,106,162,236,327,456,624,693,816,878,910,966,1038,1104]
+        let shots: Vec<u64> = [0,2,1,4,5,6,7,8,9,10,11,12,13]
+        for i in 0..shots.len() {
+            for f in cuts[i]..cuts[i+1] {
+                let row = lens(f,cuts[i],cuts[i+1],shots[i])
+                try { std.sys.Stdio.write_out("$row\n")? } catch { std.sys.IoError { .. } => { return 1 } }
+            }
+        }
+        0
+    }
+}
+test "each key returns before the next letter" {
+    assert press(731,738) == 0.0
+    assert press(738,738) == 1.0
+    assert press(763,738).abs() < 0.001
+}
+test "the edit fits the 36.8 second mix" {
+    assert timeline.frame_to_ns(1104,30) == timeline.ms(36800)
+}

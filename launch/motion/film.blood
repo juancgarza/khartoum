@@ -1,0 +1,50 @@
+namespace film
+
+// The cut, camera envelopes, key travel and changeovers all live on the same 30 fps clock.
+priv fn lens(frame: u64, first: u64, end: u64, shot: u64) -> str {
+    let t = timeline.frame_to_ns(frame - first, 30)
+    let duration = timeline.frame_to_ns(end - first, 30)
+    let progress = motion.curve_window(t,0,duration,.Linear)
+    let drift = motion.curve_window(t,0,duration,.QuadOut)
+    let reveal = motion.snap_window(t,0,timeline.ms(640))
+    let shift = motion.whip_window(t,timeline.ms(160),timeline.ms(650))
+    let depart = motion.curve_window(t,duration - timeline.ms(290),timeline.ms(290),.QuartInOut)
+    let pulse = motion.sample(motion.Spring { duration:0.51, bounce:0.32 },0.0,0.0,1.0,t.to_f32()/1e9).x
+    let a = press(t,160)
+    let b = press(t,470)
+    let c = press(t,740)
+    let tick = timeline.frame_to_ns(frame,30)
+    let total = motion.snap_window(tick,timeline.ms(10800),timeline.ms(540))
+    let chart = motion.curve_window(tick,timeline.ms(12620),timeline.ms(640),.QuartOut)
+    "$frame $shot $progress $drift $reveal $shift $depart $pulse $a $b $c $total $chart"
+}
+
+priv fn press(t: u64, onset: u64) -> f32 {
+    if t < timeline.ms(onset) { return 0.0 }
+    let local = t - timeline.ms(onset)
+    if local < timeline.ms(75) { return motion.curve_window(local,0,timeline.ms(75),.QuadInOut) }
+    motion.sample(motion.Spring { duration:0.32, bounce:0.36 },1.0,0.0,0.0,(local-timeline.ms(75)).to_f32()/1e9).x
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let cuts: Vec<u64> = [0,34,89,148,183,232,278,371,420,464,526,566,624,665,744]
+        for i in 0..cuts.len()-1 {
+            for f in cuts[i]..cuts[i+1] {
+                let row = lens(f,cuts[i],cuts[i+1],i)
+                try { std.sys.Stdio.write_out("$row\n")? } catch { std.sys.IoError { .. } => { return 1 } }
+            }
+        }
+        0
+    }
+}
+
+test "a key bottoms out and springs back" {
+    assert press(0,100) == 0.0
+    assert press(timeline.ms(175),100) == 1.0
+    assert press(timeline.ms(880),100).abs() < 0.001
+}
+
+test "one second spans thirty frames" {
+    assert timeline.frame_to_ns(30,30) == timeline.ms(1000)
+}

@@ -1,0 +1,112 @@
+namespace vault
+
+// The content-addressed store always verifies SHA-256. This is separate from
+// a client-selected S3 checksum, which can also describe a multipart layout.
+priv struct S3Checksum {
+    algorithm:str="",
+    kind:str="FULL_OBJECT",
+    value:str="",
+}
+priv struct StoredPart { number:i64, size:i64, checksum:str }
+priv fn nvme_table() -> [u64;256] {
+    let table:[u64;256]=[0u64;256]
+    for i in 0u64..256u64 {
+        let v=i
+        for _ in 0..8 {
+            v=if (v & 1)!=0 { (v>>1)^0x9a6c9329ac4bc9b5u64 } else { v>>1 }
+        }
+        table[i]=v
+    }
+    table
+}
+priv const NVME:[u64;256]=nvme_table()
+priv fn nvme_crc(data:[u8]) -> u64 {
+    let n=std.u64.MAX
+    for c in data { n=(n>>8)^NVME[(n^c.to_u64())&255] }
+    ~n
+}
+priv fn checksum_bytes(algorithm:str,data:[u8]) -> Vec<u8> fails { Fault } {
+    let bytes:Vec<u8>=[]
+    match algorithm {
+        "SHA256" => bytes.push_bytes(std.crypto.sha256(data)),
+        "SHA1" => bytes.push_bytes(std.crypto.sha1(data)),
+        "SHA512" => bytes.push_bytes(std.crypto.sha512(data)),
+        "MD5" => bytes.push_bytes(std.crypto.md5(data)),
+        "CRC32" => bytes.push_u32_be(std.hash.crc32(data)),
+        "CRC32C" => bytes.push_u32_be(std.hash.crc32c(data)),
+        "CRC64NVME" => bytes.push_u64_be(nvme_crc(data)),
+        _ => { fail bad_argument("Unsupported checksum algorithm.") },
+    }
+    bytes
+}
+priv fn checksum_value(algorithm:str,data:[u8]) -> str fails { Fault } {
+    std.enc.base64_str(checksum_bytes(algorithm,data)?,.Standard)
+}
+priv fn checksum_known(algorithm:str) -> bool {
+    match algorithm {
+        "CRC32"|"CRC32C"|"CRC64NVME"|"SHA1"|"SHA256"|"SHA512"|"MD5" => true,
+        _ => false,
+    }
+}
+priv fn checksum_header(algorithm:str) -> str { "x-amz-checksum-${lower(algorithm)}" }
+priv fn digest_mismatch() -> Fault { Fault {kind:"BadDigest",detail:"The supplied checksum did not match the object."} }
+priv fn checksum_requested(req:Http) -> str fails { Fault } {
+    let algorithm=header(req,"x-amz-checksum-algorithm")
+    let sdk=header(req,"x-amz-sdk-checksum-algorithm")
+    if algorithm.is_empty() { algorithm=sdk.clone() }
+    if !sdk.is_empty() && algorithm!=sdk { fail bad_argument("Conflicting checksum algorithms.") }
+    for key in req.headers.keys() {
+        if !key.starts_with("x-amz-checksum-") || key=="x-amz-checksum-algorithm" || key=="x-amz-checksum-type" || key=="x-amz-checksum-mode" { continue }
+        let requested=std.text.ascii_upper_str(key[15..].clone())
+        if requested.is_empty() || (!algorithm.is_empty() && algorithm!=requested) { fail bad_argument("Conflicting checksum algorithms.") }
+        algorithm=requested
+    }
+    if !algorithm.is_empty() && !checksum_known(algorithm) { fail bad_argument("Unsupported checksum algorithm.") }
+    algorithm
+}
+priv fn checksum_for(algorithm:str,data:[u8],digest:str) -> S3Checksum fails { Fault } {
+    if algorithm.is_empty() || algorithm=="SHA256" { return digest_sum(digest)? }
+    S3Checksum {algorithm:algorithm.clone(),value:checksum_value(algorithm,data)?}
+}
+priv fn digest_sum(digest:str) -> S3Checksum fails { Fault } {
+    let bytes=std.enc.hex_decode_vec(digest) ?? { fail io_fault() }
+    S3Checksum {algorithm:"SHA256",value:std.enc.base64_str(bytes,.Standard)}
+}
+priv fn checksum_headers(sum:S3Checksum) -> str {
+    if sum.algorithm.is_empty() { return "" }
+    let headers="${checksum_header(sum.algorithm)}: ${sum.value}\r\n"
+    if !sum.kind.is_empty() { headers.push("x-amz-checksum-type: ${sum.kind}\r\n") }
+    headers
+}
+priv fn checksum_xml(sum:S3Checksum) -> str {
+    if sum.algorithm.is_empty() { return "" }
+    let out="<Checksum${sum.algorithm}>${sum.value}</Checksum${sum.algorithm}>"
+    if !sum.kind.is_empty() { out.push("<ChecksumType>${sum.kind}</ChecksumType>") }
+    out
+}
+priv fn store_sums(mut db:bsqlite.Database,id:i64,obj:S3Object) needs {std.sys.Fs} fails { Fault } {
+    if obj.deleted || obj.sum.algorithm.is_empty() { return }
+    let sql="INSERT INTO checksums(version,part,bytes,algorithm,kind,value) VALUES(?,?,?,?,?,?)"
+    let _=write_db(mut db,sql,[sql_int(id),sql_int(0),sql_int(obj.size),sql_text(obj.sum.algorithm),sql_text(obj.sum.kind),sql_text(obj.sum.value)])?
+    for part in obj.parts {
+        let _=write_db(mut db,sql,[sql_int(id),sql_int(part.number),sql_int(part.size),sql_text(obj.sum.algorithm),sql_text(""),sql_text(part.checksum)])?
+    }
+}
+priv fn object_sum(mut db:bsqlite.Database,obj:S3Object) -> S3Checksum needs {std.sys.Fs} fails { Fault } {
+    let rows=read_db(mut db,"SELECT algorithm,kind,value FROM checksums WHERE version=? AND part=0",[sql_int(obj.id)])?
+    if rows.is_empty() { return digest_sum(obj.digest)? }
+    let row=rows.rows[0]
+    S3Checksum {algorithm:cell_text(row.vals[0]),kind:cell_text(row.vals[1]),value:cell_text(row.vals[2])}
+}
+priv fn object_parts(mut db:bsqlite.Database,obj:S3Object) -> Vec<StoredPart> needs {std.sys.Fs} fails { Fault } {
+    let parts:Vec<StoredPart>=[]
+    if !obj.etag.contains("-") { return parts }
+    let rows=read_db(mut db,"SELECT part,bytes,value FROM checksums WHERE version=? AND part>0 ORDER BY part",[sql_int(obj.id)])?
+    for row in rows.rows { parts.push(StoredPart {number:cell_int(row.vals[0]),size:cell_int(row.vals[1]),checksum:cell_text(row.vals[2])}) }
+    parts
+}
+
+test "CRC64 NVME uses the published check value and network byte order" {
+    assert nvme_crc("123456789")==0xae8b14860a799888u64
+    assert checksum_value("CRC64NVME","123456789")?=="rosUhgp5mIg="
+}

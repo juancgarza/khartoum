@@ -1,0 +1,67 @@
+namespace vault
+
+priv fn bad_part_range() -> Fault {
+    Fault { status:416, kind:"InvalidPartNumber", detail:"The selected part does not exist." }
+}
+priv fn part_slice(parts:Vec<StoredPart>,obj:S3Object,number:i64,mut checksum:S3Checksum) -> Slice fails { Fault } {
+    if parts.is_empty() {
+        if obj.etag.contains("-") { fail select_unsupported("Part boundaries are unavailable for this older upload.") }
+        if number!=1 { fail bad_part_range() }
+        return Slice {start:0,end:obj.size.to_u64()}
+    }
+    let offset:u64=0
+    for part in parts {
+        let n=part.size.to_u64()
+        if offset+n>obj.size.to_u64() { fail io_fault() }
+        if part.number==number {
+            checksum.value=part.checksum.clone()
+            checksum.kind=""
+            return Slice {start:offset,end:offset+n}
+        }
+        offset+=n
+    }
+    fail bad_part_range()
+}
+priv fn attribute_parts(req:Http,parts:Vec<StoredPart>,sum:S3Checksum) -> str fails { Fault } {
+    let limit:u64=1000
+    let marker:i64=0
+    if req.headers.contains("x-amz-max-parts") { limit=std.num.parse_u64(header(req,"x-amz-max-parts")) ?? 0 }
+    if req.headers.contains("x-amz-part-number-marker") { marker=std.num.parse_i64(header(req,"x-amz-part-number-marker")) ?? -1 }
+    if limit<1 || limit>1000 || marker<0 || marker>10000 { fail bad_argument("Invalid part marker or limit.") }
+    let out="<ObjectParts><PartsCount>${parts.len()}</PartsCount><PartNumberMarker>$marker</PartNumberMarker><MaxParts>$limit</MaxParts>"
+    let more=false
+    let last:i64=0
+    let count:u64=0
+    for part in parts {
+        if part.number<=marker { continue }
+        if count>=limit { more=true; break }
+        let digest=S3Checksum {algorithm:sum.algorithm.clone(),kind:"",value:part.checksum.clone()}
+        out.push("<Part><PartNumber>${part.number}</PartNumber><Size>${part.size}</Size>${checksum_xml(digest)}</Part>")
+        count+=1
+        last=part.number
+    }
+    if more { out.push("<NextPartNumberMarker>$last</NextPartNumberMarker>") }
+    out.push("<IsTruncated>$more</IsTruncated></ObjectParts>")
+    out
+}
+priv fn get_attributes(mut db:bsqlite.Database,req:Http,obj:S3Object,headers:str) -> Response needs {std.sys.Fs} fails { Fault } {
+    let names=header(req,"x-amz-object-attributes").split(",")
+    let out=""
+    let sum=object_sum(mut db,obj)?
+    let seen:Set<str>=Set.new()
+    for text in names {
+        let name=lower(text.trim())
+        if !seen.insert(name.clone()) { continue }
+        if name=="etag" { out.push("<ETag>${obj.etag}</ETag>") }
+        else if name=="checksum" { out.push("<Checksum>${checksum_xml(sum)}</Checksum>") }
+        else if name=="objectsize" { out.push("<ObjectSize>${obj.size}</ObjectSize>") }
+        else if name=="storageclass" { out.push("<StorageClass>STANDARD</StorageClass>") }
+        else if name=="objectparts" {
+            let parts=object_parts(mut db,obj)?
+            if !parts.is_empty() { out.push(attribute_parts(req,parts,sum)?) }
+        } else { fail bad_argument("Specify ETag, Checksum, ObjectParts, StorageClass or ObjectSize.") }
+    }
+    let result=xml_response("GetObjectAttributesOutput",out)
+    result.headers=headers.clone()
+    result
+}

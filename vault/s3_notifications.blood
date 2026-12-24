@@ -1,0 +1,162 @@
+namespace vault
+
+// The Queue ARN is a local routing name, never a URL or an AWS destination.
+// Only an explicit "local" ARN is accepted. Events go to Redis s3:<queue>
+// inside the very same transaction as the object and its audit record.
+priv const LOCAL_QUEUE: str = "arn:aws:sqs:local:000000000000:"
+
+priv struct EventRule {
+    name: str = "",
+    queue: str = "",
+    events: Vec<str> = [],
+    prefix: str = "",
+    suffix: str = "",
+}
+priv fn supported_event(event:str) -> bool {
+    match event {
+        "s3:ObjectCreated:*"|"s3:ObjectCreated:Put"|"s3:ObjectCreated:Copy"|"s3:ObjectCreated:CompleteMultipartUpload" => true,
+        "s3:ObjectRemoved:*"|"s3:ObjectRemoved:Delete"|"s3:ObjectRemoved:DeleteMarkerCreated" => true,
+        "s3:ObjectTagging:*"|"s3:ObjectTagging:Put"|"s3:ObjectTagging:Delete" => true,
+        _ => false,
+    }
+}
+priv fn queue_name(arn:str) -> str fails { Fault } {
+    let error=bad_argument("Use a local stream destination arn:aws:sqs:local:000000000000:NAME.")
+    if !arn.starts_with(LOCAL_QUEUE) { fail error }
+    let name=arn[LOCAL_QUEUE.len()..].clone()
+    if !valid(name) || name.len()>80 || name.contains("/") || name.contains(":") { fail error }
+    name
+}
+priv fn read_filter(mut src:XmlInput,mut rule:EventRule) fails { Fault } {
+    expect_tag(mut src,"S3Key")?
+    while true {
+        let tag=xml_tag(mut src)?
+        if tag=="/S3Key" { break }
+        if tag!="FilterRule" { fail invalid_xml() }
+        let name=""
+        let text=""
+        for _ in 0..2 {
+            let field=xml_tag(mut src)?
+            if field=="Name" { name=xml_value(mut src,field)? }
+            else if field=="Value" { text=xml_value(mut src,field)? }
+            else { fail invalid_xml() }
+        }
+        expect_tag(mut src,"/FilterRule")?
+        if text.is_empty() || text.contains("*") { fail bad_argument("Filters need a literal prefix or suffix.") }
+        let value=decoded(text.replace("+"," "))?
+        check_key(value)?
+        if name=="prefix" && rule.prefix.is_empty() { rule.prefix=value }
+        else if name=="suffix" && rule.suffix.is_empty() { rule.suffix=value }
+        else { fail bad_argument("Use at most one prefix and one suffix.") }
+    }
+    expect_tag(mut src,"/Filter")?
+}
+priv fn read_rule(mut src:XmlInput,index:u64) -> EventRule fails { Fault } {
+    let rule=EventRule {}
+    let filters=false
+    let events:Set<str>=Set.new()
+    while true {
+        let field=xml_tag(mut src)?
+        if field=="/QueueConfiguration" { break }
+        if field=="Id" && rule.name.is_empty() {
+            rule.name=xml_value(mut src,field)?
+            if rule.name.is_empty() || rule.name.len()>255 || !safe_header(rule.name) { fail bad_argument("Invalid notification ID.") }
+        } else if field=="Queue" && rule.queue.is_empty() {
+            rule.queue=queue_name(xml_value(mut src,field)?)?
+        } else if field=="Event" {
+            let event=xml_value(mut src,field)?
+            if !supported_event(event) || !events.insert(event.clone()) { fail bad_argument("Unsupported or duplicate notification event.") }
+            rule.events.push(event)
+        } else if field=="Filter" && !filters {
+            filters=true
+            read_filter(mut src,mut rule)?
+        } else { fail invalid_xml() }
+    }
+    if rule.name.is_empty() { rule.name="local-$index" }
+    if rule.events.is_empty() || rule.queue.is_empty() { fail invalid_xml() }
+    rule
+}
+priv fn event_document(body:[u8]) -> Vec<EventRule> fails { Fault } {
+    if body.len>2097152 { fail invalid_xml() }
+    let src=XmlInput {text:std.text.from_utf8_slice(body) ?? { fail invalid_xml() }}
+    let root=xml_tag(mut src)?
+    if root.starts_with("?xml ") && root.ends_with("?") { root=xml_tag(mut src)? }
+    let rules:Vec<EventRule>=[]
+    let names:Set<str>=Set.new()
+    if root!="NotificationConfiguration" && root!="NotificationConfiguration/" && root!="NotificationConfiguration /" && !root.starts_with("NotificationConfiguration xmlns=") { fail invalid_xml() }
+    if !root.ends_with("/") {
+        while true {
+            let tag=xml_tag(mut src)?
+            if tag=="/NotificationConfiguration" { break }
+            if tag!="QueueConfiguration" { fail bad_argument("Vault delivers notifications to local Redis streams only.") }
+            if rules.len()>=16 { fail bad_argument("Use up to 16 notification rules per bucket.") }
+            let rule=read_rule(mut src,rules.len()+1)?
+            if !names.insert(rule.name.clone()) { fail bad_argument("Notification IDs must be unique.") }
+            rules.push(rule)
+        }
+    }
+    xml_end(mut src)?
+    rules
+}
+priv fn bucket_rules(mut db:bsqlite.Database,bucket:str) -> Vec<EventRule> needs { std.sys.Fs } fails { Fault } {
+    let rows=read_db(mut db,"SELECT name,queue,events,prefix,suffix FROM notifications WHERE bucket=? ORDER BY position",[sql_text(bucket)])?
+    let rules:Vec<EventRule>=[]
+    for row in rows.rows {
+        rules.push(EventRule { name:cell_text(row.vals[0]),queue:cell_text(row.vals[1]),events:cell_text(row.vals[2]).split(" "),
+            prefix:cell_text(row.vals[3]),suffix:cell_text(row.vals[4]) })
+    }
+    rules
+}
+priv fn filters_xml(name:str,value:str) -> str {
+    if value.is_empty() { return "" }
+    "<FilterRule><Name>$name</Name><Value>${xml(encoded(value))}</Value></FilterRule>"
+}
+priv fn rules_xml(rules:Vec<EventRule>) -> Response {
+    let out=""
+    for rule in rules {
+        out.push("<QueueConfiguration><Id>${xml(rule.name)}</Id><Queue>$LOCAL_QUEUE${rule.queue}</Queue>")
+        for event in rule.events { out.push("<Event>$event</Event>") }
+        if !rule.prefix.is_empty() || !rule.suffix.is_empty() {
+            out.push("<Filter><S3Key>")
+            out.push(filters_xml("prefix",rule.prefix))
+            out.push(filters_xml("suffix",rule.suffix))
+            out.push("</S3Key></Filter>")
+        }
+        out.push("</QueueConfiguration>")
+    }
+    xml_response("NotificationConfiguration",out)
+}
+priv fn event_destination(mut db:bsqlite.Database,key:str) -> KeyInfo needs { std.sys.Fs } fails { Fault } {
+    let info=key_info(mut db,key)?
+    if !info.kind.is_empty() && info.kind!="stream" {
+        fail Fault {status:409,kind:"InvalidDestination",detail:"Notification destination $key exists and is not a stream."}
+    }
+    info
+}
+priv fn bucket_notifications(mut db:bsqlite.Database,req:Http,bucket:str,body:[u8]) -> Response needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    if req.method=="GET" { return rules_xml(bucket_rules(mut db,bucket)?) }
+    let rules=event_document(body)?
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    expire_due(mut db,millis_now())?
+    let _=write_db(mut db,"DELETE FROM notifications WHERE bucket=?",[sql_text(bucket)])?
+    let position:i64=0
+    for rule in rules {
+        let _=event_destination(mut db,"s3:${rule.queue}")?
+        let _=write_db(mut db,"INSERT INTO notifications(bucket,position,name,queue,events,prefix,suffix) VALUES(?,?,?,?,?,?,?)",
+            [sql_text(bucket),sql_int(position),sql_text(rule.name),sql_text(rule.queue),sql_text(std.text.join(rule.events," ")),sql_text(rule.prefix),sql_text(rule.suffix)])?
+        position+=1
+    }
+    record(mut db,"PutBucketNotification",S3Object {bucket:bucket.clone(),key:""},"")?
+    script(mut db,"COMMIT")?
+    Response {}
+}
+
+test "notification rules accept only local streams and literal filters" {
+    let src="<NotificationConfiguration><QueueConfiguration><Id>races</Id><Queue>arn:aws:sqs:local:000000000000:barn</Queue><Event>s3:ObjectCreated:*</Event><Filter><S3Key><FilterRule><Name>prefix</Name><Value>foo+bar%2F</Value></FilterRule></S3Key></Filter></QueueConfiguration></NotificationConfiguration>"
+    let rules=event_document(src)?
+    assert rules.len()==1 && rules[0].prefix=="foo bar/" && rules[0].queue=="barn"
+    assert event_document("<NotificationConfiguration />")?.is_empty()
+    assert (try event_document(src.replace(":local:",":us-east-1:"))) is .Err(_)
+    assert (try event_document(src.replace("s3:ObjectCreated:*","unknown"))) is .Err(_)
+}

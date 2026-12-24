@@ -1,0 +1,159 @@
+namespace vault
+
+// Extended-query parameters. Unknown textual parameters use TEXT and keep
+// their exact spelling. The database applies the target column's affinity.
+priv struct PgPrepared {
+    query: PgSql,
+    types: Vec<u32>,
+}
+priv struct PgPortal {
+    call: PgCall,
+    size: u64,
+    epoch: u64,
+    started: bool = false,
+    pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn pg_type_fault() -> Fault {
+    Fault { kind: "22P02", detail: "Invalid input for this PostgreSQL parameter type." }
+}
+priv fn pg_parameter(oid: u32, binary: bool, bytes: [u8]) -> bsqlite.OwnedVal fails { Fault } {
+    if binary {
+        if oid == 0 || oid == PG_BLOB { return sql_bytes(bytes) }
+        if oid == 16 && bytes.len == 1 && bytes[0] < 2 { return sql_int(bytes[0].to_i64()) }
+        if oid == 21 && bytes.len == 2 { return sql_int(std.bytes.load_i16_be(bytes, 0).to_i64()) }
+        if oid == 23 && bytes.len == 4 { return sql_int(std.bytes.load_i32_be(bytes, 0).to_i64()) }
+        if oid == PG_INT && bytes.len == 8 { return sql_int(std.bytes.load_i64_be(bytes, 0)) }
+        if oid == 700 && bytes.len == 4 {
+            let value = std.f32.from_bits(std.bytes.load_u32_be(bytes, 0)).to_f64()
+            if !std.f64.is_finite(value) { fail pg_type_fault() }
+            return bsqlite.OwnedVal.Real(value)
+        }
+        if oid == PG_FLOAT && bytes.len == 8 {
+            let value = std.f64.from_bits(std.bytes.load_u64_be(bytes, 0))
+            if !std.f64.is_finite(value) { fail pg_type_fault() }
+            return bsqlite.OwnedVal.Real(value)
+        }
+        if oid != PG_TEXT && oid != 1043 && oid != 1042 && oid != 19 { fail pg_unsupported() }
+    }
+    let text = std.text.from_utf8_slice(bytes) ?? { fail pg_type_fault() }
+    if text.contains("\x00") { fail pg_type_fault() }
+    if oid == PG_BLOB {
+        if !text.starts_with("\\x") { fail pg_type_fault() }
+        return bsqlite.OwnedVal.Blob(std.enc.hex_decode_vec(text[2..].clone()) ?? { fail pg_type_fault() })
+    }
+    if oid == 16 {
+        let flag = lower(text)
+        if flag == "t" || flag == "true" || flag == "1" { return sql_int(1) }
+        if flag == "f" || flag == "false" || flag == "0" { return sql_int(0) }
+        fail pg_type_fault()
+    }
+    if oid == PG_INT || oid == 23 || oid == 21 {
+        let n = std.num.parse_i64(text) ?? { fail pg_type_fault() }
+        if oid == 23 && (n < -2147483648 || n > 2147483647) { fail pg_type_fault() }
+        if oid == 21 && (n < -32768 || n > 32767) { fail pg_type_fault() }
+        return sql_int(n)
+    }
+    if oid == PG_FLOAT || oid == 700 {
+        let n = std.num.parse_f64(text) ?? { fail pg_type_fault() }
+        if !std.f64.is_finite(n) { fail pg_type_fault() }
+        return bsqlite.OwnedVal.Real(n)
+    }
+    sql_text(text)
+}
+
+priv fn pg_word16(body: [u8], mut pos: u64) -> u16 fails { Fault } {
+    if pos+2 > body.len { fail pg_bad_frame() }
+    let value = std.bytes.load_u16_be(body, pos)
+    pos += 2
+    value
+}
+priv fn pg_word32(body: [u8], mut pos: u64) -> u32 fails { Fault } {
+    if pos+4 > body.len { fail pg_bad_frame() }
+    let value = std.bytes.load_u32_be(body, pos)
+    pos += 4
+    value
+}
+priv fn pg_identifier(body: [u8], mut pos: u64) -> str fails { Fault } {
+    let id = pg_string(body, mut pos)?
+    if id.len() > 1024 { fail pg_limit() }
+    id
+}
+priv fn pg_formats(body: [u8], mut pos: u64) -> Vec<u16> fails { Fault } {
+    let n = pg_word16(body, mut pos)?.to_u64()
+    if n > 32767 { fail pg_limit() }
+    let codes: Vec<u16> = []
+    for i in 0..n {
+        let code = pg_word16(body, mut pos)?
+        if code > 1 { fail pg_bad_frame() }
+        codes.push(code)
+    }
+    codes
+}
+
+priv fn pg_no_statement() -> Fault {
+    Fault { kind: "26000", detail: "Prepared statement does not exist." }
+}
+priv fn pg_no_portal() -> Fault {
+    Fault { kind: "34000", detail: "Portal does not exist." }
+}
+priv fn pg_parse(mut session: PgSession, body: [u8], mut out: std.bytes.Bytes) fails { Fault } {
+    let pos: u64 = 0
+    let name = pg_identifier(body, mut pos)?
+    let input = pg_string(body, mut pos)?
+    let parts = pg_split(input)?
+    if parts.len() > 1 { fail Fault { kind: "42601", detail: "Prepare one SQL statement at a time." } }
+    let query = if parts.is_empty() { PgSql { sql: "", arity: 0, returns: false } }
+        else { PgSql { sql: parts[0].sql.clone(), arity: parts[0].arity, returns: parts[0].returns } }
+    let count = pg_word16(body, mut pos)?.to_u64()
+    if count > query.arity { fail pg_bad_frame() }
+    let types: Vec<u32> = []
+    for i in 0..query.arity {
+        types.push(if i < count { pg_word32(body, mut pos)? } else { 0 })
+    }
+    if pos != body.len { fail pg_bad_frame() }
+    if !name.is_empty() && session.statements.contains(name) {
+        fail Fault { kind: "42P05", detail: "This statement is already prepared." }
+    }
+    if !name.is_empty() && session.statements.len() >= 64 { fail pg_limit() }
+    session.statements.insert(name, PgPrepared { query, types })
+    pg_empty(mut out, "1")
+}
+priv fn pg_bind_call(stmt: PgPrepared, body: [u8], mut pos: u64) -> PgCall fails { Fault } {
+    let codes = pg_formats(body, mut pos)?
+    let count = pg_word16(body, mut pos)?.to_u64()
+    if count != stmt.query.arity || (codes.len() > 1 && codes.len() != count) { fail pg_bad_frame() }
+    let values: Vec<bsqlite.OwnedVal> = []
+    for i in 0..count {
+        let length = pg_word32(body, mut pos)?
+        if length == 4294967295 { values.push(.Null); continue }
+        let end = pos + length.to_u64()
+        if end > body.len { fail pg_bad_frame() }
+        let binary = pg_format(codes, count, i)?
+        values.push(pg_parameter(stmt.types[i], binary, body[pos..end])?)
+        pos = end
+    }
+    let formats = pg_formats(body, mut pos)?
+    if pos != body.len { fail pg_bad_frame() }
+    let query = PgSql { sql: stmt.query.sql.clone(), arity: stmt.query.arity, returns: stmt.query.returns }
+    PgCall { query, values, formats }
+}
+priv fn pg_discard_portal(mut session: PgSession, name: str) {
+    if session.portals.remove(name) is .Some(previous) { session.used -= previous.size }
+}
+priv fn pg_bind(mut session: PgSession, body: [u8], mut out: std.bytes.Bytes) fails { Fault } {
+    let pos: u64 = 0
+    let name = pg_identifier(body, mut pos)?
+    let prepared = pg_identifier(body, mut pos)?
+    if !name.is_empty() && session.portals.contains(name) {
+        fail Fault { kind: "42P03", detail: "This portal already exists." }
+    }
+    pg_discard_portal(mut session, name)
+    let stmt = session.statements.get_view(prepared) ?? { fail pg_no_statement() }
+    let size = body.len + stmt.query.sql.len()
+    if session.portals.len() >= 32 || session.used + size > PG_LIMIT { fail pg_limit() }
+    let call = pg_bind_call(stmt, body, mut pos)?
+    session.used += size
+    session.portals.insert(name, PgPortal { call, size, epoch: session.tx.epoch })
+    pg_empty(mut out, "2")
+}

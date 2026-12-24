@@ -1,0 +1,151 @@
+namespace vault
+
+// COPY accepts client streams only. Never interpret an untrusted argument
+// as a server filesystem path, shell program, URL, or arbitrary SQL command.
+priv struct PgCopy {
+    select_sql: str = "",
+    target: str = "",
+    fields: Vec<str> = [],
+    columns: Vec<PgColumn> = [],
+    input: bool = false,
+    csv: bool = false,
+    header: bool = false,
+    delimiter: u8 = 9,
+    null_token: str = "\\N",
+}
+priv fn copy_format_error() -> Fault {
+    Fault { kind: "22P04", detail: "Invalid COPY record. Check quoting, encoding and column count." }
+}
+priv fn copy_syntax() -> Fault {
+    Fault { kind: "42601", detail: "Use COPY table [(columns)] FROM STDIN or COPY table TO STDOUT with CSV or text format." }
+}
+priv fn copy_next(src: [u8], mut pos: u64) -> str fails { Fault } {
+    while pos < src.len && std.text.is_ascii_space(src[pos]) { pos += 1 }
+    if pos == src.len { return "" }
+    let start = pos
+    let c = src[pos]
+    if pg_delimiter(c) { pos = pg_quote_end(src, pos)? }
+    else if pg_word(c) {
+        while pos < src.len && pg_word(src[pos]) { pos += 1 }
+    } else { pos += 1 }
+    std.text.from_utf8_slice(src[start..pos]) ?? { fail copy_syntax() }
+}
+priv fn copy_literal(token: str) -> str fails { Fault } {
+    if token.len() < 2 || !token.starts_with("'") || !token.ends_with("'") { fail copy_syntax() }
+    token[1..token.len()-1].clone().replace("''", "'")
+}
+priv fn copy_name(token: str) -> str fails { Fault } {
+    if token.len() >= 2 && token.starts_with("\"") && token.ends_with("\"") {
+        return identifier(token[1..token.len()-1].clone().replace("\"\"", "\""))?
+    }
+    if token.is_empty() || !pg_word(token.byte(0)) { fail copy_syntax() }
+    identifier(token)?
+}
+priv fn copy_subquery(src: [u8], mut pos: u64) -> str fails { Fault } {
+    let start = pos
+    let depth: u64 = 1
+    while pos < src.len {
+        let c = src[pos]
+        if pg_delimiter(c) { pos = pg_quote_end(src, pos)?
+            continue }
+        if c == 40 { depth += 1 }
+        if c == 41 {
+            depth -= 1
+            if depth == 0 {
+                let sql = (std.text.from_utf8_slice(src[start..pos]) ?? "").trim()
+                if !pg_read_op(sql_verb(sql)) { fail copy_syntax() }
+                pos += 1
+                return sql
+            }
+        }
+        pos += 1
+    }
+    fail copy_syntax()
+}
+priv fn copy_options(src: [u8], mut pos: u64, mut plan: PgCopy) fails { Fault } {
+    let delimiter = false
+    let has_null = false
+    let token = lower(copy_next(src, mut pos)?)
+    if token == "with" { token = lower(copy_next(src, mut pos)?) }
+    let grouped = token == "("
+    if grouped { token = lower(copy_next(src, mut pos)?) }
+    while !token.is_empty() && token != ")" {
+        if token == "," { token = lower(copy_next(src, mut pos)?)
+            continue }
+        if token == "format" { token = lower(copy_next(src, mut pos)?) }
+        if token == "csv" || token == "text" { plan.csv = token == "csv" }
+        else if token == "header" {
+            plan.header = true
+            token = lower(copy_next(src, mut pos)?)
+            if token != "true" && token != "false" { continue }
+            plan.header = token == "true"
+        } else if token == "delimiter" || token == "null" {
+            let arg = copy_next(src, mut pos)?
+            if lower(arg) == "as" { arg = copy_next(src, mut pos)? }
+            let text = copy_literal(arg)?
+            if token == "delimiter" {
+                if text.len() != 1 || text == "\n" || text == "\r" || text == "\\" || text == "\"" { fail copy_syntax() }
+                plan.delimiter = text.byte(0)
+                delimiter = true
+            } else {
+                if text.contains("\n") || text.contains("\r") || text.len() > 128 { fail copy_syntax() }
+                plan.null_token = text
+                has_null = true
+            }
+        } else { fail copy_syntax() }
+        token = lower(copy_next(src, mut pos)?)
+    }
+    if grouped != (token == ")") || !copy_next(src, mut pos)?.is_empty() { fail copy_syntax() }
+    if plan.csv {
+        if !delimiter { plan.delimiter = 44 }
+        if !has_null { plan.null_token = "" }
+        if plan.null_token.contains("\"") { fail copy_syntax() }
+    }
+    for i in 0..plan.null_token.len() {
+        if plan.null_token.byte(i) == plan.delimiter { fail copy_syntax() }
+    }
+}
+priv fn copy_plan(src: [u8]) -> PgCopy fails { Fault } {
+    let pos: u64 = 0
+    if lower(copy_next(src, mut pos)?) != "copy" { fail copy_syntax() }
+    let table = copy_next(src, mut pos)?
+    let plan = PgCopy {}
+    let dir = ""
+    if table == "(" {
+        plan.select_sql = copy_subquery(src, mut pos)?
+        dir = lower(copy_next(src, mut pos)?)
+    } else {
+        plan.target = copy_name(table)?
+        dir = lower(copy_next(src, mut pos)?)
+        if dir == "(" {
+            let seen: Set<str> = Set.new()
+            while true {
+                let name = copy_name(copy_next(src, mut pos)?)?
+                if !seen.insert(lower(name)) || plan.fields.len() >= 256 { fail copy_syntax() }
+                plan.fields.push(name)
+                let next = copy_next(src, mut pos)?
+                if next == ")" { break }
+                if next != "," { fail copy_syntax() }
+            }
+            dir = lower(copy_next(src, mut pos)?)
+        }
+        let names = if plan.fields.is_empty() { "*" } else { std.text.join(plan.fields, ",") }
+        plan.select_sql = "SELECT $names FROM ${plan.target}"
+    }
+    let method = lower(copy_next(src, mut pos)?)
+    if dir == "from" && method == "stdin" && !plan.target.is_empty() { plan.input = true }
+    else if dir != "to" || method != "stdout" { fail copy_syntax() }
+    copy_options(src, mut pos, mut plan)?
+    plan
+}
+
+test "COPY planning keeps quoted names and restricts transfers to client streams" {
+    let plan = copy_plan("COPY \"Cool Table\" (id,\"n,a\") FROM STDIN WITH (format csv, header, delimiter ';')")?
+    assert plan.input && plan.csv && plan.header && plan.delimiter == 59 && plan.null_token.is_empty()
+    assert plan.select_sql == "SELECT \"id\",\"n,a\" FROM \"Cool Table\""
+    let read = copy_plan("COPY (SELECT round(10.02), ')' FROM prices) TO STDOUT")?
+    assert !read.input && !read.csv && read.delimiter == 9
+    assert (try copy_plan("COPY prices TO 'file'")) is .Err(_)
+    assert (try copy_plan("COPY prices FROM PROGRAM 'example'")) is .Err(_)
+    assert (try copy_plan("COPY prices FROM STDIN BINARY")) is .Err(_)
+}

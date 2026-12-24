@@ -1,0 +1,8 @@
+{
+  "name": "khartoum",
+  "compatibility_date": "2026-06-01",
+  "assets": {
+    "directory": "./dist-cloudflare",
+    "not_found_handling": "404-page"
+  }
+}

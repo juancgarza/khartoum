@@ -1,0 +1,11 @@
+.sound/
+.cache/
+motion/.blood/
+motion/director
+night/motion/.blood/
+night/motion/director
+__pycache__/
+
+# Distribution archives duplicate the source and final cuts.
+/output/**/*.zip
+/output/**/*.partial.mp4

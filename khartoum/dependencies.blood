@@ -1,0 +1,89 @@
+namespace khartoum
+
+// Blood generates four parallel columns and their push/len methods.
+// Even a million-cell SUM registers just one rectangle.
+@derive(Copy, std.SoA)
+pub struct Region {
+    left: u64,
+    right: u64,
+    top: u64,
+    bottom: u64,
+}
+
+// Reverse dependency index. Single cells use their own keys. Short ranges
+// are filed under 32-row bands and large ranges share one fallback bucket.
+// The rectangle check below filters unrelated columns in a band.
+priv const BAND_BASE: u64 = 17179869184
+priv const LONG_RANGES: u64 = 17179901952
+
+priv fn index_edge(mut sheet: Sheet, key: u64, owner: u64, adding: bool) {
+    let dependents = sheet.reverse.remove(key) ?? Set.new()
+    if adding { let _ = dependents.insert(owner) }
+    else { let _ = dependents.remove(owner) }
+    if !dependents.is_empty() { sheet.reverse.insert(key, move dependents) }
+}
+
+priv fn index_range(mut sheet: Sheet, area: Region, owner: u64, adding: bool) {
+    if area.size() == 1 {
+        index_edge(mut sheet, area.key(0), owner, adding)
+    } else if area.bottom/32 - area.top/32 > 7 {
+        index_edge(mut sheet, LONG_RANGES, owner, adding)
+    } else {
+        for band in area.top/32..=area.bottom/32 { index_edge(mut sheet, BAND_BASE + band, owner, adding) }
+    }
+}
+
+priv fn watch(mut sheet: Sheet, a: u64, b: u64) {
+    let owner = sheet.active
+    if owner == BAND_BASE { return }
+    let refs = sheet.deps.remove(owner) ?? Region.SoA.new()
+    let area = Region {
+        left: std.num.min(a % 16384, b % 16384),
+        right: std.num.max(a % 16384, b % 16384),
+        top: std.num.min(a / 16384, b / 16384),
+        bottom: std.num.max(a / 16384, b / 16384),
+    }
+    index_range(mut sheet, area, owner, true)
+    refs.push(area)
+    sheet.deps.insert(owner, move refs)
+}
+
+priv fn contains_cell(refs: Region.SoA, id: u64) -> bool {
+    let x = id % 16384
+    let y = id / 16384
+    for i in 0..refs.len() {
+        if refs.left[i] <= x && x <= refs.right[i] && refs.top[i] <= y && y <= refs.bottom[i] { return true }
+    }
+    false
+}
+
+priv fn invalidate(mut sheet: Sheet, id: u64) {
+    let queue: Vec<u64> = [id]
+    let seen: Set<u64> = Set.new()
+    let _ = seen.insert(id)
+    let at: u64 = 0
+    while at < queue.len() {
+        let changed = queue[at]
+        at += 1
+        let _ = sheet.cache.remove(changed)
+        if sheet.deps.remove(changed) is .Some(refs) {
+            for i in 0..refs.len() {
+                let area = Region { left: refs.left[i], right: refs.right[i], top: refs.top[i], bottom: refs.bottom[i] }
+                index_range(mut sheet, area, changed, false)
+            }
+        }
+        for key in [changed, BAND_BASE + changed/16384/32, LONG_RANGES] {
+            if sheet.reverse.get_view(key) is .Some(owners) {
+                for owner in owners.items_view() {
+                    if seen.contains(owner) { continue }
+                    if sheet.deps.get_view(owner) is .Some(refs) {
+                        if contains_cell(refs, changed) {
+                            let _ = seen.insert(owner)
+                            queue.push(owner)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

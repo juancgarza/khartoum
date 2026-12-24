@@ -1,0 +1,102 @@
+namespace dusk
+
+// A repeatable lattice of noise samples shared by the sky, hills and lake.
+priv fn noise(x: u64, y: u64, seed: u64) -> u64 {
+    let n = (x * 7919 + y * 104729 + seed % 65521 * 313) % 65521
+    let m = (n * n + 37) % 65521
+    (m * m + n) % 65521
+}
+
+priv fn wave(x: u64, span: u64, height: u64, seed: u64) -> u64 {
+    let i = x / span
+    let t = x % span
+    let a = noise(i, span, seed) % height
+    let b = noise(i + 1, span, seed) % height
+    (a * (span - t) + b * t) / span
+}
+
+priv fn gap(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { b - a }
+}
+
+priv fn pixel(x: u64, y: u64, seed: u64) -> str {
+    let sun = 46 + seed % 73
+    let dx = gap(x, sun)
+    let dy = gap(y, 41)
+    let grain = noise(x, y, seed)
+    if y >= 65 {
+        let depth = y - 65
+        let ripple = noise(x / 5, y, seed)
+        if dx < 6 + ripple % 14 + depth / 3 && ripple % 10 > 2 + depth / 6 {
+            if ripple % 3 == 0 { return "255 231 151" }
+            return "255 143 107"
+        }
+        if ripple % 7 == 0 { return "158 91 151" }
+        return "${123 - depth * 3} ${76 - depth} ${149 - depth * 2}"
+    }
+    let edge = gap(x, 80)
+    let near = 72 - edge / 5 - wave(x, 14, 9, seed) - grain % 3
+    if y >= near { return "26 22 60" }
+    let mid = 63 - wave(x, 23, 17, seed) - wave(x, 5, 5, seed)
+    if y >= mid { return "72 49 111" }
+    let far = 56 - wave(x, 31, 18, seed) - wave(x, 7, 6, seed)
+    if y >= far { return "146 75 139" }
+    if dx * dx + dy * dy <= 324 {
+        if y < 36 || y % 5 != 0 { return "255 239 166" }
+    }
+    if y < 26 && grain % 101 == 0 { return "255 220 210" }
+    let h = y + grain % 3
+    "${33 + h * 3} ${21 + h * h / 30} ${79 + h * 2}"
+}
+
+priv fn render(seed: u64, ppm: bool, scene: str) -> str {
+    let out = ""
+    if ppm {
+        out.push("P3\n160 96\n255\n")
+        for y in 0..96 {
+            for x in 0..160 {
+                out.push(sample(x, y, seed, scene))
+                out.push("\n")
+            }
+        }
+    } else {
+        for row in 0..24 {
+            for col in 0..80 {
+                let top = sample(col * 2, row * 4, seed, scene).replace(" ", ";")
+                let bottom = sample(col * 2, row * 4 + 2, seed, scene).replace(" ", ";")
+                out.push("\x1b[38;2;${top}m\x1b[48;2;${bottom}m▀")
+            }
+            out.push("\x1b[0m\n")
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let ppm = args.len() > 1 && args[args.len() - 1] == "--ppm"
+        let count = if ppm { args.len() - 1 } else { args.len() }
+        let scene = if count > 1 { args[1].clone() } else { "dusk" }
+        let valid = scene == "dusk" || scene == "city" || scene == "aurora" || scene == "orbit"
+        let seed = if args.is_empty() { 57 } else { std.num.parse_u64(args[0]) ?? 65521 }
+        if seed >= 65521 || count > 2 || !valid {
+            std.sys.Stdio.eprintln("Usage: dusk [0..65520 [dusk|aurora|city|orbit] [--ppm]]")
+            return 2
+        }
+        std.sys.Stdio.write_out(render(seed, ppm, scene)) ?? { return 1 }
+        0
+    }
+}
+
+test "sun center is bright" {
+    assert pixel(103, 41, 57) == "255 239 166"
+}
+
+test "seeds change the mountain profile" {
+    assert wave(33, 23, 17, 1) != wave(33, 23, 17, 2)
+}
+
+test "portable pixmap header" {
+    assert render(57, true, "dusk").starts_with("P3\n160 96\n255\n")
+}

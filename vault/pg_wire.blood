@@ -1,0 +1,111 @@
+namespace vault
+
+// PostgreSQL v3 framing. The startup packet begins with a length. Later
+// packets add a tag byte which does not count towards their length field.
+priv const PG_LIMIT: u64 = 16777216
+
+priv fn pg_bad_frame() -> Fault {
+    Fault { kind: "08P01", detail: "Malformed PostgreSQL message." }
+}
+priv fn pg_unsupported() -> Fault {
+    Fault { kind: "0A000", detail: "Unsupported operation. Vault accepts SQLite SQL on PostgreSQL v3." }
+}
+priv fn pg_busy() -> Fault {
+    Fault { status: 503, kind: "55P03", detail: "Another transaction holds the write lock. Retry after commit." }
+}
+priv fn pg_limit() -> Fault {
+    Fault { kind: "54000", detail: "Query exceeds the protocol limit. Use smaller batches." }
+}
+
+priv fn pg_begin(mut out: std.bytes.Bytes, tag: str) -> u64 {
+    out.push_str(tag)
+    let at = out.len()
+    out.push_u32_be(0)
+    at
+}
+priv fn pg_end(mut out: std.bytes.Bytes, at: u64) {
+    let size = out.len() - at
+    out.put_u32_be(at, size.to_u32())
+}
+priv fn pg_cstring(mut out: std.bytes.Bytes, value: str) {
+    out.push_str(value)
+    out.push_byte(0)
+}
+priv fn pg_string(body: [u8], mut offset: u64) -> str fails { Fault } {
+    if offset >= body.len { fail pg_bad_frame() }
+    let end = std.bytes.find(body, offset, body.len, "\x00")
+    if end == body.len { fail pg_bad_frame() }
+    let value = std.text.from_utf8_slice(body[offset..end]) ?? { fail pg_bad_frame() }
+    offset = end + 1
+    value
+}
+priv fn pg_empty(mut out: std.bytes.Bytes, tag: str) {
+    out.push_str(tag)
+    out.push_u32_be(4)
+}
+priv fn pg_complete(mut out: std.bytes.Bytes, command: str) {
+    let at = pg_begin(mut out, "C")
+    pg_cstring(mut out, command)
+    pg_end(mut out, at)
+}
+priv fn pg_ready(mut out: std.bytes.Bytes, tx: PgTx) {
+    out.push_str("Z")
+    out.push_u32_be(5)
+    out.push_str(if tx.failed { "E" } else if tx.explicit { "T" } else { "I" })
+}
+priv fn pg_error(mut out: std.bytes.Bytes, reason: Fault) {
+    let at = pg_begin(mut out, "E")
+    let state = if reason.kind.len() == 5 { reason.kind }
+        else if reason.status == 409 { "23000" }
+        else if reason.status == 403 { "25006" }
+        else if reason.status == 503 { "55P03" }
+        else if reason.status >= 500 { "XX000" }
+        else { "42000" }
+    pg_cstring(mut out, "SERROR")
+    pg_cstring(mut out, "VERROR")
+    pg_cstring(mut out, "C$state")
+    pg_cstring(mut out, "M${reason.detail}")
+    out.push_byte(0)
+    pg_end(mut out, at)
+}
+
+priv fn pg_setting(mut out: std.bytes.Bytes, name: str, value: str) {
+    let at = pg_begin(mut out, "S")
+    pg_cstring(mut out, name)
+    pg_cstring(mut out, value)
+    pg_end(mut out, at)
+}
+priv fn pg_welcome(body: [u8], mut out: std.bytes.Bytes, mut tx: PgTx) fails { Fault } {
+    if body.len < 5 { fail pg_bad_frame() }
+    let version = std.bytes.load_u32_be(body, 0)
+    if version != 196608 { fail pg_unsupported() }
+    let pos: u64 = 4
+    while true {
+        let name = pg_string(body, mut pos)?
+        if name.is_empty() { break }
+        let value = pg_string(body, mut pos)?
+        if name == "database" {
+            if value != "vault" && value != "data" && value != "postgres" && value != "catalog" {
+                fail Fault { kind: "3D000", detail: "Connect to vault or the read-only catalog." }
+            }
+            tx.catalog = value == "catalog"
+        }
+        if name == "client_encoding" && lower(value) != "utf8" && lower(value) != "utf-8" && lower(value) != "auto" {
+            fail Fault { kind: "22021", detail: "The PostgreSQL interface requires UTF-8." }
+        }
+    }
+    if pos != body.len { fail pg_bad_frame() }
+    out.push_str("R")
+    out.push_u32_be(8)
+    out.push_u32_be(0)
+    pg_setting(mut out, "server_version", "16.0 (Vault, SQLite SQL)")
+    pg_setting(mut out, "server_encoding", "UTF8")
+    pg_setting(mut out, "client_encoding", "UTF8")
+    pg_setting(mut out, "DateStyle", "ISO, MDY")
+    pg_setting(mut out, "TimeZone", "UTC")
+    pg_setting(mut out, "integer_datetimes", "on")
+    pg_setting(mut out, "standard_conforming_strings", "on")
+    pg_setting(mut out, "is_superuser", "off")
+    pg_setting(mut out, "default_transaction_read_only", if tx.catalog { "on" } else { "off" })
+    pg_ready(mut out, tx)
+}

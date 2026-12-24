@@ -1,0 +1,55 @@
+namespace vault
+
+priv fn upload_sum(algorithm:str,kind:str) -> S3Checksum fails { Fault } {
+    if algorithm.is_empty() && kind.is_empty() { return S3Checksum {kind:""} }
+    if !checksum_known(algorithm) { fail bad_argument("Specify a supported multipart checksum algorithm.") }
+    let mode=if kind.is_empty() { if algorithm=="CRC64NVME" {"FULL_OBJECT"} else {"COMPOSITE"} } else { kind.clone() }
+    if mode=="FULL_OBJECT" {
+        if !algorithm.starts_with("CRC") { fail bad_argument("Full-object multipart validation uses a CRC algorithm.") }
+    } else if mode!="COMPOSITE" || algorithm=="CRC64NVME" { fail bad_argument("Unsupported multipart checksum type.") }
+    S3Checksum {algorithm:algorithm.clone(),kind:mode}
+}
+
+priv fn save_upload_sum(mut db:bsqlite.Database,id:str,part:i64,sum:S3Checksum) needs {std.sys.Fs} fails { Fault } {
+    if sum.algorithm.is_empty() { return }
+    let _=write_db(mut db,"INSERT INTO staged_checksums(upload_id,part,algorithm,kind,value) VALUES(?,?,?,?,?) ON CONFLICT(upload_id,part) DO UPDATE SET algorithm=excluded.algorithm,kind=excluded.kind,value=excluded.value",
+        [sql_text(id),sql_int(part),sql_text(sum.algorithm),sql_text(sum.kind),sql_text(sum.value)])?
+}
+priv fn staged_upload_sum(mut db:bsqlite.Database,id:str) -> S3Checksum needs {std.sys.Fs} fails { Fault } {
+    let rows=read_db(mut db,"SELECT algorithm,kind FROM staged_checksums WHERE upload_id=? AND part=0",[sql_text(id)])?
+    if rows.is_empty() { return S3Checksum {kind:""} }
+    S3Checksum {algorithm:cell_text(rows.rows[0].vals[0]),kind:cell_text(rows.rows[0].vals[1])}
+}
+
+priv fn part_algorithm(req:Http,prior:S3Checksum) -> str fails { Fault } {
+    let algorithm=checksum_requested(req)?
+    if prior.algorithm.is_empty() { return algorithm }
+    if !algorithm.is_empty() && algorithm!=prior.algorithm { fail bad_argument("Use the checksum algorithm specified when starting the upload.") }
+    prior.algorithm.clone()
+}
+priv fn manifest_sum(req:Http,prior:S3Checksum,manifest:Vec<PartEntry>) -> S3Checksum fails { Fault } {
+    let algorithm=part_algorithm(req,prior)?
+    for part in manifest {
+        if part.algorithm.is_empty() { continue }
+        if algorithm.is_empty() { algorithm=part.algorithm.clone() }
+        if part.algorithm!=algorithm { fail bad_argument("Every part must use the same checksum algorithm.") }
+    }
+    if algorithm.is_empty() { algorithm="SHA256" }
+    let kind=header(req,"x-amz-checksum-type")
+    if !prior.kind.is_empty() {
+        if !kind.is_empty() && kind!=prior.kind { fail digest_mismatch() }
+        kind=prior.kind.clone()
+    }
+    upload_sum(algorithm,kind)?
+}
+priv fn complete_sum(mut sum:S3Checksum,req:Http,data:[u8],digests:[u8],count:u64) fails { Fault } {
+    if req.headers.contains("x-amz-mp-object-size") {
+        let size=std.num.parse_u64(header(req,"x-amz-mp-object-size")) ?? { fail bad_argument("Invalid multipart object size.") }
+        if size!=data.len { fail bad_argument("The multipart size does not match the supplied object size.") }
+    }
+    let composite=sum.kind=="COMPOSITE"
+    let digest=if composite {checksum_value(sum.algorithm,digests)?} else {checksum_value(sum.algorithm,data)?}
+    sum.value=if composite {"$digest-$count"} else {digest.clone()}
+    let name=checksum_header(sum.algorithm)
+    if req.headers.contains(name) && header(req,name)!=digest && header(req,name)!=sum.value { fail digest_mismatch() }
+}

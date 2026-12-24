@@ -1,0 +1,239 @@
+namespace khartoum
+
+// A program owns control flow, variables and substitutions. Its only interaction
+// with the sheet is a command or a request for one scalar expression.
+priv struct Instruction {
+    line: u64,
+    op: str,
+    tail: str,
+}
+
+priv struct Counter {
+    name: str,
+    value: i64,
+    limit: i64,
+    stride: i64,
+    resume: u64,
+}
+
+priv struct Program {
+    code: Vec<Instruction>,
+    jumps: Map<u64, u64>,
+    routines: Map<str, u64>,
+    vars: Map<str, str>,
+    loops: Vec<Counter>,
+    calls: Vec<u64>,
+    pc: u64 = 0,
+    current_line: u64 = 0,
+    remaining: u64 = 100000,
+    waiting: str = "",
+    binding: str = "",
+}
+
+priv fn uppercase(text: str) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() { bytes.push_byte(upper(text.byte(i))) }
+    bytes.to_str() ?? ""
+}
+
+priv fn variable_name(text: str) -> str fails { Fault } {
+    if text.is_empty() || text.len() > 64 { fail Fault { code: "Expected a variable name" } }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !letter(c) && c != 95 && !(i > 0 && digit(c)) {
+            fail Fault { code: "Invalid variable name '$text'" }
+        }
+    }
+    uppercase(text)
+}
+
+priv fn macro_error(line: u64, detail: str) -> Fault {
+    Fault { code: "Macro line $line: $detail" }
+}
+
+priv fn compile_script(script: str) -> Program fails { Fault } {
+    if script.len() > 1048576 { fail Fault { code: "Macro exceeds 1 MiB" } }
+    let code: Vec<Instruction> = []
+    let blocks: Vec<u64> = []
+    let jumps: Map<u64, u64> = Map.new()
+    let routines: Map<str, u64> = Map.new()
+    let line: u64 = 0
+    for raw in script.lines() {
+        line += 1
+        let text = raw.trim()
+        if text.is_empty() || text.starts_with("#") || text.starts_with("'") { continue }
+        if text.contains("\t") || text.contains("\r") || text.len() > 32767 {
+            fail macro_error(line, "Use a line of at most 32767 bytes with spaces between arguments")
+        }
+        let pos = text.find(" ") ?? text.len()
+        let op = uppercase(text[..pos])
+        let tail = if pos < text.len() { text[pos + 1..].trim() } else { "" }
+        if op == "END" {
+            let kind = uppercase(tail)
+            if kind != "IF" && kind != "SUB" { fail macro_error(line, "Expected END IF or END SUB") }
+            op = "END$kind"
+            tail = ""
+        }
+        if op == "IF" && uppercase(tail).ends_with(" THEN") { tail = tail[..tail.len() - 5].trim() }
+        let here = code.len()
+        if op == "SUB" {
+            if !blocks.is_empty() { fail macro_error(line, "SUB must be at top level") }
+            let key = variable_name(tail) ?? { fail macro_error(line, "Expected a procedure name") }
+            if routines.contains(key) { fail macro_error(line, "Duplicate procedure $tail") }
+            routines.insert(move key, here + 1)
+            blocks.push(here)
+        } else if op == "IF" || op == "FOR" {
+            if tail.is_empty() { fail macro_error(line, "Missing $op expression") }
+            if blocks.len() >= 64 { fail macro_error(line, "Too many nested blocks") }
+            blocks.push(here)
+        } else if op == "ELSE" || op == "ENDIF" || op == "ENDSUB" || op == "NEXT" {
+            let start = blocks.pop() ?? { fail macro_error(line, "Unexpected $op") }
+            let kind = code[start].op.clone()
+            if (op == "NEXT" && kind != "FOR") ||
+                (op == "ELSE" && kind != "IF") ||
+                (op == "ENDIF" && kind != "IF" && kind != "ELSE") ||
+                (op == "ENDSUB" && kind != "SUB") {
+                fail macro_error(line, "Unexpected $op in $kind")
+            }
+            if op != "NEXT" && !tail.is_empty() { fail macro_error(line, "Unexpected text after $op") }
+            if op == "NEXT" && !tail.is_empty() {
+                let initial = code[start].tail.clone()
+                let end = initial.find("=") ?? initial.len()
+                if uppercase(initial[..end].trim()) != uppercase(tail) { fail macro_error(line, "Mismatched NEXT $tail") }
+            }
+            jumps.insert(start, here + 1)
+            if op == "ELSE" { blocks.push(here) }
+        } else if op != "SET" && op != "FILL" && op != "CLEAR" && op != "FREEZE" && op != "ASSERT" &&
+            op != "USE" && op != "CLONE" && op != "LET" && op != "CALL" && op != "SHEET" && op != "STYLE" && op != "TEXT" {
+            fail macro_error(line, "Unknown command $op")
+        }
+        code.push(Instruction { line, op: move op, tail: move tail })
+    }
+    if !blocks.is_empty() {
+        let start = blocks[blocks.len() - 1]
+        fail macro_error(code[start].line, "Unclosed ${code[start].op} block")
+    }
+    for inst in code {
+        if inst.op == "CALL" && !routines.contains(uppercase(inst.tail)) {
+            fail macro_error(inst.line, "Unknown procedure ${inst.tail}")
+        }
+    }
+    Program { code: move code, jumps: move jumps, routines: move routines, vars: Map.new(), loops: [], calls: [] }
+}
+
+priv fn interpolate(text: str, vars: Map<str, str>) -> str fails { Fault } {
+    let next: u64 = 0
+    let out = ""
+    while next < text.len() {
+        let dollar = text.find_from("$${", next) ?? text.len()
+        out.push(text[next..dollar])
+        if dollar == text.len() { break }
+        let end = text.find_from("}", dollar + 2) ?? { fail Fault { code: "Missing } in variable" } }
+        let name = variable_name(text[dollar + 2..end])?
+        let value = vars.get(name) ?? { fail Fault { code: "Unknown variable $name" } }
+        out.push(value)
+        if out.len() > 32767 { fail Fault { code: "Expanded line too long" } }
+        next = end + 1
+    }
+    out
+}
+
+priv fn integer_bound(text: str) -> i64 fails { Fault } {
+    let n = std.num.parse_i64(text.trim()) ?? { fail Fault { code: "Expected a whole number in FOR" } }
+    if n < -1000000000 || n > 1000000000 { fail Fault { code: "FOR bound out of range" } }
+    n
+}
+
+priv fn begin_counter(tail: str, resume: u64) -> Counter fails { Fault } {
+    let eq = tail.find("=") ?? { fail Fault { code: "Expected FOR name = start TO limit" } }
+    let key = variable_name(tail[..eq].trim())?
+    let line = uppercase(tail[eq + 1..].trim())
+    let split = line.find(" TO ") ?? { fail Fault { code: "Expected TO in FOR" } }
+    let end = line.find(" STEP ") ?? line.len()
+    if split + 4 >= end { fail Fault { code: "Missing FOR limit" } }
+    let a = integer_bound(line[..split])?
+    let b = integer_bound(line[split + 4..end])?
+    let stride: i64 = if end < line.len() { integer_bound(line[end + 6..])? } else { 1 }
+    if stride == 0 { fail Fault { code: "STEP cannot be zero" } }
+    Counter { name: move key, value: a, limit: b, stride, resume }
+}
+
+priv fn in_bounds(counter: Counter) -> bool {
+    if counter.stride > 0 { counter.value <= counter.limit } else { counter.value >= counter.limit }
+}
+
+priv fn test_condition(value: str) -> bool fails { Fault } {
+    if uppercase(value) == "TRUE" { return true }
+    if uppercase(value) == "FALSE" || value.is_empty() { return false }
+    let n = std.num.parse_f64(value) ?? { fail Fault { code: "Expected a number or boolean, got '$value'" } }
+    n != 0.0
+}
+
+// Consume the preceding result, then run until the next worksheet operation.
+priv fn advance(mut vm: Program, response: str) -> str fails { Fault } {
+    if vm.waiting == "LET" {
+        vm.vars.insert(vm.binding.clone(), response.clone())
+    } else if vm.waiting == "IF" {
+        if !test_condition(response)? { vm.pc = vm.jumps.get(vm.pc - 1) ?? vm.pc }
+    } else if vm.waiting == "ASSERT" && !test_condition(response)? {
+        fail Fault { code: "Assertion failed" }
+    }
+    vm.waiting = ""
+    while vm.pc < vm.code.len() {
+        let pc = vm.pc
+        vm.pc += 1
+        vm.current_line = vm.code[pc].line
+        if vm.remaining == 0 { fail Fault { code: "Macro instruction limit reached" } }
+        vm.remaining -= 1
+        let op = vm.code[pc].op.clone()
+        if op == "ELSE" || op == "SUB" {
+            vm.pc = vm.jumps.get(pc) ?? vm.pc
+            continue
+        }
+        if op == "ENDIF" { continue }
+        if op == "ENDSUB" {
+            vm.pc = vm.calls.pop() ?? { fail Fault { code: "Missing CALL" } }
+            continue
+        }
+        if op == "NEXT" {
+            let counter = vm.loops.pop() ?? { fail Fault { code: "Missing FOR" } }
+            counter.value += counter.stride
+            if in_bounds(counter) {
+                vm.vars.insert(counter.name.clone(), "${counter.value}")
+                vm.pc = counter.resume
+                vm.loops.push(move counter)
+            }
+            continue
+        }
+        let tail = if op == "TEXT" { vm.code[pc].tail.clone() } else { interpolate(vm.code[pc].tail, vm.vars)? }
+        if op == "CALL" {
+            if vm.calls.len() >= 32 { fail Fault { code: "Procedure depth limit reached" } }
+            vm.calls.push(vm.pc)
+            vm.pc = vm.routines.get(uppercase(tail)) ?? { fail Fault { code: "Unknown procedure $tail" } }
+            continue
+        }
+        if op == "FOR" {
+            let counter = begin_counter(tail, vm.pc)?
+            for outer in vm.loops {
+                if outer.name == counter.name { fail Fault { code: "Counter already active: ${counter.name}" } }
+            }
+            if in_bounds(counter) {
+                vm.vars.insert(counter.name.clone(), "${counter.value}")
+                vm.loops.push(move counter)
+            } else { vm.pc = vm.jumps.get(pc) ?? vm.pc }
+            continue
+        }
+        if op == "LET" {
+            let split = tail.find("=") ?? { fail Fault { code: "Expected LET name = expression" } }
+            vm.binding = variable_name(tail[..split].trim())?
+            vm.waiting = "LET"
+            return "EVAL ${tail[split + 1..].trim()}"
+        }
+        if op == "IF" || (op == "ASSERT" && tail.starts_with("=")) {
+            vm.waiting = op.clone()
+            return "EVAL $tail"
+        }
+        return "$op $tail"
+    }
+    ""
+}

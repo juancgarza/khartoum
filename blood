@@ -1,0 +1,17 @@
+#!/bin/sh
+# Use a pinned workspace install when available, or a Blood compiler on PATH.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export PATH="$root/.toolchain/usr/bin:$PATH"
+if [ -n "${BLOOD_BIN:-}" ]; then
+    compiler=$BLOOD_BIN
+elif [ -x "$root/.toolchain/blood" ]; then
+    compiler=$root/.toolchain/blood
+else
+    compiler=$(command -v blood || true)
+fi
+if [ -z "$compiler" ] || [ "$compiler" -ef "$0" ]; then
+    echo "Install Blood 0.0.19 or set BLOOD_BIN to the compiler's absolute path." >&2
+    exit 127
+fi
+exec "$compiler" "$@"

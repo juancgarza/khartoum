@@ -1,0 +1,150 @@
+namespace vault
+
+priv struct S3Object {
+    id:i64=0,
+    bucket:str,
+    key:str,
+    version:str="",
+    digest:str="",
+    etag:str="",
+    size:i64=0,
+    modified:str="",
+    mime:str="application/octet-stream",
+    meta:str="",
+    deleted:bool=false,
+    sum:S3Checksum=S3Checksum {},
+    parts:Vec<StoredPart>=[],
+    tags:Vec<S3Tag>=[],
+}
+
+priv const OBJECT_FIELDS:str="v.id,v.bucket,v.object_key,v.version_id,v.digest,v.etag,v.bytes,v.modified,v.mime,v.metadata,v.deleted"
+priv fn from_object_row(row:bsqlite.OutRow) -> S3Object {
+    S3Object {
+        id:cell_int(row.vals[0]),bucket:cell_text(row.vals[1]),key:cell_text(row.vals[2]),
+        version:cell_text(row.vals[3]),digest:cell_text(row.vals[4]),etag:cell_text(row.vals[5]),
+        size:cell_int(row.vals[6]),modified:cell_text(row.vals[7]),mime:cell_text(row.vals[8]),
+        meta:cell_text(row.vals[9]),deleted:cell_int(row.vals[10])!=0,
+    }
+}
+priv fn version_mode(mut db:bsqlite.Database,bucket:str) -> str needs { std.sys.Fs } fails { Fault } {
+    let rows=read_db(mut db,"SELECT versioning FROM buckets WHERE name=?",[sql_text(bucket)])?
+    if rows.is_empty() { fail missing_bucket() }
+    cell_text(rows.rows[0].vals[0])
+}
+priv fn object_at(mut db:bsqlite.Database,bucket:str,key:str,version:str) -> Option<S3Object> needs { std.sys.Fs } fails { Fault } {
+    let rows=if version.is_empty() {
+        read_db(mut db,"SELECT $OBJECT_FIELDS FROM versions v JOIN heads h ON v.id=h.version WHERE h.bucket=? AND h.object_key=?",[sql_text(bucket),sql_text(key)])?
+    } else {
+        read_db(mut db,"SELECT $OBJECT_FIELDS FROM versions v WHERE v.bucket=? AND v.object_key=? AND v.version_id=?",[sql_text(bucket),sql_text(key),sql_text(version)])?
+    }
+    if rows.is_empty() { return .None }
+    .Some(from_object_row(rows.rows[0]))
+}
+
+priv fn version_header(mode:str,vid:str) -> str {
+    if mode.is_empty() || vid.is_empty() { "" } else { "x-amz-version-id: $vid\r\n" }
+}
+priv fn check_write_conditions(mut db:bsqlite.Database,path:S3Path,req:Http) needs { std.sys.Fs } fails { Fault } {
+    let required=header(req,"if-match")
+    let excluded=header(req,"if-none-match")
+    if required.is_empty() && excluded.is_empty() { return }
+    let obj=object_at(mut db,path.bucket,path.key,"")?
+    if obj is .Some(current) {
+        if !current.deleted {
+            if (!required.is_empty() && !tags_match(required,current.etag)) || tags_match(excluded,current.etag) { fail precondition() }
+            return
+        }
+    }
+    if !required.is_empty() { fail precondition() }
+}
+priv fn fresh_id() -> str needs { std.sys.Random } fails { Fault } {
+    let id=std.Uuid.v4() ?? { fail io_fault() }
+    id.text()
+}
+
+// The caller controls the transaction. Replacing the null version while
+// suspended preserves every historical version with a unique identifier.
+priv fn publish_version(mut db:bsqlite.Database,obj:S3Object,mode:str,operation:str) -> str needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    let bucket=obj.bucket
+    let key=obj.key
+    let vid=if mode=="Enabled" { fresh_id()? } else { "null" }
+    let _=write_db(mut db,"DELETE FROM heads WHERE bucket=? AND object_key=?",[sql_text(bucket),sql_text(key)])?
+    if vid=="null" {
+        let _=write_db(mut db,"DELETE FROM versions WHERE bucket=? AND object_key=? AND version_id='null'",[sql_text(bucket),sql_text(key)])?
+    }
+    let tomb:i64=if obj.deleted {1} else {0}
+    let _=write_db(mut db,"INSERT INTO versions(bucket,object_key,version_id,digest,etag,bytes,modified,mime,metadata,deleted) VALUES(?,?,?,?,?,?,?,?,?,?)",[
+        sql_text(bucket),sql_text(key),sql_text(vid),sql_text(obj.digest),sql_text(obj.etag),sql_int(obj.size),
+        sql_text(obj.modified),sql_text(obj.mime),sql_text(obj.meta),sql_int(tomb)
+    ])?
+    let id=db.last_insert_rowid()
+    let _=write_db(mut db,"INSERT INTO heads(bucket,object_key,version) VALUES (?,?,?)",[sql_text(bucket),sql_text(key),sql_int(id)])?
+    store_tags(mut db,id,obj.tags)?
+    store_sums(mut db,id,obj)?
+    record(mut db,operation,obj,vid)?
+    vid
+}
+
+priv fn put_version(mut db:bsqlite.Database,obj:S3Object,mode:str,operation:str,upload:str) -> str needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let vid=publish_version(mut db,obj,mode,operation)?
+    if !upload.is_empty() {
+        let _=write_db(mut db,"DELETE FROM uploads WHERE id=?",[sql_text(upload)])?
+    }
+    script(mut db,"COMMIT")?
+    vid
+}
+
+priv struct Removed { version:str,marker:bool=false }
+priv fn remove_version(mut db:bsqlite.Database,path:S3Path,version:str,mode:str) -> Removed needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    let bucket=path.bucket
+    let key=path.key
+    if version.is_empty() && !mode.is_empty() {
+        let obj=S3Object {bucket:bucket.clone(),key:key.clone(),modified:iso_now(),deleted:true}
+        let vid=publish_version(mut db,obj,mode,"DeleteMarker")?
+        return Removed {version:vid,marker:true}
+    }
+    let old=object_at(mut db,bucket,key,version)?
+    if old is .Some(obj) {
+        let _=write_db(mut db,"DELETE FROM heads WHERE bucket=? AND object_key=?",[sql_text(bucket),sql_text(key)])?
+        let _=write_db(mut db,"DELETE FROM versions WHERE id=?",[sql_int(obj.id)])?
+        let alive=read_db(mut db,"SELECT id FROM versions WHERE bucket=? AND object_key=? ORDER BY id DESC LIMIT 1",[sql_text(bucket),sql_text(key)])?
+        if !alive.is_empty() {
+            let id=cell_int(alive.rows[0].vals[0])
+            let _=write_db(mut db,"INSERT INTO heads(bucket,object_key,version) VALUES(?,?,?)",[sql_text(bucket),sql_text(key),sql_int(id)])?
+        }
+        record(mut db,"DeleteObject",obj,obj.version)?
+        return Removed {version:obj.version,marker:obj.deleted}
+    }
+    Removed {version:version.clone()}
+}
+
+priv fn delete_object(mut db:bsqlite.Database,req:Http,path:S3Path,mode:str) -> Response needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    check_write_conditions(mut db,path,req)?
+    let version=parameter(req,"versionId")
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let removed=remove_version(mut db,path,version,mode)?
+    script(mut db,"COMMIT")?
+    let headers=version_header(mode,removed.version)
+    if removed.marker { headers.push("x-amz-delete-marker: true\r\n") }
+    Response {status:204,headers}
+}
+priv fn delete_many(mut db:bsqlite.Database,bucket:str,mode:str,body:[u8]) -> Response needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Fault } {
+    let batch=read_deletes(body)?
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let out=""
+    for item in batch.keys {
+        let removed=remove_version(mut db,S3Path {bucket:bucket.clone(),key:item.key.clone()},item.version,mode)?
+        if !batch.quiet {
+            out.push("<Deleted><Key>${xml(item.key)}</Key>")
+            if !item.version.is_empty() { out.push("<VersionId>${xml(item.version)}</VersionId>") }
+            if removed.marker { out.push("<DeleteMarker>true</DeleteMarker><DeleteMarkerVersionId>${xml(removed.version)}</DeleteMarkerVersionId>") }
+            out.push("</Deleted>")
+        }
+    }
+    script(mut db,"COMMIT")?
+    xml_response("DeleteResult",out)
+}

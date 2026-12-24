@@ -1,0 +1,227 @@
+namespace khartoum
+
+priv fn skip(s: str, mut at: u64) {
+    while at < s.len() && (s.byte(at) == 32 || s.byte(at) == 9) { at += 1 }
+}
+
+priv fn take(s: str, mut at: u64, c: u8) -> bool {
+    skip(s, mut at)
+    if at >= s.len() || s.byte(at) != c { return false }
+    at += 1
+    true
+}
+
+priv fn word(s: str, mut at: u64) -> str {
+    let start = at
+    while at < s.len() {
+        let c = s.byte(at)
+        if !letter(c) && !digit(c) && c != 36 && c != 46 && c != 95 { break }
+        at += 1
+    }
+    uppercase(s[start..at]).replace("$$", "")
+}
+
+priv fn string_value(s: str) -> Value { Value { text: s.clone(), string: true } }
+
+priv fn logical(test_value: bool) -> Value {
+    Value { logical: true, number: if test_value { 1.0 } else { 0.0 } }
+}
+
+priv fn blank(v: Value) -> bool {
+    !v.string && !v.logical && !v.numeric && v.error.is_empty()
+}
+
+priv fn checked_number(v: f64) -> Value fails { Fault } {
+    if !std.f64.is_finite(v) { fail Fault { code: "#NUM!" } }
+    number(v)
+}
+
+priv fn as_number(v: Value) -> f64 fails { Fault } {
+    if !v.error.is_empty() { fail Fault { code: v.error.clone() } }
+    if v.string { return std.num.parse_f64(v.text.trim()) ?? { fail Fault { code: "#VALUE!" } } }
+    v.number
+}
+
+priv fn as_integer(v: Value) -> i64 fails { Fault } {
+    let n = as_number(v)?
+    if !std.f64.is_finite(n) || std.f64.abs(n) > 9007199254740991.0 { fail Fault { code: "#NUM!" } }
+    std.f64.trunc(n).to_i64()
+}
+
+priv fn truth(v: Value) -> bool fails { Fault } {
+    if v.string { return test_condition(v.text) ?? { fail Fault { code: "#VALUE!" } } }
+    as_number(v)? != 0.0
+}
+
+priv fn compare(a: Value, b: Value) -> i64 {
+    if a.string || b.string {
+        if !a.string && !blank(a) { return -1 }
+        if !b.string && !blank(b) { return 1 }
+        let left = uppercase(a.text)
+        let right = uppercase(b.text)
+        if left == right { return 0 }
+        return if left < right { -1 } else { 1 }
+    }
+    if a.number == b.number { return 0 }
+    if a.number < b.number { -1 } else { 1 }
+}
+
+priv fn parse_string(s: str, mut at: u64) -> Value fails { Fault } {
+    let out = ""
+    let start = at
+    while at < s.len() {
+        if s.byte(at) == 34 {
+            out.push(s[start..at])
+            at += 1
+            if at == s.len() || s.byte(at) != 34 { return string_value(out) }
+            out.push("\"")
+            start = at + 1
+        }
+        at += 1
+    }
+    fail Fault { code: "#PARSE!" }
+}
+
+// Split only at top-level commas, preserving quoted strings and nested calls.
+// Each function decides when to evaluate its arguments, so an unused branch
+// neither raises an error nor registers a dependency.
+priv fn arguments(s: str, mut at: u64) -> Vec<str> fails { Fault } {
+    let args: Vec<str> = []
+    let quoted = false
+    let nesting: u64 = 0
+    skip(s, mut at)
+    if take(s, mut at, 41) { return args }
+    let start = at
+    while at < s.len() {
+        let c = s.byte(at)
+        if c == 34 { quoted = !quoted }
+        if !quoted {
+            if nesting == 0 && (c == 44 || c == 41) {
+                args.push(s[start..at].trim())
+                if args.len() > 255 { fail Fault { code: "#VALUE!" } }
+                at += 1
+                if c == 41 { return args }
+                start = at
+                continue
+            }
+            if c == 40 { nesting += 1 }
+            if c == 41 { nesting -= 1 }
+        }
+        at += 1
+    }
+    fail Fault { code: "#PARSE!" }
+}
+
+priv fn scalar(mut sheet: Sheet, s: str, depth: u64) -> Value fails { Fault } {
+    if s.is_empty() { return Value {} }
+    let at: u64 = 0
+    let value = expr(mut sheet, s, mut at, 0, depth)?
+    skip(s, mut at)
+    if at != s.len() { fail Fault { code: "#PARSE!" } }
+    value
+}
+
+priv fn count_args(args: Vec<str>, low: u64, high: u64) fails { Fault } {
+    if args.len() < low || args.len() > high { fail Fault { code: "#VALUE!" } }
+}
+
+priv fn optional_number(mut sheet: Sheet, args: Vec<str>, index: u64, fallback: f64, depth: u64) -> f64 fails { Fault } {
+    if index >= args.len() || args[index].is_empty() { return fallback }
+    as_number(scalar(mut sheet, args[index], depth)?)?
+}
+
+priv fn read_cell(mut sheet: Sheet, id: u64, depth: u64) -> Value fails { Fault } {
+    watch(mut sheet, id, id)
+    let value = evaluate(mut sheet, id, depth)
+    if !value.error.is_empty() { fail Fault { code: value.error } }
+    value
+}
+
+priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails { Fault } {
+    if depth > 128 { fail Fault { code: "#DEPTH!" } }
+    if take(s, mut at, 45) { return number(-as_number(atom(mut sheet, s, mut at, depth + 1)?)?) }
+    if take(s, mut at, 43) { return number(as_number(atom(mut sheet, s, mut at, depth + 1)?)?) }
+    if take(s, mut at, 34) { return parse_string(s, mut at)? }
+    if take(s, mut at, 40) {
+        let n = expr(mut sheet, s, mut at, 0, depth + 1)?
+        if !take(s, mut at, 41) { fail Fault { code: "#PARSE!" } }
+        return n
+    }
+    if at >= s.len() { fail Fault { code: "#PARSE!" } }
+    if letter(s.byte(at)) || s.byte(at) == 36 || s.byte(at) == 95 {
+        let name = word(s, mut at)
+        if take(s, mut at, 40) {
+            let args = arguments(s, mut at)?
+            if name == "LAMBDA" && take(s,mut at,40) {
+                let inputs = arguments(s,mut at)?
+                return inline_lambda(mut sheet,args,inputs,depth+1)?
+            }
+            return call_function(mut sheet, name, args, depth + 1)?
+        }
+        if name == "TRUE" || name == "FALSE" { return logical(name == "TRUE") }
+        let slot = bound_name(sheet,name)
+        if slot > 0 {
+            let local = sheet.bindings[slot-1].clone()
+            if !local.body.is_empty() { fail Fault { code: "#CALC!" } }
+            if local.source.area.size() > 1 { fail Fault { code: "#VALUE!" } }
+            return fetch(mut sheet,local.source,0,depth)?
+        }
+        if !name.is_empty() && !digit(name.byte(name.len()-1)) { fail Fault { code: "#NAME?" } }
+        return read_cell(mut sheet, address(name)?, depth)?
+    }
+    let start = at
+    while at < s.len() && (digit(s.byte(at)) || s.byte(at) == 46) { at += 1 }
+    if at == start { fail Fault { code: "#PARSE!" } }
+    if at < s.len() && upper(s.byte(at)) == 69 {
+        at += 1
+        if at < s.len() && (s.byte(at) == 43 || s.byte(at) == 45) { at += 1 }
+        while at < s.len() && digit(s.byte(at)) { at += 1 }
+    }
+    let n = std.num.parse_f64(s[start..at]) ?? { fail Fault { code: "#PARSE!" } }
+    checked_number(n)?
+}
+
+priv fn binary(lhs: Value, rhs: Value, op: u8, equal: bool, different: bool) -> Value fails { Fault } {
+    if op == 60 || op == 61 || op == 62 {
+        let c = compare(lhs, rhs)
+        let yes = if different { c != 0 } else if op == 60 { c < 0 || (equal && c == 0) } else if op == 62 { c > 0 || (equal && c == 0) } else { c == 0 }
+        return logical(yes)
+    }
+    if op == 38 {
+        let result = display(lhs)
+        result.push(display(rhs))
+        if result.len() > 1048576 { fail Fault { code: "#SIZE!" } }
+        return string_value(result)
+    }
+    let a = as_number(lhs)?
+    let b = as_number(rhs)?
+    if op == 94 { return checked_number(std.f64.pow(a, b))? }
+    if op == 43 { return checked_number(a + b)? }
+    if op == 45 { return checked_number(a - b)? }
+    if op == 42 { return checked_number(a * b)? }
+    if b == 0.0 { fail Fault { code: "#DIV/0!" } }
+    checked_number(a / b)?
+}
+
+priv fn expr(mut sheet: Sheet, s: str, mut at: u64, floor: u64, depth: u64) -> Value fails { Fault } {
+    let lhs = atom(mut sheet, s, mut at, depth)?
+    while true {
+        skip(s, mut at)
+        if at >= s.len() { break }
+        let op = s.byte(at)
+        if op == 37 {
+            lhs = number(as_number(lhs)? / 100.0)
+            at += 1
+            continue
+        }
+        let rank: u64 = if op == 60 || op == 61 || op == 62 { 1 } else if op == 38 { 2 } else if op == 43 || op == 45 { 3 } else if op == 42 || op == 47 { 4 } else if op == 94 { 5 } else { 0 }
+        if rank <= floor { break }
+        at += 1
+        let equal = (op == 60 || op == 62) && at < s.len() && s.byte(at) == 61
+        let different = op == 60 && at < s.len() && s.byte(at) == 62
+        if equal || different { at += 1 }
+        let rhs = expr(mut sheet, s, mut at, rank, depth + 1)?
+        lhs = binary(lhs, rhs, op, equal, different)?
+    }
+    lhs
+}

@@ -1,0 +1,7 @@
+Our horse got a $700 rent increase. So we built a spreadsheet in Blood.
+
+Meet Khartoum. Change a cell, watch the chart update, then run SQL on the same sheet. All in your browser.
+
+The horse has requested a recount.
+
+https://khartoum.jcgarzar.workers.dev/

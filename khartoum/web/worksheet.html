@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="MARK_ICON"><meta name="theme-color" content="#0a0a0a">
+<title>Khartoum · Stable budget</title>
+<script>try{if(localStorage.getItem("khartoum.theme")==="paper")document.documentElement.dataset.theme="paper"}catch{}</script>
+<style>/*STYLES*/</style>
+<main id="app">
+<header>
+<button id="file" title="Workbook menu"><i data-icon="FileSpreadsheet"></i><span id="title"></span><i data-icon="ChevronDown"></i></button>
+<button id="saved" aria-label="Open local library"></button><div class="grow"></div>
+<button class="outline" id="followLink" hidden></button>
+<button class="outline" id="refreshLink" aria-label="Refresh linked query" hidden><i data-icon="RefreshCw"></i></button>
+<button id="publishSheet" aria-label="Save to bucket" title="Save this sheet to a bucket" hidden><i data-icon="CloudUpload"></i></button>
+<button class="outline" id="macro"><i data-icon="CodeXml"></i>Macros</button>
+<button class="primary" id="export"><i data-icon="Download"></i>Export<i data-icon="ChevronDown"></i></button>
+</header>
+<div id="commands"></div>
+<div id="tools" role="toolbar" aria-label="Formatting"></div>
+<div id="bar"><input id="address" aria-label="Go to cell"><span class="rule"></span><button id="fx" title="Browse functions"><em>ƒx</em></button><textarea id="formula" rows="1" autocomplete="off" spellcheck="false" aria-label="Formula bar"></textarea></div>
+<div id="viewport" tabindex="-1">
+<div id="canvas"><table id="grid" role="grid" tabindex="0" aria-multiselectable="true" aria-description="Arrow keys move. F2 edits. F6 moves between worksheet controls."></table><div id="charts"></div><textarea rows="1" id="editor" hidden autocomplete="off" spellcheck="false" aria-label="Edit cell"></textarea></div>
+</div>
+<footer><button id="add" title="New sheet"><i data-icon="Plus"></i></button><button id="list" title="All sheets"><i data-icon="List"></i></button><span class="rule"></span><div id="tabs"></div><div class="grow"></div><span id="stats"></span><div id="zoom"><button id="minus" title="Zoom out"><i data-icon="Minus"></i></button><button id="scale" title="Reset zoom">100%</button><button id="plus" title="Zoom in"><i data-icon="Plus"></i></button></div></footer>
+</main>
+<div id="argument" hidden></div><div id="menu" hidden></div><div id="toast" role="status" hidden></div>
+<dialog id="modal" aria-labelledby="heading"><form id="dialogForm"><div class="row"><h2 id="heading"></h2><div class="grow"></div><button type="button" id="close" title="Close"><i data-icon="X"></i></button></div><p id="hint"></p><input id="entry" maxlength="80" aria-label="Name"><div id="macroControls" class="row" hidden>
+<select id="macroScripts" aria-label="Saved macros"></select>
+<input id="macroName" placeholder="Macro name" aria-label="Macro name" maxlength="80">
+<button id="saveMacro" type="button" class="outline"><i data-icon="Save"></i>Save script</button>
+<button id="removeMacro" title="Remove saved script" type="button"><i data-icon="Trash2"></i></button>
+</div><textarea id="code" hidden spellcheck="false" aria-label="Macro source"></textarea><div class="row" id="macroActions" hidden>
+<button id="recordMacro" type="button"><i data-icon="CircleDot"></i>Record cell edits</button>
+<button id="saveKhm" type="button"><i data-icon="Download"></i>Save .khm</button></div>
+<details id="macroGuide" hidden><summary>Language reference</summary>
+<p><b>SET B2 20</b> enters raw text. <b>FILL C2:C9 =A2*B2</b> adjusts relative references.
+<b>CLEAR</b> erases contents. <b>FREEZE</b> turns results into values. <b>ASSERT C2 50</b> and <b>ASSERT =C2&gt;0</b> stop on failure.</p>
+<p>Define values with <b>LET rate = 0.05</b>. Use <b>FOR row = 2 TO 9</b> through <b>NEXT row</b>, with an optional STEP. Insert variables as <b>SET D&#36;{row} =C&#36;{row}*&#36;{rate}</b>.</p>
+<p>Use <b>IF expression THEN</b>, <b>ELSE</b>, <b>END IF</b> and <b>SUB name</b>, <b>END SUB</b>, <b>CALL name</b>. Each command goes on its own line.</p>
+<p><b>CLONE Plan</b> and <b>USE Base</b> switch scenarios. The selected scenario replaces the tab. <b>SHEET Inventory</b> targets a real workbook tab. <b>STYLE A1:C1 BOLD FILL=#d6efe4</b> changes appearance.</p>
+</details><div id="macroPreview" hidden></div><div id="problem" role="alert"></div><div class="row"><button type="button" id="load" hidden>Open .khm</button><div class="grow"></div><button type="button" id="previewMacro" class="outline" hidden>Preview</button><button type="button" id="cancel">Cancel</button><button class="primary" id="confirm">Save</button></div></form></dialog>
+<dialog id="library" aria-label="Insert function">
+<div class="row"><h2>Insert function</h2><small id="functionCount"></small><div class="grow"></div><button id="libraryClose" title="Close"><i data-icon="X"></i></button></div>
+<div class="row"><input id="functionQuery" placeholder="Find a function" aria-label="Search functions"><select id="functionGroup" aria-label="Category"></select></div>
+<div class="function-browser"><div id="functionList"></div><div id="functionInfo"></div></div>
+<div class="row function-actions"><button id="examples" class="primary">Add a formula lab sheet</button><button id="defineFunction" class="outline">New function…</button><button id="manageNames">Names</button><button id="inspect">Inspect cell</button></div>
+</dialog>
+<input type="file" id="upload" hidden>
+<!-- /*LICENSE*/ -->
+<!-- /*FONTS*/ -->
+<script id="kh-snapshot" type="application/octet-stream"></script>
+<script id="kh-program">/*SCRIPT*/</script>
+</html>

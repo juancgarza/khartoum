@@ -1,0 +1,208 @@
+namespace khartoum
+
+priv fn text_at(mut sheet: Sheet, args: Vec<str>, i: u64, depth: u64) -> str fails { Fault } {
+    display(scalar(mut sheet, args[i], depth)?)
+}
+
+priv fn chars_count(s: str) -> u64 {
+    let count: u64 = 0
+    for _ in s.chars() { count += 1 }
+    count
+}
+
+priv fn after_chars(s: str, start: u64, n: u64) -> u64 {
+    let pos = start
+    let left = n
+    while pos < s.len() && left > 0 {
+        pos += std.text.decode_char(s,pos).len
+        left -= 1
+    }
+    pos
+}
+
+priv fn limited_text(text: str) -> Value fails { Fault } {
+    if text.len() > 1048576 { fail Fault { code: "#SIZE!" } }
+    string_value(text)
+}
+
+priv fn join_text(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    let start: u64 = if op == "TEXTJOIN" { 2 } else if op == "JOIN" { 1 } else { 0 }
+    count_args(args, start + 1, 255)?
+    let sep = if start > 0 { text_at(mut sheet, args, 0, depth)? } else { "" }
+    let skip_empty = start == 2 && option_at(mut sheet, args, 1, false, depth)?
+    let out = ""
+    let first = true
+    for i in start..args.len() {
+        let src = operand(mut sheet, args[i], depth)?
+        for j in 0..src.area.size() {
+            let value = display(fetch(mut sheet, src, j, depth)?)
+            if skip_empty && value.is_empty() { continue }
+            if !first { out.push(sep) }
+            first = false
+            out.push(value)
+            if out.len() > 1048576 { fail Fault { code: "#SIZE!" } }
+        }
+    }
+    string_value(out)
+}
+
+priv fn transform_text(op: str, input: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(input.len())
+    let word_start = true
+    let space = false
+    for i in 0..input.len() {
+        let c = input.byte(i)
+        if op == "CLEAN" && c < 32 { continue }
+        if op == "TRIM" {
+            if c == 32 {
+                space = buf.len() > 0
+                continue
+            }
+            if space { buf.push_byte(32) }
+            space = false
+        }
+        if op == "PROPER" || op == "LOWER" {
+            if letter(c) {
+                if op == "PROPER" && word_start { c = upper(c) }
+                else { c = upper(c) + 32 }
+            }
+            word_start = !letter(c) && c < 128
+        }
+        buf.push_byte(c)
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn text_search(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    count_args(args, 2, 3)?
+    let pattern = text_at(mut sheet, args, 0, depth)?
+    let input = text_at(mut sheet, args, 1, depth)?
+    let start = int_at(mut sheet, args, 2, 1, depth)?
+    if start < 1 || start > chars_count(input).to_i64() + 1 { fail Fault { code: "#VALUE!" } }
+    let at = after_chars(input, 0, start.to_u64() - 1)
+    if op == "SEARCH" {
+        pattern = uppercase(pattern)
+        input = uppercase(input)
+        if pattern.contains("*") || pattern.contains("?") || pattern.contains("~") {
+            pattern.push("*")
+            while at <= input.len() {
+                if wildcard(pattern, input[at..]) { return number(start.to_f64()) }
+                if at == input.len() { break }
+                at += std.text.decode_char(input, at).len
+                start += 1
+            }
+            fail Fault { code: "#VALUE!" }
+        }
+    }
+    let offset = input.find_from(pattern, at) ?? { fail Fault { code: "#VALUE!" } }
+    number((chars_count(input[..offset])+1).to_f64())
+}
+
+priv fn split_text(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    count_args(args, 2, 6)?
+    let input = text_at(mut sheet, args, 0, depth)?
+    let sep = text_at(mut sheet, args, 1, depth)?
+    let nth = int_at(mut sheet, args, 2, 1, depth)?
+    if sep.is_empty() || nth == 0 { fail Fault { code: "#VALUE!" } }
+    let insensitive = option_at(mut sheet, args, 3, false, depth)?
+    let search = if insensitive { uppercase(input) } else { input.clone() }
+    let delimiter = if insensitive { uppercase(sep) } else { sep.clone() }
+    let indices: Vec<u64> = []
+    let at: u64 = 0
+    while at < search.len() {
+        if (try search.find_from(delimiter, at)) is .Ok(pos) {
+            indices.push(pos)
+            at = pos + sep.len()
+            if nth > 0 && indices.len() == nth.to_u64() { break }
+        } else { break }
+    }
+    let index = if nth > 0 { nth - 1 } else { indices.len().to_i64() + nth }
+    if index < 0 || index >= indices.len().to_i64() {
+        if option_at(mut sheet, args, 4, false, depth)? && (index == -1 || index == indices.len().to_i64()) {
+            if (op == "TEXTBEFORE") == (nth > 0) { return string_value(input) }
+            return string_value("")
+        }
+        if args.len() > 5 { return scalar(mut sheet, args[5], depth)? }
+        fail Fault { code: "#N/A" }
+    }
+    let pos = indices[index.to_u64()]
+    if op == "TEXTBEFORE" { return string_value(input[..pos].clone()) }
+    string_value(input[pos+sep.len()..].clone())
+}
+
+priv fn text_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    if matches(" JOIN TEXTJOIN CONCAT CONCATENATE ", op) { return join_text(mut sheet, op, args, depth)? }
+    if op == "FIND" || op == "SEARCH" { return text_search(mut sheet, op, args, depth)? }
+    if op == "TEXTBEFORE" || op == "TEXTAFTER" { return split_text(mut sheet, op, args, depth)? }
+    let required: u64 = if op == "REPLACE" { 4 } else if op == "MID" || op == "SUBSTITUTE" { 3 } else if op == "EXACT" || op == "REPT" { 2 } else { 1 }
+    count_args(args, required, if op == "LEFT" || op == "RIGHT" || op == "SUBSTITUTE" { required+1 } else { required })?
+    let value = scalar(mut sheet, args[0], depth)?
+    if op == "T" { return string_value(value.text) }
+    if op == "UNICHAR" || op == "CHAR" {
+        let n = as_integer(value)?
+        if n < 1 || n > 1114111 || (op == "CHAR" && n > 255) || (n >= 55296 && n <= 57343) { fail Fault { code: "#VALUE!" } }
+        return string_value(std.text.from_scalar(n.to_u32()))
+    }
+    let input = display(value)
+    if op == "LEN" { return number(chars_count(input).to_f64()) }
+    if op == "LENB" { return number(input.len().to_f64()) }
+    if op == "VALUE" {
+        let cleaned = input.trim().replace(",", "").replace("$$", "")
+        let percent = cleaned.ends_with("%")
+        if percent { cleaned = cleaned[..cleaned.len()-1].clone() }
+        let n = std.num.parse_f64(cleaned) ?? { fail Fault { code: "#VALUE!" } }
+        return checked_number(if percent { n/100.0 } else { n })?
+    }
+    if op == "CODE" || op == "UNICODE" {
+        if input.is_empty() { fail Fault { code: "#VALUE!" } }
+        return number(std.text.decode_char(input,0).c.to_f64())
+    }
+    if op == "UPPER" { return string_value(uppercase(input)) }
+    if matches(" LOWER PROPER TRIM CLEAN ", op) { return string_value(transform_text(op, input)) }
+    if op == "EXACT" { return logical(input == text_at(mut sheet,args,1,depth)?) }
+    if op == "SUBSTITUTE" {
+        let from = text_at(mut sheet,args,1,depth)?
+        let replacement = text_at(mut sheet,args,2,depth)?
+        let n = int_at(mut sheet,args,3,0,depth)?
+        if n < 0 || (args.len() == 4 && n == 0) { fail Fault { code: "#VALUE!" } }
+        if from.is_empty() { return string_value(input) }
+        let out = ""
+        let at: u64 = 0
+        let count: i64 = 0
+        while at < input.len() {
+            let index = input.find_from(from, at) ?? { break }
+            out.push(input[at..index])
+            count += 1
+            if n == 0 || n == count { out.push(replacement) } else { out.push(from) }
+            at = index + from.len()
+            if out.len() > 1048576 { fail Fault { code: "#SIZE!" } }
+            if count == n { break }
+        }
+        out.push(input[at..])
+        return limited_text(out)?
+    }
+    let n = int_at(mut sheet,args,1,1,depth)?
+    if n < 0 { fail Fault { code: "#VALUE!" } }
+    if op == "REPT" {
+        if input.is_empty() { return string_value("") }
+        if n.to_u64() > 1048576 / input.len() { fail Fault { code: "#SIZE!" } }
+        let out = ""
+        for _ in 0..n.to_u64() { out.push(input) }
+        return string_value(out)
+    }
+    if op == "LEFT" { return string_value(input[..after_chars(input,0,n.to_u64())].clone()) }
+    if op == "RIGHT" {
+        let count = chars_count(input)
+        let pos = after_chars(input,0,count-std.num.min(count,n.to_u64()))
+        return string_value(input[pos..].clone())
+    }
+    let length = int_at(mut sheet,args,2,0,depth)?
+    if n == 0 || length < 0 { fail Fault { code: "#VALUE!" } }
+    let start = after_chars(input,0,n.to_u64()-1)
+    let end = after_chars(input,start,length.to_u64())
+    if op == "MID" { return string_value(input[start..end].clone()) }
+    let out = input[..start].clone()
+    out.push(text_at(mut sheet,args,3,depth)?)
+    out.push(input[end..])
+    limited_text(out)?
+}

@@ -1,0 +1,157 @@
+namespace vault
+
+priv fn list_buckets(mut db:bsqlite.Database,req:Http) -> Response needs { std.sys.Fs } fails { Fault } {
+    if req.method!="GET" { fail bad_method() }
+    let rows=read_db(mut db,"SELECT name,created FROM buckets ORDER BY name",[])?
+    let out="$OWNER<Buckets>"
+    for row in rows.rows {
+        let name=cell_text(row.vals[0])
+        let created=cell_text(row.vals[1])
+        out.push("<Bucket><Name>$name</Name><CreationDate>$created</CreationDate></Bucket>")
+    }
+    out.push("</Buckets>")
+    xml_response("ListAllMyBucketsResult",out)
+}
+
+priv fn create_bucket(mut db:bsqlite.Database,bucket:str) -> Response needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    let found=read_db(mut db,"SELECT name FROM buckets WHERE name=?",[sql_text(bucket)])?
+    if !found.is_empty() { fail Fault {status:409,kind:"BucketAlreadyOwnedByYou",detail:"Bucket already exists."} }
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let _=write_db(mut db,"INSERT INTO buckets(name,created) VALUES(?,?)",[sql_text(bucket),sql_text(iso_now())])?
+    record(mut db,"CreateBucket",S3Object {bucket:bucket.clone(),key:""},"")?
+    script(mut db,"COMMIT")?
+    Response {headers:"Location: /$bucket\r\n"}
+}
+
+priv fn bucket_versioning(mut db:bsqlite.Database,req:Http,bucket:str,mode:str,body:[u8]) -> Response needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    if req.method=="GET" {
+        return xml_response("VersioningConfiguration",if mode.is_empty() { "" } else { "<Status>$mode</Status>" })
+    }
+    if req.method!="PUT" { fail bad_method() }
+    let setting=version_setting(body)?
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let _=write_db(mut db,"UPDATE buckets SET versioning=? WHERE name=?",[sql_text(setting),sql_text(bucket)])?
+    record(mut db,"Versioning$setting",S3Object {bucket:bucket.clone(),key:""},"")?
+    script(mut db,"COMMIT")?
+    Response {}
+}
+priv fn remove_bucket(mut db:bsqlite.Database,bucket:str) -> Response needs { std.sys.Fs,std.sys.Clock } fails { Fault } {
+    let rows=read_db(mut db,"SELECT id FROM versions WHERE bucket=? LIMIT 1",[sql_text(bucket)])?
+    let uploads=read_db(mut db,"SELECT id FROM uploads WHERE bucket=? LIMIT 1",[sql_text(bucket)])?
+    if !rows.is_empty() || !uploads.is_empty() {
+        fail Fault {status:409,kind:"BucketNotEmpty",detail:"Remove every version, delete marker and pending upload first."}
+    }
+    script(mut db,"BEGIN")?
+    errdefer rollback(mut db)
+    let _=write_db(mut db,"DELETE FROM buckets WHERE name=?",[sql_text(bucket)])?
+    record(mut db,"DeleteBucket",S3Object {bucket:bucket.clone(),key:""},"")?
+    script(mut db,"COMMIT")?
+    Response {status:204}
+}
+
+priv fn list_text(text:str,url:bool) -> str {
+    if url { encoded(text).replace("%2F","/") } else { xml(text) }
+}
+priv fn list_token(s:str) -> str { std.enc.base64_str("v1/$s",.UrlNoPad) }
+priv fn list_cursor(token:str) -> str fails { Fault } {
+    let bad=bad_argument("Invalid continuation token.")
+    let data=std.enc.base64_decode_vec(token,.UrlNoPad) ?? { fail bad }
+    let value=std.text.from_utf8_slice(data) ?? { fail bad }
+    if !value.starts_with("v1/") { fail bad }
+    value[3..].clone()
+}
+priv fn list_group(key:str,prefix:str,delimiter:str) -> str {
+    if delimiter.is_empty() || !key.starts_with(prefix) { return "" }
+    let split=key[prefix.len()..].clone().find(delimiter) ?? { return "" }
+    key[..prefix.len()+split+delimiter.len()].clone()
+}
+
+// Page through the index in bounded batches. A grouped prefix counts once
+// and is never repeated on the following page, even for a directory spanning
+// several index batches. Version markers also retain the per-key position.
+priv fn list_objects(mut db:bsqlite.Database,req:Http,bucket:str) -> Response needs { std.sys.Fs } fails { Fault } {
+    let versions=req.query.contains("versions")
+    let v2=!versions && parameter(req,"list-type")=="2"
+    let prefix=parameter(req,"prefix")
+    let delimiter=parameter(req,"delimiter")
+    let url=parameter(req,"encoding-type")=="url"
+    let max_keys=list_limit(req,"max-keys")?
+    let marker=parameter(req,if versions { "key-marker" } else if v2 { "start-after" } else { "marker" })
+    let token=parameter(req,"continuation-token")
+    if v2 && !token.is_empty() { marker=list_cursor(token)? }
+    let vid=parameter(req,"version-id-marker")
+    let cursor=prefix.clone()
+    let before=std.i64.MAX
+    if !marker.is_empty() && marker>=prefix {
+        cursor=marker.clone()
+        before=0
+        if versions && !vid.is_empty() {
+            let obj=object_at(mut db,bucket,marker,vid)? ?? { fail bad_argument("Invalid version marker.") }
+            before=obj.id
+        }
+    }
+    let filter=if versions { "" } else { " AND v.id=h.version AND v.deleted=0" }
+    let query="SELECT v.object_key,v.version_id,v.bytes,v.etag,v.modified,v.deleted,v.id,h.version FROM versions v JOIN heads h ON h.bucket=v.bucket AND h.object_key=v.object_key WHERE v.bucket=? AND v.object_key>=? AND (v.object_key>? OR v.id<?)$filter ORDER BY v.object_key,v.id DESC LIMIT 256"
+    let out="<Name>$bucket</Name><Prefix>${list_text(prefix,url)}</Prefix><MaxKeys>$max_keys</MaxKeys>"
+    if !delimiter.is_empty() { out.push("<Delimiter>${list_text(delimiter,url)}</Delimiter>") }
+    if url { out.push("<EncodingType>url</EncodingType>") }
+    if versions { out.push("<KeyMarker>${list_text(marker,url)}</KeyMarker><VersionIdMarker>${xml(vid)}</VersionIdMarker>") }
+    else if !v2 { out.push("<Marker>${list_text(marker,url)}</Marker>") }
+    else if !token.is_empty() { out.push("<ContinuationToken>${xml(token)}</ContinuationToken>") }
+    else if !marker.is_empty() { out.push("<StartAfter>${list_text(marker,url)}</StartAfter>") }
+    let grouped=""
+    let next_key=""
+    let next_version=""
+    let count:u64=0
+    let more=false
+    let done=max_keys==0
+    while !done {
+        let page=read_db(mut db,query,[sql_text(bucket),sql_text(cursor),sql_text(cursor),sql_int(before)])?
+        if page.len()<256 { done=true }
+        for row in page.rows {
+            let key=cell_text(row.vals[0])
+            if !key.starts_with(prefix) { done=true
+                break }
+            cursor=key.clone()
+            before=cell_int(row.vals[6])
+            let group=list_group(key,prefix,delimiter)
+            if !group.is_empty() && (group==grouped || group<=marker) { continue }
+            if count==max_keys { more=true
+                done=true
+                break }
+            count+=1
+            if !group.is_empty() {
+                grouped=group.clone()
+                next_key=group.clone()
+                next_version=""
+                out.push("<CommonPrefixes><Prefix>${list_text(group,url)}</Prefix></CommonPrefixes>")
+                continue
+            }
+            next_key=key.clone()
+            next_version=cell_text(row.vals[1])
+            let deleted=cell_int(row.vals[5])!=0
+            let tag=if deleted { "DeleteMarker" } else if versions { "Version" } else { "Contents" }
+            out.push("<$tag><Key>${list_text(key,url)}</Key>")
+            if versions {
+                let latest=before==cell_int(row.vals[7])
+                out.push("<VersionId>$next_version</VersionId><IsLatest>$latest</IsLatest>")
+            }
+            out.push("<LastModified>${cell_text(row.vals[4])}</LastModified>")
+            if !deleted {
+                out.push("<ETag>&quot;${cell_text(row.vals[3])}&quot;</ETag><Size>${cell_text(row.vals[2])}</Size><StorageClass>STANDARD</StorageClass>")
+            }
+            if !v2 || parameter(req,"fetch-owner")=="true" { out.push(OWNER) }
+            out.push("</$tag>")
+        }
+    }
+    out.push("<IsTruncated>$more</IsTruncated>")
+    if v2 { out.push("<KeyCount>$count</KeyCount>") }
+    if more {
+        if versions { out.push("<NextKeyMarker>${list_text(next_key,url)}</NextKeyMarker><NextVersionIdMarker>$next_version</NextVersionIdMarker>") }
+        else if v2 { out.push("<NextContinuationToken>${list_token(next_key)}</NextContinuationToken>") }
+        else { out.push("<NextMarker>${list_text(next_key,url)}</NextMarker>") }
+    }
+    xml_response(if versions { "ListVersionsResult" } else { "ListBucketResult" },out)
+}

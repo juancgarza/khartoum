@@ -1,0 +1,138 @@
+namespace vault
+
+priv struct Claim {
+    owner:str,
+    minimum:i64,
+    time:i64,
+    attempts:i64= -1,
+    count:i64=100,
+    ids_only:bool=false,
+    force:bool=false,
+    last:Option<StreamId>=.None,
+}
+priv struct ClaimResult {
+    body:std.bytes.Bytes=std.bytes.Bytes.new(),
+    removed:std.bytes.Bytes=std.bytes.Bytes.new(),
+    taken:u64=0,
+    missing:u64=0,
+}
+priv fn claim_options(r:Command,now:i64,mut pos:u64) -> Claim fails { Fault } {
+    let auto=r.op=="xautoclaim"
+    let plan=Claim {owner:key_arg(r,3)?,minimum:std.num.max(0,integer_arg(r,4)?),time:now}
+    let i=pos
+    if !auto {
+        while i<r.args.len() {
+            let id=arg(r,i)
+            if id.is_empty() || id.byte(0)<48 || id.byte(0)>57 { break }
+            let _=stream_id(id)?
+            i+=1
+        }
+        if i==pos { fail stream_bad_id() }
+        pos=i
+    }
+    while i<r.args.len() {
+        let word=lower(arg(r,i))
+        i+=1
+        if word=="justid" { plan.ids_only=true; continue }
+        if word=="force" && !auto { plan.force=true; continue }
+        if i>=r.args.len() { fail syntax() }
+        if auto {
+            if word!="count" { fail syntax() }
+            plan.count=integer_arg(r,i)?
+            if plan.count<1 || plan.count>100000 { fail redis_fault("COUNT must be between 1 and 100000") }
+        } else if word=="lastid" { plan.last=.Some(stream_id(arg(r,i))?) }
+        else {
+            let value=integer_arg(r,i)?
+            if value<0 { fail number_error() }
+            if word=="idle" { plan.time=std.num.max(0,now-value) }
+            else if word=="time" { plan.time=std.num.min(now,value) }
+            else if word=="retrycount" { plan.attempts=value }
+            else { fail syntax() }
+        }
+        i+=1
+    }
+    plan
+}
+priv fn claim_entry(mut db:bsqlite.Database,mut out:ClaimResult,plan:Claim,group:i64,
+    id:str,entry:i64,attempts:i64,now:i64) needs { std.sys.Fs } fails { Fault } {
+    if entry==0 {
+        if pending_delete(mut db,group,stream_sort_id(stream_id(id)?))?>0 {
+            out.missing+=1
+            append_bulk(mut out.removed,id)
+        }
+        return
+    }
+    if out.taken==0 { stream_consumer(mut db,group,plan.owner,now)? }
+    let count=if plan.attempts>=0 { plan.attempts } else if plan.ids_only {attempts} else {next_delivery(attempts)}
+    pending_set(mut db,group,id,plan.owner,plan.time,count)?
+    if plan.ids_only { append_bulk(mut out.body,id) }
+    else {
+        out.body.push_str("*2\r\n")
+        append_bulk(mut out.body,id)
+        stream_field_reply(mut db,entry,mut out.body)?
+    }
+    out.taken+=1
+}
+priv fn claim_ids(mut db:bsqlite.Database,r:Command,key:str,group:i64,plan:Claim,now:i64,end:u64,mut result:ClaimResult) needs { std.sys.Fs } fails { Fault } {
+    for i in 5..end {
+        let id=stream_id(arg(r,i))?
+        let sort=stream_sort_id(id)
+        let pending=read_db(mut db,"SELECT delivered_ms,deliveries FROM stream_pending WHERE group_id=? AND sort_id=?",[sql_int(group),sql_text(sort)])?
+        if pending.is_empty() && !plan.force { continue }
+        let rows=read_db(mut db,"SELECT id FROM stream_entries WHERE key=? AND sort_id=?",[sql_text(key),sql_text(sort)])?
+        let entry=if rows.is_empty() {0} else {cell_int(rows.rows[0].vals[0])}
+        let attempts:i64=1
+        if !pending.is_empty() {
+            if entry>0 && now-cell_int(pending.rows[0].vals[0])<plan.minimum { continue }
+            attempts=cell_int(pending.rows[0].vals[1])
+        }
+        claim_entry(mut db,mut result,plan,group,stream_id_str(id),entry,attempts,now)?
+    }
+}
+
+// XAUTOCLAIM scans at most 10 times COUNT, plus one lookahead for
+// the next cursor. A deleted entry consumes one result slot as in Redis 7.
+priv fn claim_scan(mut db:bsqlite.Database,key:str,group:i64,plan:Claim,start:str,now:i64,mut result:ClaimResult) -> str needs { std.sys.Fs } fails { Fault } {
+    let limit=plan.count*10
+    let data=read_db(mut db,r#"
+        SELECT p.entry_id,e.id,p.delivered_ms,p.deliveries FROM stream_pending p
+        LEFT JOIN stream_entries e ON e.key=? AND e.sort_id=p.sort_id
+        WHERE p.group_id=? AND p.sort_id>=? ORDER BY p.sort_id LIMIT ?
+    "#,[sql_text(key),sql_int(group),sql_text(start),sql_int(limit+1)])?
+    let scanned:i64=0
+    for row in data.rows {
+        let entry=cell_int(row.vals[1])
+        let id=cell_text(row.vals[0])
+        if scanned>=limit || result.taken+result.missing>=plan.count.to_u64() { return id }
+        scanned+=1
+        if entry>0 && now-cell_int(row.vals[2])<plan.minimum { continue }
+        claim_entry(mut db,mut result,plan,group,id,entry,cell_int(row.vals[3]),now)?
+    }
+    "0-0"
+}
+priv fn claim_work(mut db:bsqlite.Database,r:Command,key:str,group:StreamGroup,now:i64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Fault } {
+    let auto=r.op=="xautoclaim"
+    let end:u64=if auto {6} else {5}
+    let plan=claim_options(r,now,mut end)?
+    let result=ClaimResult {}
+    let out=std.bytes.Bytes.new()
+    if auto {
+        let start=stream_sort_id(stream_id(arg(r,5))?)
+        let next=claim_scan(mut db,key,group.id,plan,start,now,mut result)?
+        out.push_str("*3\r\n")
+        append_bulk(mut out,next)
+    } else {
+        claim_ids(mut db,r,key,group.id,plan,now,end,mut result)?
+        if plan.last is .Some(last) {
+            if stream_sort_id(last)>group.cursor { group_cursor(mut db,group.id,last,-1)? }
+        }
+    }
+    if result.taken>0 || result.missing>0 || plan.last.is_some() { touch_key(mut db,key)? }
+    out.push_bytes(reply_array(result.taken))
+    out.push_bytes(result.body)
+    if auto {
+        out.push_bytes(reply_array(result.missing))
+        out.push_bytes(result.removed)
+    }
+    out
+}
