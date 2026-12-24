@@ -1,0 +1,9 @@
+i built a spreadsheet engine in @blood_lang and named it Khartoum after the horse in The Godfather.
+
+then i fed it 400 real Excel files.
+
+case 35742 scores a horse show.
+
+Khartoum won that load test by 104 ms. 🩸
+
+https://khartoum.jcgarzar.workers.dev/benchmarks/

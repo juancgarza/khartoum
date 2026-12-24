@@ -60,6 +60,10 @@ Wasm SHA-256            {results['engines']['khartoum']['version']}
 
 def bundle():
     yield 'Start here.txt',guide()
+    yield 'Launch-post.txt',(FILMS/'Launch-post.txt').read_bytes()
+    for ext in ['.mp4','.vtt']:
+        name=NAME+'-Short'+ext
+        yield name,(FILMS/name).read_bytes()
     for name in ['Khartoum-Nocturne.wav','Khartoum-Nocturne.mp3']:
         yield name,(FILMS/name).read_bytes()
     for variant in ['', '-Vertical']:
