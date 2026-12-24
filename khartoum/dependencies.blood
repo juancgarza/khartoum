@@ -13,8 +13,11 @@ pub struct Region {
 // Reverse dependency index. Single cells use their own keys. Short ranges
 // are filed under 32-row bands and large ranges share one fallback bucket.
 // The rectangle check below filters unrelated columns in a band.
-priv const BAND_BASE: u64 = 17179869184
-priv const LONG_RANGES: u64 = 17179901952
+@derive(Copy)
+priv struct Dependency { owner: u64, first: u64, last: u64 }
+
+priv const BAND_BASE: u64 = 2199023255552
+priv const LONG_RANGES: u64 = 2199027449856
 
 priv fn index_edge(mut sheet: Sheet, key: u64, owner: u64, adding: bool) {
     let dependents = sheet.reverse.remove(key) ?? Set.new()
@@ -36,6 +39,13 @@ priv fn index_range(mut sheet: Sheet, area: Region, owner: u64, adding: bool) {
 priv fn watch(mut sheet: Sheet, a: u64, b: u64) {
     let owner = sheet.active
     if owner == BAND_BASE { return }
+    if !sheet.tabs.is_empty() {
+        if sheet.trace && !sheet.needs_full {
+            if sheet.edges.len()>=500000 { sheet.needs_full = true }
+            else { sheet.edges.push(Dependency { owner,first: a,last: b }) }
+        }
+        return
+    }
     let refs = sheet.deps.remove(owner) ?? Region.SoA.new()
     let area = Region {
         left: std.num.min(a % 16384, b % 16384),

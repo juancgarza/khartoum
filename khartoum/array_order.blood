@@ -1,0 +1,126 @@
+namespace khartoum
+
+priv struct SortKey { position: u64, key: Value, order: i64 }
+
+// Generate an index instead of copying the data through each sort pass.
+// Ties retain the order established by the previous (less significant) key.
+priv fn sort_index(mut sheet: Sheet, src: Operand, by_column: bool, field: u64, order: i64, indexes: Vec<u64>, depth: u64) -> Vec<u64> fails { Fault } {
+    let w = src.area.width()
+    let along = if by_column { src.area.height() } else { w }
+    if field >= along || (order != 1 && order != -1) { fail Fault { code: "#VALUE!" } }
+    let keys: Vec<SortKey> = []
+    for pos in 0..indexes.len() {
+        let i = if by_column { field*w+indexes[pos] } else { indexes[pos]*w+field }
+        keys.push(SortKey { position: pos, key: item(mut sheet,src,i,depth), order })
+    }
+    keys.sort_by { a,b =>
+        let delta = if blank(a.key) && !blank(b.key) { 1 } else if !blank(a.key) && blank(b.key) { -1 } else { compare(a.key,b.key)*a.order }
+        if delta < 0 || (delta == 0 && a.position < b.position) { std.Ordering.Less }
+        else if delta > 0 || (delta == 0 && a.position > b.position) { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let sorted: Vec<u64> = []
+    for key in keys { sorted.push(indexes[key.position]) }
+    sorted
+}
+
+priv fn reorder(mut sheet: Sheet, src: Operand, by_column: bool, indexes: Vec<u64>, depth: u64) -> Value fails { Fault } {
+    let w = src.area.width()
+    let out_w = if by_column { indexes.len() } else { w }
+    let h = if by_column { src.area.height() } else { indexes.len() }
+    let n = array_size(out_w,h)?
+    let values: Vec<Value> = []
+    for i in 0..n {
+        let y = i/out_w
+        let x = i%out_w
+        values.push(item(mut sheet,src,if by_column { y*w+indexes[x] } else { indexes[y]*w+x },depth))
+    }
+    matrix(mut sheet,out_w,values)?
+}
+
+priv fn unique_index(mut sheet: Sheet, src: Operand, by_column: bool, once: bool, depth: u64) -> Vec<u64> {
+    let w = src.area.width()
+    let entries = if by_column { w } else { src.area.height() }
+    let fields = if by_column { src.area.height() } else { w }
+    let counts: Map<str,u64> = Map.new()
+    let first: Vec<u64> = []
+    let keys: Vec<str> = []
+    for pos in 0..entries {
+        let key = ""
+        for j in 0..fields {
+            let v = item(mut sheet,src,if by_column { j*w+pos } else { pos*w+j },depth)
+            let text = uppercase(display(v))
+            let kind = if v.string { "s" } else if v.logical { "b" } else if v.numeric { "n" } else { "e" }
+            key.push("$kind${text.len()}:$text")
+        }
+        let count = counts.get(key) ?? 0
+        if count == 0 {
+            first.push(pos)
+            if once { keys.push(key.clone()) }
+        }
+        counts.insert(move key,count+1)
+    }
+    if !once { return first }
+    let result: Vec<u64> = []
+    for j in 0..first.len() {
+        if (counts.get(keys[j]) ?? 0) == 1 { result.push(first[j]) }
+    }
+    result
+}
+
+priv fn select_array(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    let many = op == "SORTBY" || op.starts_with("CHOOSE")
+    count_args(args,if many || op == "FILTER" { 2 } else { 1 },if many { 255 } else if op == "SORT" { 4 } else { 3 })?
+    let src = operand(mut sheet,args[0],depth)?
+    let w = src.area.width()
+    let h = src.area.height()
+    let _ = array_size(w,h)?
+    let indexes: Vec<u64> = []
+    let cols = false
+    if op == "FILTER" {
+        let mask = operand(mut sheet,args[1],depth)?
+        cols = mask.area.height() == 1 && mask.area.width() == w
+        if !cols && (mask.area.height() != h || mask.area.width() != 1) { fail Fault { code: "#VALUE!" } }
+        for i in 0..mask.area.size() {
+            if truth(fetch(mut sheet,mask,i,depth)?)? { indexes.push(i) }
+        }
+        if indexes.is_empty() && args.len() > 2 { return scalar(mut sheet,args[2],depth)? }
+    } else if op == "UNIQUE" {
+        cols = option_at(mut sheet,args,1,false,depth)?
+        let once = option_at(mut sheet,args,2,false,depth)?
+        indexes = unique_index(mut sheet,src,cols,once,depth)
+    } else if op.starts_with("CHOOSE") {
+        cols = op == "CHOOSECOLS"
+        let count = (if cols { w } else { h }).to_i64()
+        for i in 1..args.len() {
+            let seq = operand(mut sheet,args[i],depth)?
+            for j in 0..seq.area.size() {
+                let k = as_integer(fetch(mut sheet,seq,j,depth)?)?
+                if k == 0 || k > count || k < -count { fail Fault { code: "#VALUE!" } }
+                indexes.push((if k < 0 { count+k } else { k-1 }).to_u64())
+            }
+        }
+    } else if op == "SORT" {
+        let field = positive(mut sheet,args,1,1,depth)?
+        let order = int_at(mut sheet,args,2,1,depth)?
+        cols = option_at(mut sheet,args,3,false,depth)?
+        let count = if cols { w } else { h }
+        for i in 0..count { indexes.push(i) }
+        indexes = sort_index(mut sheet,src,cols,field-1,order,indexes,depth)?
+    } else {
+        let j = args.len()/2
+        while j > 0 {
+            let key = operand(mut sheet,args[2*j-1],depth)?
+            let order = int_at(mut sheet,args,2*j,1,depth)?
+            let across = key.area.height() == 1 && key.area.width() == w
+            if !across && (key.area.width() != 1 || key.area.height() != h) { fail Fault { code: "#VALUE!" } }
+            if indexes.is_empty() {
+                cols = across
+                for i in 0..key.area.size() { indexes.push(i) }
+            } else if cols != across { fail Fault { code: "#VALUE!" } }
+            indexes = sort_index(mut sheet,key,cols,0,order,indexes,depth)?
+            j -= 1
+        }
+    }
+    reorder(mut sheet,src,cols,indexes,depth)?
+}

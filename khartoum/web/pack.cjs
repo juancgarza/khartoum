@@ -5,8 +5,8 @@ const path = require("node:path");
 const {deflateSync} = require("node:zlib");
 
 const scripts = [
-  "compare", "stream-groups", "iron", "grid", "data", "formulas", "workbook",
-  "editing", "panels", "formatting", "analysis", "charts", "excel", "excel-charts",
+  "compare", "stream-groups", "codecs", "grid", "references", "dependencies", "numeric", "blood-model", "data", "formulas", "workbook",
+  "editing", "panels", "formatting", "conditional", "analysis", "charts", "excel", "excel-rules", "excel-writer", "excel-charts",
   "tabs", "storage", "macros", "db-worker", "portable", "sql-params", "database",
   "sample", "studio", "studio-session", "connections", "sql-forms", "sql-view",
   "sql-studio", "s3-client", "s3-select", "object-sql", "object-tags", "notifications",
@@ -36,7 +36,7 @@ function engines() {
   const fallback = resolve("../Khartoum.html");
   const source = fs.existsSync(fallback) ? read(fallback) : "";
   const a = source.match(/new WebAssembly\.Module\(\s*Uint8Array\.from\(atob\("([A-Za-z0-9+/=]+)"\)/);
-  const b = source.match(/databaseModule\?\?=WebAssembly\.compile\(Iron\.unzlibSync\(fromBase64\("([A-Za-z0-9+/=]+)"\)/);
+  const b = source.match(/databaseModule\?\?=WebAssembly\.compile\(Codec\.unzlibSync\(fromBase64\("([A-Za-z0-9+/=]+)"\)/);
   if (!a || !b) throw Error("Missing Blood engines. Build with khartoum/build-web.sh or use the React source archive.");
   return {sheet:a[1], sql:b[1]};
 }
@@ -52,7 +52,8 @@ function compile() {
     "/*SCRIPT*/":program,
     "MARK_ICON":"data:image/svg+xml;base64,"+encode(bytes("mark.svg")),
     "/*LICENSE*/":read("lucide-license.txt"),
-    "/*FONTS*/":["Anton","OpenMono"].map(f=>read("fonts/"+f+"-OFL.txt")).join("\n").replaceAll("--","- -"),
+    // Normalize the upstream license before compressing the export prefix.
+    "/*FONTS*/":["Anton","OpenMono"].map(f=>read("fonts/"+f+"-OFL.txt").replace(/\r\n/g,"\n")).join("\n").replaceAll("--","- -"),
     "BRAND_SVG":JSON.stringify(read("mark.svg")+read("wordmark.svg")),
     "MACRO_EXAMPLE":JSON.stringify(read(runtime("../automate.khm"))),
     "FUNCTION_INDEX":read("function-data.json").replaceAll("</","<\\/"),
@@ -70,7 +71,7 @@ function compile() {
   if(snapshot<0||html.split("STANDALONE_PREFIX_DATA").length!==2)throw Error("Missing export template");
   return html.replace("STANDALONE_PREFIX_DATA",compress(html.slice(0,snapshot)));
 }
-module.exports={compile};
+module.exports={compile,engines};
 if(require.main===module){
   const target=fs.existsSync(resolve("runtime/engine.wasm"))?"Khartoum.html":"../Khartoum.html";
   fs.writeFileSync(resolve(target),compile());

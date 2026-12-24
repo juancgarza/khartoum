@@ -18,42 +18,7 @@ const engine = new WebAssembly.Instance(
   {env:{kh_sheet_request:worksheetRequest}},
 ).exports;
 engine.__wasm_call_ctors();
-function blood(text, macro = "") {
-  const enc = new TextEncoder(),
-    src = enc.encode(text),
-    code = enc.encode(macro);
-  let cap = Math.max(4096, src.length * 2);
-  for (;;) {
-    const size = src.length + code.length + cap,
-      p = engine.blood_alloc(size, 16);
-    if (!p) throw Error("Worksheet too large");
-    try {
-      const m = new Uint8Array(engine.memory.buffer);
-      m.set(src, p);
-      m.set(code, p + src.length);
-      const out = p + src.length + code.length,
-        n = engine.recalculate(
-          p,
-          src.length,
-          p + src.length,
-          code.length,
-          out,
-          cap,
-        );
-      if (n > cap) {
-        cap = n;
-        continue;
-      }
-      const result = new TextDecoder().decode(
-        new Uint8Array(engine.memory.buffer, out, n),
-      );
-      if (result.startsWith("\x01")) throw Error(result.slice(1));
-      return result;
-    } finally {
-      engine.blood_free(p, size);
-    }
-  }
-}
+const bloodFunctions=supportedFunctions(engine);
 const view = $("viewport"),
   grid = $("grid"),
   bar = $("formula"),

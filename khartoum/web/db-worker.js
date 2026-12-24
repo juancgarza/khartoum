@@ -58,7 +58,7 @@ function toBase64(bytes){
 let databaseModule;
 const databaseActions={query:0,execute:1,tables:2,schema:3,verify:4};
 async function localSQL(op,payload={},image=new Uint8Array(),tables=[],signal){
-  databaseModule??=WebAssembly.compile(Iron.unzlibSync(fromBase64("VAULT_WASM")));
+  databaseModule??=WebAssembly.compile(Codec.unzlibSync(fromBase64("VAULT_WASM")));
   const module=await databaseModule;
   const code="("+bloodSqlWorker.toString()+")()";
   const url=URL.createObjectURL(new Blob([code],{type:"text/javascript"}));
@@ -80,7 +80,7 @@ async function localSQL(op,payload={},image=new Uint8Array(),tables=[],signal){
 }
 function storeImage(bytes,name){
   if(bytes.length>33554432)throw Error("Workbook databases are limited to 32 MiB.");
-  return {name,size:bytes.length,zlib:toBase64(Iron.zlibSync(bytes,{level:4}))};
+  return {name,size:bytes.length,zlib:toBase64(Codec.zlibSync(bytes,{level:4}))};
 }
 function validateImage(image){
   if(image!=null&&(!image||typeof image.name!=="string"||image.name.length>256||
@@ -90,7 +90,7 @@ function validateImage(image){
 function databaseBytes(image=book.database){
   if(!image)return new Uint8Array();
   validateImage(image);
-  const data=Iron.unzlibSync(fromBase64(image.zlib),{out:new Uint8Array(image.size)});
+  const data=Codec.unzlibSync(fromBase64(image.zlib),{out:new Uint8Array(image.size)});
   if(data.length!==image.size||new TextDecoder().decode(data.subarray(0,16))!=="SQLite format 3\0")
     throw Error("Invalid SQLite image.");
   return data;

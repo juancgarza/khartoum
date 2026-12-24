@@ -101,7 +101,7 @@ priv fn apply_lambda(mut sheet: Sheet, slot: u64, params: Vec<Operand>, depth: u
 
 priv fn invoke_local(mut sheet: Sheet, slot: u64, args: Vec<str>, depth: u64) -> Value fails { Fault } {
     let params: Vec<Operand> = []
-    for arg in args { params.push(operand(mut sheet,arg,depth)?) }
+    for arg in args { params.push(if arg.is_empty() { Operand { omitted: true } } else { operand(mut sheet,arg,depth)? }) }
     apply_lambda(mut sheet,slot,params,depth)?
 }
 

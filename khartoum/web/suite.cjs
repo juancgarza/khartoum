@@ -1,6 +1,6 @@
 // Run each file with an isolated browser profile and report every failure.
 const {spawnSync}=require('node:child_process');
-const suites=['test','parity','scale','editing','formatting','analysis','formulas','macros','storage','excel','charts','xlsx-charts','database','vault','objects','transfers','parameters','live','workspace','save-path','s3-select','appearance','connections','print','portable','demo','compare','groups','accessibility'];
+const suites=['test','blood','parity','scale','editing','formatting','analysis','formulas','macros','storage','excel','charts','xlsx-charts','database','vault','objects','transfers','parameters','live','workspace','save-path','s3-select','appearance','connections','print','portable','demo','compare','groups','accessibility'];
 const selected=process.argv.slice(2);
 const chosen=selected.length?selected:suites;
 const failures=[];

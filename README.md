@@ -4,6 +4,7 @@
 
 | Start here | What opens |
 |---|---|
+| [Live worksheet](https://khartoum.jcgarzar.workers.dev/) | Open the React app on Cloudflare. Your data stays in this browser. |
 | [Khartoum.html](khartoum/Khartoum.html) | The offline workbook. Save the file and open it in a modern browser. Includes formulas, macros and embedded SQLite. |
 | [React and Vite](khartoum/web/README.md) | Install with `npm ci` in `khartoum/web`. Run `npm run dev` or deploy `dist/` after `npm run build`. |
 | [Cloudflare](khartoum/web/README.md#cloudflare) | Upload `Khartoum-cloudflare-pages.zip` to Pages or run `npm run deploy:cloudflare` for Workers Static Assets. Each browser keeps its own workbook. |
@@ -62,4 +63,8 @@ Use a different port for a fresh browser origin. A different port alone does not
 - [Design workflow](khartoum/design/README.md)
 - [Development and verification](DEVELOPMENT.md) for the source checkout
 
-The calculation engines have different scopes. The browser uses IronCalc WebAssembly plus Khartoum helpers. Native formulas, macro control flow, the database and the storage service are written in Blood. Excel and Sheets compatibility is partial. Keep original workbooks, especially those with VBA, external data or advanced drawings.
+The terminal and the browser share a formula engine written in Blood. The browser runs its WebAssembly build locally. The engine lists 492 function names, including compatibility aliases. The worksheet adds named helpers for a total of 505 distinct names. Excel and Sheets compatibility is partial. Keep original workbooks, especially those with VBA, external data or advanced drawings.
+
+## How fast is it?
+
+See the [measurement protocol and results](benchmarks/README.md) for LibreOffice Calc, HyperFormula and Khartoum.

@@ -20,7 +20,7 @@ function paperSize(opts){
   return {width,height,margin,top,insideW:width-margin*2,insideH:height-top-margin-(opts.titles?27:0)};
 }
 // Use the normal formula and conditional formatting accessors without
-// changing the editor's selection, IronCalc settings, undo or value cache.
+// changing the editor's selection, undo or value cache.
 function printContext(index,fn){
   const old=book.index,cache=values;
   book.index=index;values=[];

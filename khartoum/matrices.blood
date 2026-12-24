@@ -1,0 +1,137 @@
+namespace khartoum
+
+priv const MATRIX_OPS: str = " MMULT MUNIT MDETERM MINVERSE "
+
+priv fn numeric_matrix(mut sheet: Sheet,src: Operand,depth: u64) -> Vec<f64> fails { Fault } {
+    let n = array_size(src.area.width(),src.area.height())?
+    let data: Vec<f64> = []
+    for i in 0..n {
+        let v = fetch(mut sheet,src,i,depth)?
+        if !v.numeric { fail Fault { code: "#VALUE!" } }
+        data.push(v.number)
+    }
+    data
+}
+
+priv fn identity_matrix(size: u64) -> Vec<f64> {
+    let data: Vec<f64> = []
+    for j in 0..size*size { data.push(if j%size==j/size { 1.0 } else { 0.0 }) }
+    data
+}
+
+priv fn number_matrix(mut sheet: Sheet,width: u64,items: Vec<f64>) -> Value fails { Fault } {
+    let values: Vec<Value> = []
+    for n in items { values.push(checked_number(n)?) }
+    matrix(mut sheet,width,values)?
+}
+
+priv fn swap_rows(mut data: Vec<f64>,w: u64,a: u64,b: u64) {
+    for x in 0..w {
+        let tmp = data[a*w+x]
+        data[a*w+x] = data[b*w+x]
+        data[b*w+x] = tmp
+    }
+}
+
+priv fn matrix_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let multiply = op=="MMULT"
+    let arity: u64 = if multiply { 2 } else { 1 }
+    count_args(args,arity,arity)?
+    if op=="MUNIT" {
+        let w = positive(mut sheet,args,0,1,depth)?
+        let _ = array_size(w,w)?
+        return number_matrix(mut sheet,w,identity_matrix(w))?
+    }
+    let a = operand(mut sheet,args[0],depth)?
+    let w = a.area.width()
+    let h = a.area.height()
+    let left = numeric_matrix(mut sheet,a,depth)?
+    if multiply {
+        let b = operand(mut sheet,args[1],depth)?
+        if w!=b.area.height() { fail Fault { code: "#VALUE!" } }
+        let cols = b.area.width()
+        let count = array_size(cols,h)?
+        if count*w>20000000 { fail Fault { code: "#SIZE!" } }
+        let right = numeric_matrix(mut sheet,b,depth)?
+        let product: Vec<Value> = []
+        for i in 0..count {
+            let sum: f64 = 0.0
+            for k in 0..w { sum += left[(i/cols)*w+k]*right[k*cols+i%cols] }
+            product.push(number(sum))
+        }
+        return matrix(mut sheet,cols,product)?
+    }
+    if w!=h { fail Fault { code: "#VALUE!" } }
+    if w>256 { fail Fault { code: "#SIZE!" } }
+    let invert = op=="MINVERSE"
+    let right = identity_matrix(w)
+    let det: f64 = 1.0
+    // Partial pivoting avoids treating a zero on the diagonal as singular.
+    for k in 0..w {
+        let pivot = k
+        for j in k+1..w {
+            if std.f64.abs(left[j*w+k])>std.f64.abs(left[pivot*w+k]) { pivot = j }
+        }
+        if pivot!=k {
+            swap_rows(mut left,w,k,pivot)
+            if invert { swap_rows(mut right,w,k,pivot) }
+            det = -det
+        }
+        let scale = left[k*w+k]
+        if scale==0.0 {
+            if invert { fail Fault { code: "#NUM!" } }
+            return number(0.0)
+        }
+        det *= scale
+        for x in 0..w {
+            left[k*w+x] = left[k*w+x]/scale
+            if invert { right[k*w+x] = right[k*w+x]/scale }
+        }
+        for y in 0..w {
+            if y==k || (!invert && y<k) { continue }
+            let ratio = left[y*w+k]
+            if ratio==0.0 { continue }
+            for x in 0..w {
+                left[y*w+x] = left[y*w+x]-ratio*left[k*w+x]
+                if invert { right[y*w+x] = right[y*w+x]-ratio*right[k*w+x] }
+            }
+        }
+    }
+    if invert { return number_matrix(mut sheet,w,right)? }
+    checked_number(det)?
+}
+
+test "array lookup, pivoting and matrix arithmetic compose" {
+    let s = Sheet.new()
+    assert s.eval("=MDETERM({0,2;3,4})")=="-6"
+    assert s.eval("=MINVERSE({1,2;2,4})")=="#NUM!"
+    assert s.eval("=SUM(MMULT({1,2;3,4},MUNIT(2)))")=="10"
+    assert s.eval("=INDEX(MINVERSE({0,1;2,0}),1,2)")=="0.5"
+    assert s.eval("=INDEX(SORT({3,4;1,2}),1,2)")=="2"
+    assert s.eval("=SUM(XLOOKUP(2,{1;2;3},{1,2;3,4;5,6}))")=="7"
+    assert s.eval("=VLOOKUP(2,{1,4;2,6},2,FALSE)")=="6"
+    assert s.eval("=LOOKUP(8,{1;4;9},{10;40;90})")=="40"
+    assert s.eval("=COUNTIF(SEQUENCE(8),\">5\")")=="3"
+    assert s.eval("=SUMIF({1;2;3},\">1\",{3;4;5})")=="9"
+}
+
+test "extended numeric functions retain precision and validate inputs" {
+    let s = Sheet.new()
+    assert s.eval("=ROUND(ASINH(SINH(3)),8)")=="3"
+    assert s.eval("=COMBIN(10,3)")=="120"
+    assert s.eval("=COMBINA(4,3)")=="20"
+    assert s.eval("=MULTINOMIAL(2,3,4)")=="1260"
+    assert s.eval("=BITLSHIFT(5,2)")=="20"
+    assert s.eval("=SERIESSUM(2,0,1,{1;2;3})")=="17"
+    assert s.eval("=FACTDOUBLE(7)")=="105"
+    assert s.eval("=RANDBETWEEN(9,9)")=="9"
+    assert s.eval("=ROWS(RANDARRAY(3,4))")=="3"
+    assert s.eval("=MODE.SNGL(1,2,2,3)")=="2"
+    assert s.eval("=QUARTILE.INC({1;2;3;4},1)")=="1.75"
+    assert s.eval("=PERCENTILE.EXC(SEQUENCE(9),0.2)")=="2"
+    assert s.eval("=PERCENTRANK.INC({1,2,3,4,5},3)")=="0.5"
+    assert s.eval("=RANK.AVG(3,{1;2;3;3})")=="1.5"
+    assert s.eval("=TRIMMEAN({1,2,3,100},0.5)")=="2.5"
+    assert s.eval("=INDEX(FREQUENCY({1,2,3,4,5},{2;4}),3)")=="1"
+    assert s.eval("=AVERAGEA({TRUE,FALSE,2})")=="1"
+}

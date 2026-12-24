@@ -1,0 +1,187 @@
+namespace khartoum
+
+priv const COUPON_OPS: str = " COUPDAYBS COUPDAYS COUPDAYSNC COUPNCD COUPNUM COUPPCD DURATION MDURATION PRICE YIELD ODDFPRICE ODDFYIELD ODDLPRICE ODDLYIELD ACCRINT ACCRINTM PRICEMAT YIELDMAT "
+
+@derive(Copy)
+priv struct Period {
+    prev: i64, next: i64, count: i64, elapsed: f64, length: f64, remaining: f64
+}
+
+priv fn check_basis(freq: i64,basis: i64) fails { Fault } {
+    if (freq!=1 && freq!=2 && freq!=4) || basis<0 || basis>4 { fail Fault { code: "#NUM!" } }
+}
+
+// Always use the original anchor day. Stepping Jan 31 -> Feb 28 -> Mar 28
+// would permanently lose a month-end coupon date.
+priv fn coupon_date(anchor: CalendarDate, months: i64) -> i64 fails { Fault } {
+    let index = anchor.year*12+anchor.month-1+months
+    let year = index/12
+    let month = index%12+1
+    let last = month_length(year,month)
+    let day = if anchor.day==month_length(anchor.year,anchor.month) { last } else { std.num.min(anchor.day,last) }
+    date_serial(year,month,day)?
+}
+
+priv fn coupon_days(a: i64,b: i64,basis: i64) -> f64 fails { Fault } {
+    if basis==0 || basis==4 { return thirty_days(calendar(a)?,calendar(b)?,basis==4).to_f64() }
+    (b-a).to_f64()
+}
+
+priv fn period_at(date: i64,anchor: i64,freq: i64,basis: i64) -> Period fails { Fault } {
+    check_basis(freq,basis)?
+    let origin = calendar(anchor)?
+    let target = calendar(date)?
+    let step = 12/freq
+    let index = ((target.year-origin.year)*12+target.month-origin.month)/step
+    if coupon_date(origin,index*step)?>date { index -= 1 }
+    let prev = coupon_date(origin,index*step)?
+    let next = coupon_date(origin,(index+1)*step)?
+    let length = if basis==1 { (next-prev).to_f64() }
+        else { (if basis==3 { 365.0 } else { 360.0 })/freq.to_f64() }
+    let elapsed = coupon_days(prev,date,basis)?
+    let remaining = if basis==0 || basis==4 { length-elapsed } else { (next-date).to_f64() }
+    Period { prev,next,count: -index,elapsed,length,remaining }
+}
+
+// Fractional quasi-coupon periods plus any whole periods between them.
+priv fn periods(a: i64,b: i64,anchor: i64,freq: i64,basis: i64) -> f64 fails { Fault } {
+    if a>=b { return 0.0 }
+    let first = period_at(a,anchor,freq,basis)?
+    if b<=first.next { return coupon_days(a,b,basis)?/first.length }
+    let last = period_at(b,anchor,freq,basis)?
+    first.remaining/first.length+(first.count-last.count-1).to_f64()+last.elapsed/last.length
+}
+
+priv fn coupon_interest(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
+    let accrues = op=="ACCRINT"
+    let maturity = op=="ACCRINTM"
+    count_args(args,if accrues { 6 } else if maturity { 3 } else { 5 },
+        if accrues { 8 } else if maturity { 5 } else { 6 })?
+    let first = get_date(mut sheet,args[0],depth)?
+    let second = get_date(mut sheet,args[1],depth)?
+    let index: u64 = if maturity { 2 } else { 3 }
+    let rate = optional_number(mut sheet,args,index,0.0,depth)?
+    let value = optional_number(mut sheet,args,index+1,1000.0,depth)?
+    let basis = int_at(mut sheet,args,if accrues { 6 } else { index+2 },0,depth)?
+    if rate<0.0 || value<0.0 || first>=second || basis<0 || basis>4 { fail Fault { code: "#NUM!" } }
+    if maturity || accrues {
+        if value==0.0 || rate==0.0 { fail Fault { code: "#NUM!" } }
+        if maturity { return value*rate*fraction_of_year(first,second,basis)? }
+        let settle = get_date(mut sheet,args[2],depth)?
+        if settle<=first { fail Fault { code: "#NUM!" } }
+        let freq = int_at(mut sheet,args,5,0,depth)?
+        let start = if settle>second && !option_at(mut sheet,args,7,true,depth)? { second } else { first }
+        return value*rate*periods(start,settle,second,freq,basis)?/freq.to_f64()
+    }
+    let issue = get_date(mut sheet,args[2],depth)?
+    if issue>first { fail Fault { code: "#NUM!" } }
+    let accrued = rate*fraction_of_year(issue,first,basis)?
+    let final = 1.0+rate*fraction_of_year(issue,second,basis)?
+    let time = fraction_of_year(first,second,basis)?
+    if time==0.0 { fail Fault { code: "#DIV/0!" } }
+    if op=="PRICEMAT" { return 100.0*(final/(1.0+value*time)-accrued) }
+    if value<=0.0 { fail Fault { code: "#NUM!" } }
+    (final/(value/100.0+accrued)-1.0)/time
+}
+
+@derive(Copy)
+priv struct Bond {
+    redemption: f64, coupon: f64, first: f64, accrued: f64, time: f64, count: i64
+}
+
+// Price is a monotone function of the yield for non-negative cash flows.
+// The first and final payments can have fractional coupon periods.
+priv fn bond_price(bond: Bond,r: f64) -> f64 {
+    if bond.count==1 { return (bond.redemption+bond.first)/(1.0+bond.time*r)-bond.accrued }
+    let n = (bond.count-1).to_f64()
+    let factor = std.f64.pow(1.0+r,-n)
+    let annuity = if std.f64.abs(r)<1e-10 { n-0.5*n*(n+1.0)*r } else { (1.0-factor)/r }
+    (bond.first+bond.coupon*annuity+bond.redemption*factor)*std.f64.pow(1.0+r,-bond.time)-bond.accrued
+}
+
+priv fn bond_rate(bond: Bond,price: f64) -> f64 fails { Fault } {
+    if price<=0.0 || bond.time<=0.0 { fail Fault { code: "#NUM!" } }
+    if bond.count==1 { return ((bond.redemption+bond.first)/(price+bond.accrued)-1.0)/bond.time }
+    let lo = -0.999999999
+    let hi = 1.0
+    while bond_price(bond,hi)>price {
+        if hi>1e9 { fail Fault { code: "#NUM!" } }
+        hi *= 2.0
+    }
+    for _ in 0..90 {
+        let mid = (lo+hi)*0.5
+        if bond_price(bond,mid)>price { lo = mid } else { hi = mid }
+    }
+    (lo+hi)*0.5
+}
+
+priv fn bond_duration(bond: Bond,r: f64,freq: f64) -> f64 {
+    let sum = 0.0
+    let weight = 0.0
+    let discount = 1.0
+    for i in 0..bond.count.to_u64() {
+        let payment = bond.coupon+(if i+1==bond.count.to_u64() { bond.redemption } else { 0.0 })
+        sum += discount*payment
+        weight += (i.to_f64()+bond.time)*discount*payment
+        discount /= 1.0+r
+    }
+    weight/sum/freq
+}
+
+priv fn coupon_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
+    if matches(" PRICEMAT YIELDMAT ACCRINTM ACCRINT ",op) { return coupon_interest(mut sheet,op,args,depth)? }
+    let days = op.starts_with("COUP")
+    let duration = op.ends_with("DURATION")
+    let odd_first = op.starts_with("ODDF")
+    let odd_last = op.starts_with("ODDL")
+    let index: u64 = if days { 2 } else if duration { 4 } else if odd_first { 7 } else if odd_last { 6 } else { 5 }
+    count_args(args,index+1,index+2)?
+    let settle = get_date(mut sheet,args[0],depth)?
+    let maturity = get_date(mut sheet,args[1],depth)?
+    if maturity<=settle { fail Fault { code: "#NUM!" } }
+    let freq = int_at(mut sheet,args,index,0,depth)?
+    let basis = int_at(mut sheet,args,index+1,0,depth)?
+    let dates = period_at(settle,maturity,freq,basis)?
+    if days {
+        if op=="COUPDAYBS" { return dates.elapsed }
+        if op=="COUPDAYS" { return dates.length }
+        if op=="COUPDAYSNC" { return dates.remaining }
+        if op=="COUPNCD" { return dates.next.to_f64() }
+        if op=="COUPPCD" { return dates.prev.to_f64() }
+        return dates.count.to_f64()
+    }
+    let offset: u64 = if odd_first { 4 } else if odd_last { 3 } else { 2 }
+    let rate = optional_number(mut sheet,args,offset,0.0,depth)?
+    let value = optional_number(mut sheet,args,offset+1,0.0,depth)?
+    let face = if duration { 100.0 } else { optional_number(mut sheet,args,offset+2,100.0,depth)? }
+    if rate<0.0 || value<0.0 || face<=0.0 { fail Fault { code: "#NUM!" } }
+    let r = value/freq.to_f64()
+    let c = 100.0*rate/freq.to_f64()
+    let bond = Bond { redemption: face,coupon: c,first: c,accrued: c*dates.elapsed/dates.length,
+        time: dates.remaining/dates.length,count: dates.count }
+    if duration {
+        let d = bond_duration(bond,r,freq.to_f64())
+        return if op=="MDURATION" { d/(1.0+r) } else { d }
+    }
+    if odd_first {
+        let issue = get_date(mut sheet,args[2],depth)?
+        let first = get_date(mut sheet,args[3],depth)?
+        if issue>=settle || first<=settle || first>=maturity { fail Fault { code: "#NUM!" } }
+        let regular = period_at(first,maturity,freq,basis)?
+        if regular.prev!=first { fail Fault { code: "#NUM!" } }
+        bond.first = c*periods(issue,first,first,freq,basis)?
+        bond.accrued = c*periods(issue,settle,first,freq,basis)?
+        bond.time = periods(settle,first,first,freq,basis)?
+        bond.count = regular.count+1
+    }
+    if odd_last {
+        let last = get_date(mut sheet,args[2],depth)?
+        if last>=settle { fail Fault { code: "#NUM!" } }
+        bond.first = c*periods(last,maturity,last,freq,basis)?
+        bond.accrued = c*periods(last,settle,last,freq,basis)?
+        bond.time = periods(settle,maturity,last,freq,basis)?
+        bond.count = 1
+    }
+    if op.ends_with("YIELD") { return bond_rate(bond,value)?*freq.to_f64() }
+    bond_price(bond,r)
+}

@@ -1,0 +1,117 @@
+namespace khartoum
+
+priv const MEASURES: str = " AVEDEV DEVSQ GEOMEAN HARMEAN SKEW SKEW.P KURT MODE MODE.SNGL MODE.MULT TRIMMEAN PERCENTRANK PERCENTRANK.INC PERCENTRANK.EXC PERCENTOF FREQUENCY "
+priv const INCLUSIVE_STATS: str = " AVERAGEA MAXA MINA STDEVA STDEVPA VARA VARPA "
+priv const ORDER_STATS: str = " QUARTILE QUARTILE.INC QUARTILE.EXC PERCENTILE.EXC RANK.AVG "
+
+priv fn ordered_numbers(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Vec<f64> fails { Fault } {
+    let values: Vec<f64> = []
+    for arg in args {
+        let src = operand(mut sheet,arg,depth)?
+        for i in 0..src.area.size() {
+            let v = fetch(mut sheet,src,i,depth)?
+            if v.numeric { values.push(v.number) }
+            else if !src.range && !blank(v) { values.push(as_number(v)?) }
+        }
+    }
+    values.sort_by { a,b => if a<b { std.Ordering.Less } else if a>b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    values
+}
+
+priv fn mode_value(mut sheet: Sheet,op: str,values: Vec<f64>) -> Value fails { Fault } {
+    let best: u64 = 2
+    let i: u64 = 0
+    let out: Vec<Value> = []
+    while i<values.len() {
+        let start = i
+        i += 1
+        while i<values.len() && values[i]==values[start] { i += 1 }
+        if i-start>best {
+            best = i-start
+            out = []
+        }
+        if i-start==best { out.push(number(values[start])) }
+    }
+    if out.is_empty() { fail Fault { code: "#N/A" } }
+    if op=="MODE.MULT" { return matrix(mut sheet,1,out)? }
+    out[0].clone()
+}
+
+priv fn percent_rank(values: Vec<f64>,x: f64,places: i64,exclusive: bool) -> Value fails { Fault } {
+    if places<1 || places>15 { fail Fault { code: "#NUM!" } }
+    if x<values[0] || x>values[values.len()-1] { fail Fault { code: "#N/A" } }
+    let i: u64 = 0
+    while i<values.len() && values[i]<x { i += 1 }
+    let rank = i.to_f64()
+    if values[i]!=x { rank -= (values[i]-x)/(values[i]-values[i-1]) }
+    let n = values.len().to_f64()
+    let fraction = if exclusive { (rank+1.0)/(n+1.0) } else if n==1.0 { 0.0 } else { rank/(n-1.0) }
+    let factor = std.f64.pow(10.0,places.to_f64())
+    number(std.f64.trunc(fraction*factor)/factor)
+}
+
+priv fn measure_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let percent = op.starts_with("PERCENTRANK")
+    let extra = op=="TRIMMEAN" || op=="FREQUENCY" || op=="PERCENTOF" || percent
+    count_args(args,if extra { 2 } else { 1 },if percent { 3 } else if extra { 2 } else { 255 })?
+    if op=="PERCENTOF" {
+        let a = stats_function(mut sheet,"SUM",[args[0].clone()],depth)?
+        let b = stats_function(mut sheet,"SUM",[args[1].clone()],depth)?
+        if b.number==0.0 { fail Fault { code: "#DIV/0!" } }
+        return checked_number(a.number/b.number)?
+    }
+    let values = if extra { ordered_numbers(mut sheet,[args[0].clone()],depth)? } else { ordered_numbers(mut sheet,args,depth)? }
+    let n = values.len().to_f64()
+    if op=="FREQUENCY" {
+        let bins = ordered_numbers(mut sheet,[args[1].clone()],depth)?
+        let out: Vec<Value> = []
+        let pos: u64 = 0
+        for edge in bins {
+            let prev = pos
+            while pos<values.len() && values[pos]<=edge { pos += 1 }
+            out.push(number((pos-prev).to_f64()))
+        }
+        out.push(number((values.len()-pos).to_f64()))
+        return matrix(mut sheet,1,out)?
+    }
+    if op.starts_with("MODE") { return mode_value(mut sheet,op,values)? }
+    if n==0.0 { fail Fault { code: "#DIV/0!" } }
+    if percent {
+        let x = as_number(scalar(mut sheet,args[1],depth)?)?
+        let places = int_at(mut sheet,args,2,3,depth)?
+        return percent_rank(values,x,places,op.ends_with(".EXC"))?
+    }
+    let stats = Stats {}
+    if op=="TRIMMEAN" {
+        let trim = optional_number(mut sheet,args,1,0.0,depth)?
+        if trim<0.0 || trim>=1.0 { fail Fault { code: "#NUM!" } }
+        let cut = std.f64.floor(n*trim/2.0).to_u64()
+        for j in cut..values.len()-cut { include_number(mut stats,values[j]) }
+        return number(stats.mean)
+    }
+    let total: f64 = 0.0
+    for value in values {
+        if op=="GEOMEAN" || op=="HARMEAN" {
+            if value<=0.0 { fail Fault { code: "#NUM!" } }
+            total += if op=="GEOMEAN" { std.f64.ln(value) } else { 1.0/value }
+        } else { include_number(mut stats,value) }
+    }
+    if op=="GEOMEAN" { return checked_number(std.f64.exp(total/n))? }
+    if op=="HARMEAN" { return checked_number(n/total)? }
+    if op=="DEVSQ" { return checked_number(stats.variance_sum)? }
+    if op=="AVEDEV" {
+        for value in values { total += std.f64.abs(value-stats.mean) }
+        return checked_number(total/n)?
+    }
+    let population = op=="SKEW.P"
+    if n<3.0 || (op=="KURT" && n<4.0) || stats.variance_sum==0.0 { fail Fault { code: "#DIV/0!" } }
+    let sd = std.f64.sqrt(stats.variance_sum/(if population { n } else { n-1.0 }))
+    for value in values {
+        let z = (value-stats.mean)/sd
+        total += if op=="KURT" { z*z*z*z } else { z*z*z }
+    }
+    if op=="KURT" {
+        return checked_number(n*(n+1.0)*total/((n-1.0)*(n-2.0)*(n-3.0))-3.0*(n-1.0)*(n-1.0)/((n-2.0)*(n-3.0)))?
+    }
+    checked_number(if population { total/n } else { n*total/((n-1.0)*(n-2.0)) })?
+}

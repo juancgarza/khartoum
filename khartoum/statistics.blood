@@ -84,8 +84,10 @@ priv fn stats_function(mut sheet: Sheet, requested: str, args: Vec<str>, depth: 
         op = codes[index.to_u64() - 1].clone()
         start = 1
     }
+    let inclusive = matches(INCLUSIVE_STATS,op)
+    if inclusive { op = op[..op.len()-1].clone() }
     let rank = op.starts_with("RANK")
-    let order = op == "MEDIAN" || op == "LARGE" || op == "SMALL" || op.starts_with("PERCENTILE")
+    let order = op == "MEDIAN" || op == "LARGE" || op == "SMALL" || op.starts_with("PERCENTILE") || op.starts_with("QUARTILE")
     if op == "COUNTBLANK" { count_args(args, 1, 1)? }
     if order && op != "MEDIAN" { count_args(args, 2, 2)?
         end = 1 }
@@ -99,7 +101,7 @@ priv fn stats_function(mut sheet: Sheet, requested: str, args: Vec<str>, depth: 
         end = 2
     }
     let pos: u64 = 1
-    let found = false
+    let ties: u64 = 0
     let stats = Stats {}
     let values: Vec<f64> = []
     for j in start..end {
@@ -115,6 +117,10 @@ priv fn stats_function(mut sheet: Sheet, requested: str, args: Vec<str>, depth: 
             }
             if !blank(v) { stats.present += 1 }
             if blank(v) || (v.string && v.text.is_empty()) { stats.empty += 1 }
+            if inclusive && (v.logical || v.string) && src.range {
+                include_number(mut stats,v.number)
+                continue
+            }
             if !v.numeric && (src.range || blank(v) || !v.error.is_empty()) { continue }
             let n = try { as_number(v)? } catch {
                 Fault { code } => {
@@ -125,13 +131,14 @@ priv fn stats_function(mut sheet: Sheet, requested: str, args: Vec<str>, depth: 
             include_number(mut stats, n)
             if order { values.push(n) }
             if rank {
-                if key == n { found = true }
+                if key == n { ties += 1 }
                 if (ascending && key > n) || (!ascending && key < n) { pos += 1 }
             }
         }
     }
     if rank {
-        if !found { fail Fault { code: "#N/A" } }
+        if ties==0 { fail Fault { code: "#N/A" } }
+        if op=="RANK.AVG" { return number(pos.to_f64()+(ties-1).to_f64()/2.0) }
         return number(pos.to_f64())
     }
     if !order { return summarize(op, stats)? }
@@ -144,8 +151,13 @@ priv fn stats_function(mut sheet: Sheet, requested: str, args: Vec<str>, depth: 
         return number(values[values.len() - k.to_u64()])
     }
     let percentile = if op == "MEDIAN" { 0.5 } else { as_number(scalar(mut sheet, args[1], depth)?)? }
+    if op.starts_with("QUARTILE") { percentile = std.f64.trunc(percentile)/4.0 }
     if percentile < 0.0 || percentile > 1.0 { fail Fault { code: "#NUM!" } }
     let index = percentile * (values.len() - 1).to_f64()
+    if op.ends_with(".EXC") {
+        index = percentile*(values.len()+1).to_f64()-1.0
+        if index<0.0 || index>(values.len()-1).to_f64() { fail Fault { code: "#NUM!" } }
+    }
     let lo = std.f64.floor(index).to_u64()
     let hi = std.f64.ceil(index).to_u64()
     checked_number(values[lo] + (values[hi] - values[lo]) * (index - lo.to_f64()))?

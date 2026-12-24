@@ -7,6 +7,10 @@ const errorsByValue={
   '#REF!':'A reference is invalid or its cell was deleted.',
   '#NAME?':'Check function and range names.',
   '#NUM!':'Check the numerical inputs to this calculation.',
+  '#CYCLE!':'The formula depends on its own result.',
+  '#DEPTH!':'The formula exceeds the nesting limit.',
+  '#SIZE!':'This array or calculation exceeds the worksheet limit.',
+  '#PARSE!':'Check the formula syntax.',
   '#CIRC!':'The formula depends on its own result.',
   '#SPILL!':'Clear the cells that block the array result.',
   '#CALC!':'The calculation failed or produced an empty array.',
@@ -33,7 +37,7 @@ function renderedValue(v,n,st){
   }
   const pattern=decimalFormat(st);
   if(!pattern)return st.format==='general'?String(n):v;
-  try{return Iron.SSF.format(pattern,n)}catch{return v}
+  try{return Codec.SSF.format(pattern,n)}catch{return v}
 }
 function applyNumberFormat(name,pattern=''){
   format({format:name,numFmt:pattern,decimals:null});
@@ -54,13 +58,13 @@ function customFormat(){
   const preview=element('div','format-preview');
   const p=panel('Custom number format','Apply',()=>{
     if(!input.value.trim())throw Error('Enter a number format');
-    Iron.SSF.format(input.value,123.456);
+    Codec.SSF.format(input.value,123.456);
     applyNumberFormat('custom',input.value);
   });
   const examples=selectInput('Format examples',[['','Choose an example'],['#,##0.00;[Red](#,##0.00);"-"','Accounting'],['0.0%','Percentage'],['0.00E+00','Scientific'],['0.00" kg"','Weight in kg'],['"ID-"00000','ID with leading zeros'],['dddd, mmmm d, yyyy','Long date'],['[h]:mm:ss','Elapsed hours']]);
   const refresh=()=>{
     try{
-      preview.textContent=Iron.SSF.format(input.value,numberAt(a.x,a.y)??1234.5);
+      preview.textContent=Codec.SSF.format(input.value,numberAt(a.x,a.y)??1234.5);
       p.message.textContent='';p.ok.disabled=false;
     }catch{preview.textContent='';p.message.textContent='Check the format code.';p.ok.disabled=true}
   };
@@ -191,29 +195,7 @@ function installFormatting(){
 }
 function placeConditional(td,x,y,st){
   if(!current().rules?.some(item=>inRect(x,y,item.range)))return st;
-  const {style,data_bar,icon:mark,rating}=model.getCellStyle(book.index,y+1,x+1);
-  const result={...st};
-  if(style.fill.color)result.bg=model.resolveColor(style.fill.color);
-  const f=style.font;
-  if(f.color)result.color=model.resolveColor(f.color);
-  if(f.b)result.bold=true;if(f.i)result.italic=true;if(f.u)result.underline=true;if(f.strike)result.strike=true;
-  if(data_bar){
-    const start=data_bar.axis_position*100;
-    const end=Math.max(0,Math.min(100,start+data_bar.value*100));
-    const shade=model.resolveColor(data_bar.value>=0?data_bar.positive_color:data_bar.negative_color);
-    const low=Math.min(start,end)+'%',high=Math.max(start,end)+'%';
-    const tint='color-mix(in srgb,'+shade+' 48%,transparent)';
-    result.bar='linear-gradient(to right,transparent '+low+', '+tint+' '+low+', '+tint+' '+high+', transparent '+high+')';
-    if(data_bar.show_value===false)result.hideValue=true;
-  }
-  if(mark||rating){
-    const item=mark||rating;
-    const glyph={ArrowUp:'↑',ArrowRight:'→',ArrowDown:'↓',ArrowAngleUp:'↗',ArrowAngleDown:'↘',TriangleUp:'▲',TriangleDown:'▼',Star:'★',Heart:'♥',Cross:'✕',Check:'✓',Exclamation:'!',Flag:'⚑'};
-    result.glyph=(glyph[item.icon]||'●').repeat(rating?Math.min(rating.count,10):1);
-    result.glyphColor=model.resolveColor(item.color);
-    if(item.show_value===false)result.hideValue=true;
-  }
-  return result;
+  return conditionalStyle(x,y,st);
 }
 const conditions=[
  ['GreaterThan','Greater than'],['LessThan','Less than'],['Equal','Equal to'],['NotEqual','Not equal to'],['Between','Between'],['NotBetween','Outside range'],

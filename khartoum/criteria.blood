@@ -93,28 +93,28 @@ priv fn criteria_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64)
     let index: u64 = if single && args.len() == 3 { 2 } else { 0 }
     let target = operand(mut sheet, args[index], depth)?
     if !target.range { fail Fault { code: "#VALUE!" } }
-    let areas: Vec<Region> = []
+    let areas: Vec<Operand> = []
     let checks: Vec<Criterion> = []
     let i = first
     while i < end {
-        let area = resolve_region(mut sheet, args[i], depth)?
-        if single && i == first && index == 2 {
+        let condition = if i==index { target.clone() } else { operand(mut sheet,args[i],depth)? }
+        let area = condition.area
+        if single && i == first && index == 2 && target.value.matrix==0 {
             target.area.right = target.area.left + area.width() - 1
             target.area.bottom = target.area.top + area.height() - 1
-            if target.area.right >= 16384 || target.area.bottom >= 1048576 { fail Fault { code: "#REF!" } }
+            if target.area.right >= 16384 || target.area.bottom/TAB_ROWS != target.area.top/TAB_ROWS { fail Fault { code: "#REF!" } }
             if target.area.size() > 1048576 { fail Fault { code: "#SIZE!" } }
             watch_region(mut sheet, target.area)
         }
         if area.width() != target.area.width() || area.height() != target.area.height() { fail Fault { code: "#VALUE!" } }
-        if i != index { watch_region(mut sheet, area) }
-        areas.push(area)
+        areas.push(condition)
         checks.push(criterion(scalar(mut sheet, args[i+1], depth)?))
         i += 2
     }
     let stats = Stats {}
     for pos in 0..target.area.size() {
         let hit = for j in 0..areas.len() {
-            if !satisfies(checks[j], evaluate(mut sheet, areas[j].key(pos), depth)) {
+            if !satisfies(checks[j], item(mut sheet,areas[j],pos,depth)) {
                 break false
             }
         } else { true }

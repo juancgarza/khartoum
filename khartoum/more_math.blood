@@ -1,0 +1,180 @@
+namespace khartoum
+
+priv const TRIG_OPS: str = " SINH COSH TANH ASINH ACOSH ATANH COT COTH ACOT ACOTH CSC CSCH SEC SECH FISHER FISHERINV "
+priv const COUNTS: str = " COMBIN COMBINA FACTDOUBLE MULTINOMIAL PERMUT PERMUTATIONA "
+priv const EXTRA_MATH: str = " ISO.CEILING CEILING.PRECISE FLOOR.PRECISE BITAND BITOR BITXOR BITLSHIFT BITRSHIFT SERIESSUM STANDARDIZE "
+priv const RANDOM_OPS: str = " RAND RANDBETWEEN RANDARRAY "
+
+priv fn sinh_value(x: f64) -> f64 {
+    if std.f64.abs(x)<0.00001 { return x*(1.0+x*x/6.0) }
+    (std.f64.exp(x)-std.f64.exp(-x))/2.0
+}
+
+priv fn cosh_value(x: f64) -> f64 { (std.f64.exp(x)+std.f64.exp(-x))/2.0 }
+
+priv fn trigonometry(op: str,x: f64) -> f64 fails { Fault } {
+    if op=="SINH" { return sinh_value(x) }
+    if op=="COSH" { return cosh_value(x) }
+    if op=="TANH" || op=="FISHERINV" {
+        if std.f64.abs(x)>20.0 { return if x<0.0 { -1.0 } else { 1.0 } }
+        return sinh_value(x)/cosh_value(x)
+    }
+    if op=="ASINH" {
+        let a = std.f64.abs(x)
+        if a<0.00000001 { return x }
+        let v = if a>1e150 { std.f64.ln(a)+std.f64.ln(2.0) } else { std.f64.ln(a+std.f64.sqrt(a*a+1.0)) }
+        return if x<0.0 { -v } else { v }
+    }
+    if op=="ACOSH" {
+        if x<1.0 { fail Fault { code: "#NUM!" } }
+        if x>1e150 { return std.f64.ln(x)+std.f64.ln(2.0) }
+        return std.f64.ln(x+std.f64.sqrt(x*x-1.0))
+    }
+    if op=="ATANH" || op=="FISHER" || op=="ACOTH" {
+        if (op=="ACOTH" && std.f64.abs(x)<=1.0) || (op!="ACOTH" && std.f64.abs(x)>=1.0) { fail Fault { code: "#NUM!" } }
+        let n = if op=="ACOTH" { 1.0/x } else { x }
+        return std.f64.ln((1.0+n)/(1.0-n))/2.0
+    }
+    if op=="ACOT" { return 1.5707963267948966-std.f64.atan(x) }
+    if op=="COTH" {
+        if x==0.0 { fail Fault { code: "#DIV/0!" } }
+        return 1.0/trigonometry("TANH",x)?
+    }
+    let denominator = if op=="SEC" { std.f64.cos(x) } else if op=="CSC" { std.f64.sin(x) }
+        else if op=="SECH" { cosh_value(x) } else if op=="CSCH" { sinh_value(x) } else { std.f64.tan(x) }
+    if denominator==0.0 { fail Fault { code: "#DIV/0!" } }
+    1.0/denominator
+}
+
+priv fn choose_count(n: i64,k: i64,ordered: bool) -> f64 fails { Fault } {
+    if k<0 || n<0 || k>n { fail Fault { code: "#NUM!" } }
+    let r = if ordered { k } else { std.num.min(k,n-k) }
+    if r>1024 { fail Fault { code: "#NUM!" } }
+    let value: f64 = 1.0
+    for j in 0..r.to_u64() {
+        value *= (n-j.to_i64()).to_f64()
+        if !ordered { value = value/(j+1).to_f64() }
+    }
+    if value<9007199254740991.0 { return std.f64.round(value) }
+    value
+}
+
+priv fn counting_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
+    if op=="MULTINOMIAL" {
+        count_args(args,1,255)?
+        let total: i64 = 0
+        let value: f64 = 1.0
+        for arg in args {
+            let src = operand(mut sheet,arg,depth)?
+            for i in 0..src.area.size() {
+                let term = fetch(mut sheet,src,i,depth)?
+                if src.range && !term.numeric { continue }
+                let n = as_integer(term)?
+                if n<0 || total+n>9007199254740991 { fail Fault { code: "#NUM!" } }
+                total += n
+                value *= choose_count(total,n,false)?
+            }
+        }
+        return value
+    }
+    let arity: u64 = if op=="FACTDOUBLE" { 1 } else { 2 }
+    count_args(args,arity,arity)?
+    let n = int_at(mut sheet,args,0,0,depth)?
+    if op=="FACTDOUBLE" {
+        if n < -1 || n>300 { fail Fault { code: "#NUM!" } }
+        let result: f64 = 1.0
+        while n>1 {
+            result *= n.to_f64()
+            n -= 2
+        }
+        return result
+    }
+    let k = int_at(mut sheet,args,1,0,depth)?
+    if n<0 || k<0 { fail Fault { code: "#NUM!" } }
+    if op=="COMBINA" {
+        if k==0 { return 1.0 }
+        return choose_count(n+k-1,k,false)?
+    }
+    if op=="PERMUTATIONA" { return std.f64.pow(n.to_f64(),k.to_f64()) }
+    choose_count(n,k,op=="PERMUT")?
+}
+
+priv fn extra_math(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
+    if matches(COUNTS,op) { return counting_function(mut sheet,op,args,depth)? }
+    if matches(TRIG_OPS,op) {
+        count_args(args,1,1)?
+        return trigonometry(op,as_number(scalar(mut sheet,args[0],depth)?)?)?
+    }
+    if op=="SERIESSUM" {
+        count_args(args,4,4)?
+        let x = optional_number(mut sheet,args,0,0.0,depth)?
+        let n = optional_number(mut sheet,args,1,0.0,depth)?
+        let m = optional_number(mut sheet,args,2,0.0,depth)?
+        let src = operand(mut sheet,args[3],depth)?
+        let result: f64 = 0.0
+        for j in 0..src.area.size() {
+            let weight = as_number(fetch(mut sheet,src,j,depth)?)?
+            result += weight*std.f64.pow(x,n+j.to_f64()*m)
+        }
+        return result
+    }
+    if op=="STANDARDIZE" {
+        count_args(args,3,3)?
+        let x = optional_number(mut sheet,args,0,0.0,depth)?
+        let mean = optional_number(mut sheet,args,1,0.0,depth)?
+        let sd = optional_number(mut sheet,args,2,0.0,depth)?
+        if sd<=0.0 { fail Fault { code: "#NUM!" } }
+        return (x-mean)/sd
+    }
+    if op.starts_with("BIT") {
+        count_args(args,2,2)?
+        let a = int_at(mut sheet,args,0,0,depth)?
+        let b = int_at(mut sheet,args,1,0,depth)?
+        if a<0 || a>=281474976710656 { fail Fault { code: "#NUM!" } }
+        if op.ends_with("SHIFT") {
+            if b < -53 || b>53 { fail Fault { code: "#NUM!" } }
+            let shift = if op=="BITLSHIFT" { b } else { -b }
+            let value = std.f64.floor(a.to_f64()*std.f64.pow(2.0,shift.to_f64()))
+            if value>=281474976710656.0 { fail Fault { code: "#NUM!" } }
+            return value
+        }
+        if b<0 || b>=281474976710656 { fail Fault { code: "#NUM!" } }
+        if op=="BITAND" { return (a & b).to_f64() }
+        if op=="BITOR" { return (a | b).to_f64() }
+        return (a ^ b).to_f64()
+    }
+    count_args(args,1,2)?
+    let x = optional_number(mut sheet,args,0,0.0,depth)?
+    let scale = std.f64.abs(optional_number(mut sheet,args,1,1.0,depth)?)
+    if scale==0.0 { return 0.0 }
+    if op=="FLOOR.PRECISE" { return std.f64.floor(x/scale)*scale }
+    std.f64.ceil(x/scale)*scale
+}
+
+// Worksheet randomness is seeded once per recalc, then replayed consistently
+// when a second evaluation pass resolves a forward spill reference.
+priv fn random_array(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    sheet.needs_full = true
+    let array = op=="RANDARRAY"
+    let integer = op=="RANDBETWEEN"
+    count_args(args,if integer { 2 } else { 0 },if array { 5 } else if integer { 2 } else { 0 })?
+    let h = if array { positive(mut sheet,args,0,1,depth)? } else { 1 }
+    let w = if array { positive(mut sheet,args,1,1,depth)? } else { 1 }
+    let n = array_size(w,h)?
+    let offset: u64 = if array { 2 } else { 0 }
+    let low = optional_number(mut sheet,args,offset,0.0,depth)?
+    let high = optional_number(mut sheet,args,offset+1,1.0,depth)?
+    let whole = integer || option_at(mut sheet,args,4,false,depth)?
+    if whole {
+        low = std.f64.ceil(low)
+        high = std.f64.floor(high)
+    }
+    if low>high { fail Fault { code: "#NUM!" } }
+    let values: Vec<Value> = []
+    for _ in 0..n {
+        sheet.seed = (sheet.seed*48271)%2147483647
+        let u = (sheet.seed-1).to_f64()/2147483646.0
+        values.push(number(if whole { low+std.f64.floor(u*(high-low+1.0)) } else { low+u*(high-low) }))
+    }
+    matrix(mut sheet,w,values)?
+}

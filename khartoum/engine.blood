@@ -7,7 +7,18 @@ pub struct Sheet {
     priv cache: Map<u64, Value>,
     priv deps: Map<u64, Region.SoA>,
     priv reverse: Map<u64, Set<u64>>,
-    priv active: u64 = 17179869184,
+    priv spill_owners: Map<u64,u64>,
+    priv prior_spills: Map<u64,u64>,
+    priv new_spill: bool = false,
+    priv active: u64 = 2199023255552,
+    priv tabs: Vec<str> = [],
+    priv names: Vec<Definition> = [],
+    priv arrays: Vec<Matrix> = [],
+    priv allocated: u64 = 0,
+    priv seed: u64 = 1,
+    priv trace: bool = false,
+    priv needs_full: bool = false,
+    priv edges: Vec<Dependency> = [],
     priv scope: u64 = 0,
     priv bindings: Vec<Binding> = [],
     priv now: f64 = -1.0,
@@ -16,6 +27,8 @@ pub struct Sheet {
 }
 
 priv struct Value {
+    matrix: u64 = 0,
+    link: str = "",
     number: f64 = 0.0,
     numeric: bool = false,
     logical: bool = false,
@@ -25,7 +38,7 @@ priv struct Value {
 }
 
 pub fn Sheet.new() -> Sheet {
-    Sheet { cells: Map.new(), cache: Map.new(), reverse: Map.new(), deps: Map.new() }
+    Sheet { cells: Map.new(), cache: Map.new(), spill_owners: Map.new(), prior_spills: Map.new(), reverse: Map.new(), deps: Map.new() }
 }
 
 priv fn upper(c: u8) -> u8 {
@@ -71,11 +84,47 @@ priv fn number(n: f64) -> Value {
     Value { numeric: true, number: n }
 }
 
+priv fn literal(raw: str) -> Value {
+    // Most imported quantities are ordinary decimal literals. Their grammar
+    // is unambiguous and they need no case folding or date/time detection.
+    if !raw.is_empty() && (digit(raw.byte(0)) || raw.byte(0)==45 || raw.byte(0)==46) &&
+        digit(raw.byte(raw.len()-1)) && (try std.num.parse_f64(raw)) is .Ok(n) {
+        return number(n)
+    }
+    let result = Value {}
+    if raw.starts_with("'") {
+        result = string_value(raw[1..].clone())
+    } else if uppercase(raw) == "TRUE" || uppercase(raw) == "FALSE" {
+        result = logical(uppercase(raw) == "TRUE")
+    } else if raw.starts_with("$$") || raw.starts_with("-$$") {
+        let text = raw.replace("$$","").replace(",","")
+        result = try { number(std.num.parse_f64(text)?) } catch { std.Malformed { .. } => string_value(raw) }
+    } else if raw.len()>=8 && (raw.contains("/") || raw.contains("-")) && (try date_text(raw)) is .Ok(serial) {
+        result = number(serial.to_f64())
+    } else if raw.contains(":") && (try time_text(raw)) is .Ok(time) {
+        result = number(time)
+    } else if raw.starts_with("#") && matches(" #DIV/0! #N/A #NAME? #NULL! #NUM! #REF! #VALUE! #SPILL! #CALC! ",raw) {
+        result = Value { error: raw.clone() }
+    } else if raw.ends_with("%") {
+        result = try { number(std.num.parse_f64(raw[..raw.len()-1])? / 100.0) } catch { std.Malformed { .. } => string_value(raw) }
+    } else {
+        result = try { number(std.num.parse_f64(raw)?) } catch { std.Malformed { .. } => string_value(raw) }
+    }
+    result
+}
+
 priv fn evaluate(mut sheet: Sheet, id: u64, depth: u64) -> Value {
     if sheet.cache.lookup(id) is .Some(v) { return v }
     if depth > 128 { return Value { error: "#DEPTH!" } }
     let raw = sheet.cells.get(id) ?? ""
-    if raw.is_empty() { return Value {} }
+    if raw.is_empty() {
+        if sheet.prior_spills.lookup(id) is .Some(anchor) {
+            let root = evaluate(mut sheet,anchor,depth+1)
+            if root.error=="#CYCLE!" || root.error=="#DEPTH!" { return root }
+            return sheet.cache.get(id) ?? Value {}
+        }
+        return Value {}
+    }
     // A second visit before completion is a back edge in the formula graph.
     sheet.cache.insert(id, Value { error: "#CYCLE!" })
     let parent = sheet.active
@@ -86,14 +135,9 @@ priv fn evaluate(mut sheet: Sheet, id: u64, depth: u64) -> Value {
         result = calculate(mut sheet, formula, 0, depth)
     } else if raw.starts_with("=") || raw.starts_with("+") {
         result = calculate(mut sheet, raw, 1, depth)
-    } else if raw.starts_with("'") {
-        result = string_value(raw[1..].clone())
-    } else if uppercase(raw) == "TRUE" || uppercase(raw) == "FALSE" {
-        result = logical(uppercase(raw) == "TRUE")
-    } else if raw.ends_with("%") {
-        result = try { number(std.num.parse_f64(raw[..raw.len()-1])? / 100.0) } catch { std.Malformed { .. } => string_value(raw) }
-    } else {
-        result = try { number(std.num.parse_f64(raw)?) } catch { std.Malformed { .. } => string_value(raw) }
+    } else { result = literal(raw) }
+    if result.matrix > 0 && !sheet.tabs.is_empty() {
+        result = place_spill(mut sheet,id,result)
     }
     sheet.active = parent
     sheet.cache.insert(id, result.clone())
@@ -105,7 +149,7 @@ priv fn calculate(mut sheet: Sheet, raw: str, start: u64, depth: u64) -> Value {
     try {
         let n = expr(mut sheet, raw, mut at, 0, depth + 1)?
         skip(raw, mut at)
-        if at == raw.len() { if blank(n) { number(0.0) } else { n } } else { Value { error: "#PARSE!" } }
+        if at == raw.len() { if n.matrix == 0 && blank(n) { number(0.0) } else { n } } else { Value { error: "#PARSE!" } }
     } catch { Fault { code } => Value { error: code } }
 }
 

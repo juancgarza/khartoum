@@ -10,15 +10,15 @@ Use the same LLVM toolchain for Clang and LLD when building WebAssembly. Clang 1
 ./blood --version
 export BLOOD_CPU=generic
 (cd vault && ../blood pkg fetch && ../blood check && ../blood test && ../blood build --release -o vault)
-(cd khartoum && ../blood check && ../blood test && ../blood build --release -o khartoum)
+(cd khartoum && ../blood pkg fetch && ../blood check && ../blood test && ../blood build --release -o khartoum)
 (cd khartoum/web && npm ci)
 ./khartoum/build-web.sh
 python3 khartoum/design/build.py
 ```
 
-Run `../blood lint` in each Blood package. The pinned bsqlite source has upstream lint advice. Its fetched files and the compiler's local database stay in `.blood/`. The native build uses the dependency pinned in [vault/package.lock](vault/package.lock). The browser uses an isolated single-owner database worker. [prepare.py](vault/wasm/prepare.py) assembles a private build copy of the same package, removing the native contention wait on that target only.
+Run `../blood lint` in each Blood package. The pinned bsqlite and regex source has upstream lint advice. Its fetched files and the compiler's local database stay in `.blood/`. The native build uses the dependency pinned in [vault/package.lock](vault/package.lock). The browser uses an isolated single-owner database worker. [prepare.py](vault/wasm/prepare.py) assembles a private build copy of the same package, removing the native contention wait on that target only.
 
-[build-web.sh](khartoum/build-web.sh) builds the two Blood WebAssembly modules and bundles IronCalc, number formatting, ZIP support, the worksheet and embedded assets. For UI changes after the first build, run `python3 khartoum/web/pack.py`. For changes to web dependencies in the standalone workbook, run `npm run build:offline` in `khartoum/web`. Generated modules, local dependency folders and compiler caches are disposable. The browser artifact is `khartoum/Khartoum.html`.
+[build-web.sh](khartoum/build-web.sh) builds the two Blood WebAssembly modules and bundles number formatting, ZIP support, the worksheet and embedded assets. For UI changes after the first build, run `python3 khartoum/web/pack.py`. For changes to web dependencies in the standalone workbook, run `npm run build:offline` in `khartoum/web`. Generated modules, local dependency folders and compiler caches are disposable. The browser artifact is `khartoum/Khartoum.html`.
 
 ## React site
 
@@ -60,6 +60,8 @@ Install Chromium via Playwright, or set `CHROME=/absolute/path/to/chromium`. Run
 ```sh
 npx --no-install playwright-core install chromium
 npm test
+npm run test:reference
+npm run test:numeric
 node suite.cjs formulas groups demo compare accessibility
 npm run bench
 npm run samples
@@ -69,6 +71,12 @@ node test.cjs
 ```
 
 The named-suite command runs a smaller subset. The accessibility suite checks grid navigation, the names and roles Chromium exposes and 17 app and sandbox states with axe-core. It complements manual testing with assistive technology. `npm run samples` regenerates the checked-in examples and formula lab in a clean browser profile, so keep personal edits under other filenames. `OPENPYXL=1` enables the independent Python spreadsheet checks. `KH_CALC=/path/to/soffice` enables the LibreOffice chart import check. Install Poppler for PDF text checks. `SHOTS=1` writes diagnostic browser images in `/tmp`. The [design guide](khartoum/design/README.md) describes the editable captures and the offline board sandbox.
+
+### Formula checks and timing
+
+`npm run test:reference` loads the IronCalc test dependency in Node for value and type comparisons only. It also checks that the worksheet omits the reference Wasm. The browser gets the list of available formulas directly from Blood. The release runtime has no alternate evaluator. Run `python3 scripts/check-statistics.py` from the checkout with SciPy 1.14.1 and NumPy 1.26.4 for additional numerical checks.
+
+For comparative timing use the [separate harness](benchmarks/README.md). Browser timings and the three-engine comparisons use different workloads. The harness validates results on every trial. The optional comparison packages, original video and rendering tools stay outside application releases.
 
 ### Distribute
 
@@ -91,14 +99,20 @@ The install test unpacks to a path containing spaces. It checks the file manifes
 | Component | Starting points |
 |---|---|
 | Terminal, CSV and formulas | [main.blood](khartoum/main.blood), [formula.blood](khartoum/formula.blood), [functions.blood](khartoum/functions.blood), [dependencies.blood](khartoum/dependencies.blood) |
+| Browser calculations | [workbook.blood](khartoum/workbook.blood), [numeric.blood](khartoum/numeric.blood), [arrays.blood](khartoum/arrays.blood), [blood-model.js](khartoum/web/blood-model.js), [dependencies.js](khartoum/web/dependencies.js) |
+| Excel read and write | [excel.js](khartoum/web/excel.js), [excel-writer.js](khartoum/web/excel-writer.js), [excel-rules.js](khartoum/web/excel-rules.js) |
 | Macro interpreter | [program.blood](khartoum/program.blood), [macros.blood](khartoum/macros.blood), [macros.js](khartoum/web/macros.js) |
 | Sheet and app | [worksheet.js](khartoum/web/worksheet.js), [grid.js](khartoum/web/grid.js), [workbook.js](khartoum/web/workbook.js), [studio.js](khartoum/web/studio.js) |
 | UI and board | [palette.css](khartoum/web/palette.css), [shell.js](khartoum/web/shell.js), [appearance.js](khartoum/web/appearance.js), [build.py](khartoum/design/build.py) |
 | HTTP, SQL and PostgreSQL | [server.blood](vault/server.blood), [database.blood](vault/database.blood), [pg_server.blood](vault/pg_server.blood) |
 | Redis and S3 | [redis.blood](vault/redis.blood), [stream_groups.blood](vault/stream_groups.blood), [s3_delivery.blood](vault/s3_delivery.blood), [multipart.blood](vault/multipart.blood) |
 
+## Formula conventions
+
+The XML and UI adapters use English Excel spellings. Useful specification examples include Microsoft's [LINEST](https://support.microsoft.com/en-us/excel/functions/linest-function), [BETA.DIST](https://support.microsoft.com/en-us/excel/functions/beta-dist-function), [PRICE](https://support.microsoft.com/en-au/excel/functions/price-function), [ODDFPRICE](https://support.microsoft.com/en-us/excel/functions/oddfprice-function), [ODDLPRICE](https://support.microsoft.com/en-us/excel/functions/oddlprice-function), [ACCRINT](https://support.microsoft.com/en-us/excel/functions/accrint-function) and [VDB](https://support.microsoft.com/en-us/excel/functions/vdb-function) documentation. Inspect the Blood tests for representative inputs and supported cases.
+
 ## Notices
 
-- Blood, including its bsqlite package, is covered by [Anomaly's MIT license](vault/blood-license.txt). See also [dependency notices](licenses/blood-dependencies.md) and [Unicode](licenses/blood-unicode.txt).
-- The browser uses IronCalc's WebAssembly release and English function metadata under the [MIT license](licenses/ironcalc-mit.txt), plus [IronCalc dependencies](licenses/ironcalc-dependencies.md), [fflate](licenses/fflate.txt), [SSF](licenses/ssf.txt) and [frac](licenses/frac.txt).
+- Blood, including its bsqlite and regex packages, is covered by [Anomaly's MIT license](vault/blood-license.txt). See also [dependency notices](licenses/blood-dependencies.md) and [Unicode](licenses/blood-unicode.txt).
+- The browser includes static English formula metadata from IronCalc under the [MIT license](licenses/ironcalc-mit.txt). Its test-only WebAssembly package has [separate dependencies](licenses/ironcalc-dependencies.md). The runtime uses [fflate](licenses/fflate.txt), [SSF](licenses/ssf.txt) and [frac](licenses/frac.txt) for workbook files and display formatting.
 - Icons are from [Lucide](khartoum/web/lucide-license.txt). The interface uses [OpenMono](khartoum/web/fonts/OpenMono-OFL.txt) and an [Anton](khartoum/web/fonts/Anton-OFL.txt) wordmark. Fonts and visual assets are local.

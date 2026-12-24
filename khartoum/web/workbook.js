@@ -18,42 +18,22 @@ function validateName(name) {
     );
 }
 function freshModel() {
-  const m = new Iron.Model(book.name, "en", "UTC", "en");
-  try {
-    m.pauseEvaluation();
-    // Reserve tab names before binding any cross-sheet expressions.
-    for (let i = 0; i < book.sheets.length; i++) {
-      const name = book.sheets[i].name;
-      validateName(name);
-      if (i) m.newSheet();
-      if (m.getWorksheetsProperties()[i].name !== name) m.renameSheet(i, name);
-    }
-    for (const item of book.names || []){
-      installAdapters(m,'='+item.formula);
-      m.newDefinedName(item.name, item.scope, item.formula);
-    }
-    book.sheets.forEach((s, i) => {
-      if (s.rows.length > maxRows || s.rows.some((r) => r.length > maxCols))
-        throw Error("Limit: 1,048,576 rows and 16,384 columns per tab");
-      for(const item of s.rules||[]) m.addConditionalFormatting(i,selectionAddress(item.range),item.rule);
-      s.rows.forEach((row, y) =>
-        row.forEach((v, x) => {
-          if (v != null && v !== ""){
-            installAdapters(m,String(v));
-            m.setUserInput(i, y + 1, x + 1, inputText(String(v)));
-          }
-        }),
-      );
-    });
-    m.resumeEvaluation();
-    m.evaluate();
-    m.setSelectedSheet(book.index);
-    m.flushSendQueue();
-    return m;
-  } catch (e) {
-    m.free();
-    throw Error(e.message || String(e));
+  const m=new BloodWorkbook(book.sheets.map(s=>s.name));
+  for(const item of book.names||[]){
+    installAdapters(m,'='+item.formula);
+    m.newDefinedName(item.name,item.scope,item.formula);
   }
+  book.sheets.forEach((s,i)=>{
+    validateName(s.name);
+    if(s.rows.length>maxRows)throw Error("Limit: 1,048,576 rows per tab");
+    for(const [x,y,v] of entries(s)){
+      if(x>=maxCols)throw Error("Limit: 16,384 columns per tab");
+      installAdapters(m,v);
+      m.setUserInput(i,y+1,x+1,inputText(v));
+    }
+  });
+  m.evaluate();
+  return m;
 }
 function position(addr) {
   const m = /^([A-Z]+)([1-9]\d*)$/.exec(addr);
@@ -104,13 +84,11 @@ function shiftGrid(axis,remove,count=1){
     if(n>=limit)throw Error('This would push cells outside the worksheet.');
     return horizontal?[n,y]:[x,n];
   };
-  const method=(remove?'delete':'insert')+(horizontal?'Columns':'Rows');
   change(()=>{
     const newSheet={rows:[]};
     for(const [x,y,v] of entries(s)){
       const p=convert(x,y);if(p)put(newSheet,...p,v);
     }
-    model[method](book.index,index+1,count);
     s.rows=newSheet.rows;
     for(const key of ['styles','notes','links']){
       if(!s[key])continue;
@@ -161,50 +139,17 @@ function shiftGrid(axis,remove,count=1){
       }
     }
     a={x:l,y:t};b={...a};
-    refreshFormulas();
+    shiftReferences(book.index,horizontal,shiftedRange);
   });
 }
 function autoFill() {
-  const area = {
-    sheet: book.index,
-    row: a.y + 1,
-    column: a.x + 1,
-    width: 1,
-    height: 1,
-  };
-  if (b.y > a.y) model.autoFillRows(area, b.y + 1);
-  if (b.x > a.x)
-    model.autoFillColumns({ ...area, height: b.y - a.y + 1 }, b.x + 1);
-  each((x, y) => set(x, y, readSource(model, book.index, y + 1, x + 1)));
+  const text=raw(a.x,a.y);
+  each((x,y)=>set(x,y,translated(text,x-a.x,y-a.y)));
 }
 function colorRGB(value) {
   const ctx = document.createElement("canvas").getContext("2d");
   ctx.fillStyle = value;
   return ctx.fillStyle;
-}
-function writeStyles(m, s, i) {
-  for (const [addr, st] of Object.entries(s.styles)) {
-    const [x, y] = position(addr),
-      area = { sheet: i, row: y + 1, column: x + 1, width: 1, height: 1 };
-    const fmt=decimalFormat(st);
-    for (const [field, value] of Object.entries({
-      "font.b": st.bold,
-      "font.i": st.italic,
-      "font.u": st.underline,
-      "font.size": st.size,
-      "font.strike":st.strike,
-      "alignment.vertical":st.vertical,
-      "alignment.wrap_text":st.wrap,
-      "alignment.horizontal": st.align,
-      num_fmt: fmt,
-      "fill.color": st.bg && colorRGB(st.bg),
-      "font.color": st.color && colorRGB(st.color),
-    })) {
-      if (value) m.updateRangeStyle(area, field, String(value));
-    }
-  }
-  if(s.freezeRows||s.freeze)m.setFrozenRowsCount(i,s.freezeRows||1);
-  if(s.freezeCols)m.setFrozenColumnsCount(i,s.freezeCols);
 }
 function validateWorkbook(next) {
   validateImage(next?.database);validateQueries(next);
@@ -417,7 +362,7 @@ function suggest(input) {
     token = before.match(/(?:^|[^\w$!])([A-Za-z_][A-Za-z0-9._]*)$/);
   if (!token) return;
   const options = functionCatalog()
-    .filter((f) => f.name.startsWith(token[1].toUpperCase()))
+    .filter((f) => implemented(f)&&f.name.startsWith(token[1].toUpperCase()))
     .sort((a, b) => a.name.length - b.name.length)
     .slice(0, 7);
   if (!options.length) return;
@@ -458,7 +403,7 @@ function assist(input) {
     (e) => {
       if (e.key === "F4" && input.value.startsWith("=")) {
         e.preventDefault();
-        const [next, l, r] = model.cycleReference(
+        const [next, l, r] = cycleReference(
           input.value,
           input.selectionStart,
           input.selectionEnd,
@@ -509,7 +454,7 @@ function pickReference(e, c) {
     input,
     start: input.selectionStart,
     end: input.selectionEnd,
-    first: ref(columnIndex(c), rowIndex(c)),prefix:formulaHome&&book.index!==formulaHome.index?Iron.quoteName(current().name)+"!":"",
+    first: ref(columnIndex(c), rowIndex(c)),prefix:formulaHome&&book.index!==formulaHome.index?quoteSheet(current().name)+"!":"",
   };
   extendPick(c);
   return true;
@@ -612,29 +557,6 @@ function viewMenu(el){
     [s.showFormulas?'Show results':'Show formulas',toggleFormulaDisplay],
     ['Inspect cell…',inspectFormula],['Keyboard shortcuts',showShortcuts]
   ]);
-}
-function copyArea(l, t, r, d) {
-  model.setSelectedSheet(book.index);
-  model.setSelectedCell(t + 1, l + 1);
-  model.setSelectedRange(t + 1, l + 1, d + 1, r + 1);
-  const clip = model.copyToClipboard();
-  clip.styles = seq(d - t + 1).map((j) =>
-    seq(r - l + 1).map((i) => structuredClone(styleAt(l + i, t + j))),
-  );
-  return clip;
-}
-function pasteArea(clip, x, y) {
-  if (y + clip.styles.length > maxRows || x + clip.styles[0].length > maxCols)
-    throw Error("Outside the worksheet");
-  model.setSelectedSheet(book.index);
-  model.setSelectedCell(y + 1, x + 1);
-  model.pasteFromClipboard(clip.sheet, clip.range, clip.data, false);
-  clip.styles.forEach((row, j) =>
-    row.forEach((st, i) => {
-      set(x + i, y + j, readSource(model, book.index, y + j + 1, x + i + 1));
-      duplicateStyle(x+i,y+j,st);
-    }),
-  );
 }
 let clipboard;
 

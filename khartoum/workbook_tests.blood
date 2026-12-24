@@ -1,0 +1,108 @@
+namespace khartoum
+
+test "workbook reads local, quoted and cross-sheet references, names and literals" {
+    let records = "T\tRaw\nT\tO'Neil, budget\nN128\tTOTAL\tRaw!$$A$$1:$$A$$2\nN1\tDOUBLE\tLAMBDA(x,x*2)\n0\t3\n16384\t4\n17179869184\t=DOUBLE(SUM(TOTAL))\n17179869185\t=A1+Raw!A2\n1\t='O''Neil, budget'!B1\n2\t=SUM('O''Neil, budget'!A1:B1)\n3\t=ROW()"
+    let result = calculate_book(records,0.0)?
+    assert result.contains("17179869184\t1\t1\t1\t14\n")
+    assert result.contains("17179869185\t1\t1\t1\t18\n")
+    assert result.contains("2\t1\t1\t1\t32\n")
+}
+
+test "cycles across tabs and unknown tabs stay local" {
+    let result = calculate_book("T\tEast\nT\tWest\n0\t=West!A1\n17179869184\t=East!A1\n1\t=Bad!B2\n2\t=2+2",0.0)?
+    assert result.contains("0\t16\t1\t1\t#CYCLE!")
+    assert result.contains("1\t16\t1\t1\t#REF!")
+    assert result.contains("2\t1\t1\t1\t4")
+}
+
+test "spills are sparse, resolve forward references and block on input" {
+    let result = calculate_book("T\tSheet\n0\t=C2\n1\t=SEQUENCE(2,2,1,2)\n3\t=SUM(B1#)\n4\t={1,2;3,4}\n5\tbusy",0.0)?
+    assert result.contains("0\t1\t1\t1\t7\n")
+    assert result.contains("1\t1\t2\t2\t1\n")
+    assert result.contains("16386\t1\t0\t0\t7\n")
+    assert result.contains("3\t1\t1\t1\t16\n")
+    assert result.contains("4\t16\t1\t1\t#SPILL!")
+}
+
+test "arithmetic broadcasts arrays and lambda helpers return actual cells" {
+    let input = "T\tData\n0\t2\n16384\t4\n1\t=A1:A2*2\n2\t=MAP(A1:A2,LAMBDA(n,n^2))\n3\t=SCAN(0,A1:A2,LAMBDA(acc,n,acc+n))\n4\t=BYROW(A1:B2,LAMBDA(row_data,SUM(row_data)))\n5\t=MAKEARRAY(2,2,LAMBDA(rr,cc,rr*cc))"
+    let result = calculate_book(input,0.0)?
+    assert result.contains("16385\t1\t0\t0\t8\n")
+    assert result.contains("16386\t1\t0\t0\t16\n")
+    assert result.contains("16387\t1\t0\t0\t6\n")
+    assert result.contains("16388\t1\t0\t0\t12\n")
+    assert result.contains("16390\t1\t0\t0\t4\n")
+}
+
+test "dynamic selection, shaping and portable names compose" {
+    let s = Sheet.new()
+    assert s.eval("=SUM(FILTER({1,2;3,4;5,6},{1;0;1}))") == "14"
+    assert s.eval("=SORT({1,2;3,4},2,-1)") == "3"
+    assert s.eval("=SORTBY({1;2;3},{2;2;1},1,{3;5;4},-1)") == "3"
+    assert s.eval("=ROWS(UNIQUE(TOCOL({1,2;3,1})))") == "3"
+    assert s.eval("=JOIN(\"-\",UNIQUE({\"A\";\"B\";\"A\"}))") == "A-B"
+    assert s.eval("=SUM(TAKE(SEQUENCE(3,2),-2,1))") == "8"
+    assert s.eval("=SUM(CHOOSECOLS(SEQUENCE(3,2),-1))") == "12"
+    assert s.eval("=SUM(DROP(TRANSPOSE(SEQUENCE(2,3)),1))") == "16"
+    assert s.eval("=TEXTJOIN(\"-\",TRUE,TEXTSPLIT(\"a,,b/C,d\",\",\",\"/\",TRUE))") == "a-b-C-d"
+    assert s.eval("=SUM(HSTACK(VSTACK(1,2),{3;4}))") == "10"
+    assert s.eval("=SUM(WRAPROWS(SEQUENCE(5),2,0))") == "15"
+}
+
+test "dependency trace distinguishes prior values from editable inputs" {
+    let r = calculate_book("T\tData\nP\t1\nC0\t1\t7.5\nC16384\t1\t2.5\n1\t=SUM(A1:A2)\n2\t=B1*2\nQ2\tAND(C1=20,ROW()=1)",0.0)?
+    assert r.contains("1\t1\t1\t1\t10\n")
+    assert r.contains("2\t1\t1\t1\t20\n")
+    assert r.contains("1\t20\t0\t16384\t\n")
+    assert r.contains("2\t20\t1\t1\t\n")
+    assert r.contains("4398046511104\t4\t1\t1\tTRUE\n")
+    let spill = calculate_book("T\tData\nP\t1\n0\t=SEQUENCE(2)",0.0)?
+    assert spill.contains("0\t21\t0\t0\t\n")
+}
+
+test "chains of forward spill references converge without a stale child cache" {
+    let input = "T\tGrid\n0\t=B3\n1\t=SEQUENCE(C2)\n2\t=SEQUENCE(D2,1,2)\n3\t=SEQUENCE(2)"
+    let result = calculate_book(input,0.0)?
+    assert result.contains("0\t1\t1\t1\t3\n")
+    assert result.contains("32769\t1\t0\t0\t3\n")
+}
+
+test "formula labels, types and escaped worksheet text survive the sparse protocol" {
+    let input = "T\tOne\n0\t=HYPERLINK(\"https://example.org\",\"Docs\")\n1\t'Text\x01nline\tcolumn\x01e\n2\t=#REF!\n3\t=1/0\n4\t=HOUR(\"21:54\")\n5\t2026-01-01\n6\t=YEAR(F1)"
+    let result = calculate_book(input,0.0)?
+    assert result.contains("2199023255552\t2\t1\t1\thttps://example.org\n")
+    assert result.contains("1\t2\t1\t1\tText\x01nline\tcolumn\x01e\n")
+    assert result.contains("2\t16\t1\t1\t#REF!\n")
+    assert result.contains("4\t1\t1\t1\t21\n")
+    assert result.contains("6\t1\t1\t1\t2026\n")
+}
+
+test "numeric program keeps a private state per model and follows forward edges" {
+    let values: Vec<f64> = [0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    let flags: Vec<u32> = [0,0,0,0,0,0,0]
+    let code = read_program("0\tHorse\n1\t=SUM(B2:C3)\n16385\t2\n16386\t=-B2^2\n32769\t=(C2-2)*50%\n32770\t=B2*$$B$$3\n2\t=AVERAGE(B2:C3)",mut values,mut flags)?
+    run_program(code,mut values,mut flags,true)?
+    assert flags[0]==1
+    assert values[3]==4.0 && values[4]==1.0 && values[5]==2.0
+    assert values[1]==9.0 && values[6]==2.25
+    let edit = std.bytes.of_str("2\t4")
+    assert edit_numeric(edit,code,mut values,mut flags)==1
+    assert values[3]==16.0 && values[4]==7.0 && values[5]==28.0
+    assert values[1]==55.0 && values[6]==13.75
+    assert flags[0]==0 && flags[2]==1 && flags[6]==1
+    assert edit_numeric(std.bytes.of_str("2\tlabel"),code,mut values,mut flags)==0
+}
+
+test "numeric compiler declines cyclic, incomplete, dynamic and erroneous workbooks" {
+    let vals: Vec<f64> = [0.0,0.0]
+    let marks: Vec<u32> = [0,0]
+    let code: Vec<f64> = []
+    for _ in 0..50 { code.push(0.0) }
+    for row in ["0\t=B1\n1\t=A1","0\t=1/0\n1\t1","0\t=MAX(B1:B3)\n1\t1","0\t=RAND()\n1\t4","0\t=B1*2\n1\tlabel","0\t=A1+1\n1\t1","0\t=1+\n1\t2"] {
+        assert compile_numeric(std.bytes.of_str(row),mut code,mut vals,mut marks)==0
+    }
+    assert compile_numeric(std.bytes.of_str("0\t=B1+4\n1\t1"),mut code,mut vals,mut marks)>0
+    assert vals[0]==5.0
+    assert (try run_program([50.0],mut vals,mut marks,true)).is_err()
+    assert (try run_program([-1.0],mut vals,mut marks,true)).is_err()
+}

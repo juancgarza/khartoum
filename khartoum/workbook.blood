@@ -1,0 +1,229 @@
+namespace khartoum
+
+// Each tab gets the full XFD1048576 address space. Keep row/column arithmetic
+// and the sparse cache shared with the command-line engine.
+priv const TAB_SIZE: u64 = 17179869184
+priv const TAB_ROWS: u64 = 1048576
+priv struct Definition { name: str, tab: u64, formula: str }
+priv struct Query { id: u64, formula: str }
+priv struct Matrix { width: u64, data: Vec<Value> }
+
+priv fn current_tab(s: Sheet) -> u64 {
+    if s.active == BAND_BASE { 0 } else { s.active / TAB_SIZE }
+}
+
+priv fn named(s: Sheet, name: str) -> str {
+    let global = ""
+    for d in s.names {
+        if d.name != name { continue }
+        if d.tab == current_tab(s) { return d.formula.clone() }
+        if d.tab == 128 { global = d.formula.clone() }
+    }
+    global
+}
+
+// Quoted sheet names may contain commas, exclamation points or escaped apostrophes.
+priv fn qualifier(s: str, mut at: u64) -> str fails { Fault } {
+    let start = at
+    if at < s.len() && s.byte(at) == 39 {
+        at += 1
+        while at < s.len() {
+            if s.byte(at) == 39 {
+                at += 1
+                if at < s.len() && s.byte(at) == 39 { at += 1
+                    continue }
+                if at >= s.len() || s.byte(at) != 33 { break }
+                let name = uppercase(s[start+1..at-1]).replace("''","'")
+                at += 1
+                return name
+            }
+            at += 1
+        }
+        fail Fault { code: "#REF!" }
+    }
+    while at < s.len() {
+        let c = s.byte(at)
+        if c == 33 {
+            let name = uppercase(s[start..at])
+            at += 1
+            return name
+        }
+        if !letter(c) && !digit(c) && c != 95 && c != 46 && c < 128 { break }
+        at += 1
+    }
+    at = start
+    ""
+}
+
+priv fn tab_region(sheet: Sheet, text: str) -> Region fails { Fault } {
+    let at: u64 = 0
+    let tab = current_tab(sheet)
+    if text.contains("!") {
+        let name = qualifier(text,mut at)?
+        if name.is_empty() { fail Fault { code: "#REF!" } }
+        tab = 0
+        while tab < sheet.tabs.len() && sheet.tabs[tab] != name { tab += 1 }
+        if tab == sheet.tabs.len() { fail Fault { code: "#REF!" } }
+    }
+    let area = parse_region(text[at..])?
+    area.top += tab*TAB_ROWS
+    area.bottom += tab*TAB_ROWS
+    area
+}
+
+priv fn named_call(mut sheet: Sheet, name: str, body: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    let mark = sheet.bindings.len()
+    let old = sheet.scope
+    defer { unbind(mut sheet,mark,old) }
+    let slot = lambda_body(mut sheet,name,body)?
+    invoke_local(mut sheet,slot,args,depth)?
+}
+
+// Transport uses line records. Only the first tab separates the address
+// from the contents. Escape NUL, newlines and the escape byte inside fields.
+priv fn unpack_field(text: str) -> str {
+    if !text.contains("\x01") { return text.clone() }
+    text.replace("\x01n","\n").replace("\x010","\x00").replace("\x01e","\x01")
+}
+
+priv fn pack_field(text: str) -> str {
+    if !text.contains("\n") && !text.contains("\x01") && !text.contains("\x00") { return text.clone() }
+    text.replace("\x01","\x01e").replace("\n","\x01n").replace("\x00","\x010")
+}
+
+priv fn emit_cell(mut out: str, id: u64, val: Value, width: u64, height: u64) {
+    let tag: u64 = if !val.error.is_empty() { 16 } else if val.logical { 4 } else if val.string { 2 } else { 1 }
+    out.push("$id\t$tag\t$width\t$height\t")
+    out.push(pack_field(display(val)))
+    out.push("\n")
+    if !val.link.is_empty() && id < BAND_BASE {
+        let link_id = BAND_BASE+id
+        out.push("$link_id\t2\t1\t1\t")
+        out.push(pack_field(val.link))
+        out.push("\n")
+    }
+}
+
+// Inputs tagged C are unchanged scalar precedents from an earlier calculation.
+// No expressions are interpreted on the host. A changed set of dependencies
+// invalidates a partial result and the caller retries with the full workbook.
+priv fn cached_scalar(raw: str) -> Value fails { Fault } {
+    let invalid = Fault { code: "Invalid cached scalar" }
+    let sep = raw.find("\t") ?? { fail invalid }
+    let text = raw[sep+1..].clone()
+    let tag = raw[..sep].clone()
+    if tag=="2" { return string_value(text) }
+    if tag=="4" { return logical(text=="TRUE") }
+    if tag=="16" { return Value { error: text.clone() } }
+    if tag!="1" { fail invalid }
+    number(std.num.parse_f64(text) ?? { fail invalid })
+}
+
+priv fn calculate_book(text: str, now: f64) -> str fails { Fault } {
+    let sheet = Sheet.new()
+    sheet.now = now
+    let seed = if now>0.0 && now<3000000.0 { (now*86400000.0).to_u64()%2147483646+1 } else { 1 }
+    sheet.seed = seed
+    let ids: Vec<u64> = []
+    let queries: Vec<Query> = []
+    let invalid = Fault { code: "Invalid sparse workbook" }
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let end = line.find("\t") ?? { fail invalid }
+        let field = line[..end].clone()
+        let raw = unpack_field(line[end+1..].clone())
+        if field == "T" {
+            if sheet.tabs.len() >= 128 || raw.is_empty() { fail invalid }
+            sheet.tabs.push(uppercase(raw))
+        } else if field=="P" {
+            sheet.trace = true
+        } else if field.starts_with("C") {
+            let id = std.num.parse_u64(field[1..]) ?? { fail invalid }
+            if id/TAB_SIZE>=sheet.tabs.len() || sheet.cells.contains(id) || sheet.cache.contains(id) { fail invalid }
+            sheet.cache.insert(id,cached_scalar(raw)?)
+        } else if field.starts_with("Q") {
+            let id = std.num.parse_u64(field[1..]) ?? { fail invalid }
+            if id/TAB_SIZE>=sheet.tabs.len() || queries.len()>=250000 { fail invalid }
+            queries.push(Query { id, formula: move raw })
+        } else if field.starts_with("N") {
+            let tab = std.num.parse_u64(field[1..]) ?? { fail invalid }
+            let pos = raw.find("\t") ?? { fail invalid }
+            if tab > 128 || pos == 0 { fail invalid }
+            sheet.names.push(Definition { tab, name: uppercase(raw[..pos]), formula: raw[pos+1..].clone() })
+        } else {
+            let id = std.num.parse_u64(field) ?? { fail invalid }
+            if id / TAB_SIZE >= sheet.tabs.len() || sheet.cells.contains(id) || sheet.cache.contains(id) { fail invalid }
+            sheet.cells.insert(id, move raw)
+            ids.push(id)
+        }
+    }
+    // Discover spills, then replay with known child addresses for forward
+    // references. Store owners, never a second editable copy of a spill.
+    for id in ids { let _ = evaluate(mut sheet,id,0) }
+    // A spill may itself depend on a later spill's child. Replay until each
+    // newly occupied address has an owner for forward reads, with a hard cap.
+    for _ in 0..16 {
+        if !sheet.new_spill { break }
+        sheet.prior_spills = std.mem.replace(mut sheet.spill_owners,Map.new())
+        sheet.new_spill = false
+        sheet.needs_full = true
+        sheet.cache = Map.new()
+        sheet.arrays = []
+        sheet.allocated = 0
+        sheet.seed = seed
+        for id in ids { let _ = evaluate(mut sheet,id,0) }
+    }
+    let out = ""
+    for id in ids {
+        let val = evaluate(mut sheet,id,0)
+        if !val.error.is_empty() && matches(" #SPILL! #CYCLE! #DEPTH! #SIZE! ",val.error) { sheet.needs_full = true }
+        if val.matrix == 0 { emit_cell(mut out,id,val,1,1) }
+        else {
+            let mat = val.matrix-1
+            let w = sheet.arrays[mat].width
+            let h = sheet.arrays[mat].data.len()/w
+            emit_cell(mut out,id,val,w,h)
+            for j in 1..w*h {
+                emit_cell(mut out,id+(j/w)*16384+j%w,sheet.arrays[mat].data[j],0,0)
+            }
+        }
+        if out.len() > 67108864 { fail Fault { code: "Workbook results exceed 64 MiB" } }
+    }
+    if sheet.trace {
+        if sheet.needs_full { out.push("0\t21\t0\t0\t\n") }
+        else {
+            for edge in sheet.edges {
+                out.push("${edge.owner}\t20\t${edge.first}\t${edge.last}\t\n")
+            }
+        }
+        sheet.trace = false
+    }
+    // Evaluate conditional formulas at their actual row, column and tab.
+    // Queries cannot overwrite sheet data, spill, or change the graph.
+    for i in 0..queries.len() {
+        sheet.active = queries[i].id
+        let val = calculate(mut sheet,queries[i].formula,0,0)
+        emit_cell(mut out,BAND_BASE*2+i,val,1,1)
+        if out.len()>67108864 { fail Fault { code: "Workbook results exceed 64 MiB" } }
+    }
+    out
+}
+
+@export("calculate_workbook")
+pub fn calculate_workbook(input: [u8], now: f64, mut output: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(input) ?? { return 0 }
+    let result = try { calculate_book(text,now)? } catch { Fault { code } => "\x01$code" }
+    if result.len() <= output.len() {
+        for i in 0..result.len() { output[i] = result.byte(i) }
+    }
+    result.len().to_u32()
+}
+
+@export("supported_functions")
+pub fn supported_functions(mut output: [u8]) -> u32 {
+    let text = functions_list()
+    if text.len() <= output.len() {
+        for i in 0..text.len() { output[i] = text.byte(i) }
+    }
+    text.len().to_u32()
+}

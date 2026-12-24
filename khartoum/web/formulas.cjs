@@ -46,7 +46,7 @@ require('./harness.cjs')('Function help, dynamic arrays, user LAMBDA and helper 
     ['DATE(2026,5,7)','5/7/2026'],['YEAR(DATE(2026,5,7))',2026],['DAYS(DATE(2026,2,1),DATE(2026,1,1))',31],
     ['NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,9))',5],['PMT(0,12,1200)','-$100.00'],
     ['BIN2DEC("1010")',10],['DEC2HEX(31)','1F'],['CONVERT(3,"m","cm")',300],['COMPLEX(2,3)','2+3i'],
-    ['ISNUMBER(A2)','TRUE'],['ISBLANK(A7)','TRUE'],['ISFORMULA(D2)','TRUE'],['FORMULATEXT(D2)','=net_total(A2,B2,0.2)'],
+    ['ISNUMBER(A2)','TRUE'],['ISBLANK(A7)','TRUE'],['ISFORMULA(D2)','TRUE'],['FORMULATEXT(D2)','=NET_TOTAL(A2,B2,0.2)'],
     ['LET(units,5,price,10,units*price)',50],['LAMBDA(n,n^2)(8)',64],['REDUCE(0,A2:A6,LAMBDA(acc,num,acc+num))',15],
     ['COUNTUNIQUE(C2:C6)',2],['JOIN("-",UNIQUE(C2:C6))','A-B'],['REGEXMATCH("KH-12","KH-[0-9]+")','TRUE'],
     ['ISBETWEEN(5,3,10)','TRUE'],['SPARKLINE(A2:A6)','▁▃▅▆█'],['ADD(8,4)',12],['MINUS(8,4)',4],['DIVIDE(8,4)',2],['MULTIPLY(8,4)',32],

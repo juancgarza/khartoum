@@ -6,7 +6,7 @@ function rememberTab(){
 function switchTo(i){
   if(!book.sheets[i]||book.sheets[i].hidden)throw Error('Unhide that sheet before opening it.');
   if(book.index!==i)rememberTab();
-  book.index=i;model.setSelectedSheet(i);
+  book.index=i;
   const prior=tabPositions.get(current());
   a=prior?.a||{x:0,y:0};b=prior?.b||{...a};
   view.scrollTo(0,0);rows=400;cols=32;resetValues(false);render();
@@ -87,7 +87,7 @@ function tabOptions(el,i){
 function linkAt(x,y){
   const saved=current().links?.[ref(x,y)];
   if(saved)return saved;
-  if(/^=\s*HYPERLINK\s*\(/i.test(raw(x,y)))return model.getCellLink(book.index,y+1,x+1);
+  if(/^=\s*HYPERLINK\s*\(/i.test(raw(x,y)))return model.getCell(book.index,y+1,x+1)?.link;
 }
 function followLink(link){
   if(!linkAllowed(link))throw Error('Only links to worksheet cells, web pages and email addresses are enabled.');

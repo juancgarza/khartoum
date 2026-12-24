@@ -2,5 +2,6 @@ Package {
     name: "khartoum"
     version: "0.1.0"
     entry: "khartoum.main"
-    ffi: Ffi { symbols: ["recalculate", "play_macro", "kh_sheet_request"] }
+    ffi: Ffi { symbols: ["recalculate", "calculate_workbook", "compile_numeric", "edit_numeric", "supported_functions", "play_macro", "kh_sheet_request"] }
+    deps: [Dep { name: "regex", source: .Blood }]
 }

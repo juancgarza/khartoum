@@ -1,0 +1,122 @@
+namespace khartoum
+
+priv const TEST_OPS: str = " T.TEST TTEST CHISQ.TEST CHITEST F.TEST FTEST Z.TEST ZTEST PROB "
+
+priv fn test_stats(mut sheet: Sheet,src: Operand,depth: u64) -> Stats fails { Fault } {
+    let stats = Stats {}
+    for i in 0..src.area.size() {
+        let v = fetch(mut sheet,src,i,depth)?
+        if v.numeric { include_number(mut stats,v.number) }
+    }
+    stats
+}
+
+priv fn sample_var(stats: Stats) -> f64 fails { Fault } {
+    if stats.n<2 { fail Fault { code: "#DIV/0!" } }
+    stats.variance_sum/(stats.n-1).to_f64()
+}
+
+priv fn test_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
+    let student = op=="T.TEST" || op=="TTEST"
+    count_args(args,if student { 4 } else if op=="PROB" { 3 } else { 2 },
+        if student || op=="PROB" { 4 } else if op.starts_with("Z") { 3 } else { 2 })?
+    let first = operand(mut sheet,args[0],depth)?
+    if op.starts_with("Z") {
+        let x = optional_number(mut sheet,args,1,0.0,depth)?
+        let s = test_stats(mut sheet,first,depth)?
+        if s.n==0 { fail Fault { code: "#N/A" } }
+        let sigma = if args.len()==3 { optional_number(mut sheet,args,2,0.0,depth)? }
+            else { std.f64.sqrt(sample_var(s)?) }
+        if sigma<=0.0 { fail Fault { code: "#DIV/0!" } }
+        return normal_cdf((x-s.mean)*std.f64.sqrt(s.n.to_f64())/sigma)?
+    }
+    let second = operand(mut sheet,args[1],depth)?
+    let n = first.area.size()
+    if op=="PROB" {
+        if n!=second.area.size() { fail Fault { code: "#N/A" } }
+        let left = optional_number(mut sheet,args,2,0.0,depth)?
+        let right = optional_number(mut sheet,args,3,left,depth)?
+        let total = 0.0
+        let selected = 0.0
+        for i in 0..n {
+            let xi = fetch(mut sheet,first,i,depth)?
+            let pi = fetch(mut sheet,second,i,depth)?
+            if !xi.numeric || !pi.numeric || pi.number<=0.0 || pi.number>1.0 { fail Fault { code: "#NUM!" } }
+            if xi.number>=left && xi.number<=right { selected += pi.number }
+            total += pi.number
+        }
+        if std.f64.abs(total-1.0)>1e-10 { fail Fault { code: "#NUM!" } }
+        return selected
+    }
+    if op.starts_with("CHI") {
+        let w = first.area.width()
+        let h = first.area.height()
+        if w!=second.area.width() || h!=second.area.height() || n<=1 { fail Fault { code: "#N/A" } }
+        let df = if w==1 || h==1 { n-1 } else { (w-1)*(h-1) }
+        let chi = 0.0
+        for i in 0..n {
+            let observed = fetch(mut sheet,first,i,depth)?
+            let expected = fetch(mut sheet,second,i,depth)?
+            if !observed.numeric || !expected.numeric { continue }
+            if expected.number==0.0 { fail Fault { code: "#DIV/0!" } }
+            if expected.number<0.0 { fail Fault { code: "#NUM!" } }
+            let delta = observed.number-expected.number
+            chi += delta*delta/expected.number
+        }
+        return gamma_ratio(df.to_f64()/2.0,chi/2.0,true)?
+    }
+    let tails = int_at(mut sheet,args,2,2,depth)?
+    let kind = int_at(mut sheet,args,3,2,depth)?
+    if tails<1 || tails>2 || kind<1 || kind>3 { fail Fault { code: "#NUM!" } }
+    if kind==1 {
+        if n!=second.area.size() { fail Fault { code: "#N/A" } }
+        let paired = Stats {}
+        for i in 0..n {
+            let a = fetch(mut sheet,first,i,depth)?
+            let b = fetch(mut sheet,second,i,depth)?
+            if a.numeric && b.numeric { include_number(mut paired,a.number-b.number) }
+        }
+        let variance = sample_var(paired)?
+        if variance<=0.0 { fail Fault { code: "#DIV/0!" } }
+        let t = std.f64.abs(paired.mean)*std.f64.sqrt(paired.n.to_f64()/variance)
+        return tails.to_f64()*student_tail(t,(paired.n-1).to_f64())?
+    }
+    let x = test_stats(mut sheet,first,depth)?
+    let y = test_stats(mut sheet,second,depth)?
+    let v1 = sample_var(x)?
+    let v2 = sample_var(y)?
+    let nx = x.n.to_f64()
+    let ny = y.n.to_f64()
+    if !student {
+        if v1<=0.0 || v2<=0.0 { fail Fault { code: "#DIV/0!" } }
+        let p = f_tail(v1/v2,nx-1.0,ny-1.0)?
+        return 2.0*std.num.min(p,1.0-p)
+    }
+    let df = nx+ny-2.0
+    let variance = (x.variance_sum+y.variance_sum)/df*(1.0/nx+1.0/ny)
+    if kind==3 {
+        let a = v1/nx
+        let b = v2/ny
+        variance = a+b
+        if variance<=0.0 { fail Fault { code: "#DIV/0!" } }
+        df = variance*variance/(a*a/(nx-1.0)+b*b/(ny-1.0))
+    }
+    if variance<=0.0 { fail Fault { code: "#DIV/0!" } }
+    tails.to_f64()*student_tail(std.f64.abs(x.mean-y.mean)/std.f64.sqrt(variance),df)?
+}
+
+test "beta, discrete laws and hypothesis tests have stable tails" {
+    let s = Sheet.new()
+    assert s.eval("=ROUND(BINOM.DIST(2,4,0.5,FALSE),8)")=="0.375"
+    assert s.eval("=ROUND(BINOM.DIST.RANGE(4,0.5,1,3),8)")=="0.875"
+    assert s.eval("=BINOM.INV(10,0.5,0.95)")=="8"
+    assert s.eval("=ROUND(NEGBINOM.DIST(2,3,0.5,TRUE),6)")=="0.5"
+    assert s.eval("=ROUND(HYPGEOM.DIST(1,4,8,20,FALSE),6)")=="0.363261"
+    assert s.eval("=ROUND(F.INV.RT(F.DIST.RT(3,4,7),4,7),7)")=="3"
+    assert s.eval("=ROUND(T.INV(0.95,30),8)")=="1.69726089"
+    assert s.eval("=ROUND(BETA.INV(BETA.DIST(0.6,3,4,TRUE),3,4),6)")=="0.6"
+    assert s.eval("=ROUND(T.TEST({1,2,4},{2,4,1},2,1),6)")=="1"
+    assert s.eval("=ROUND(CHISQ.TEST({10;20;30},{20;20;20}),8)")=="0.00673795"
+    assert s.eval("=PROB({1;2;3},{0.3;0.5;0.2},2)")=="0.5"
+    assert s.eval("=BINOM.DIST(5,2,0.5,FALSE)")=="#NUM!"
+}

@@ -1,5 +1,5 @@
 "use strict";
-// Read the Open XML parts alongside IronCalc. The original cell tag distinguishes
+// Read the Open XML parts directly. The original cell tag distinguishes
 // literal text from user-entered formulas, spill caches and styled blanks.
 const nsSheet='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const nsRel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -15,7 +15,7 @@ function xmlPart(files,path,required=true){
     if(!required)return null;
     throw Error('Missing Excel workbook part '+path+'.');
   }
-  const text=Iron.strFromU8(files[path]);
+  const text=Codec.strFromU8(files[path]);
   if(/<!DOCTYPE|<!ENTITY/i.test(text))throw Error('Unsupported XML declaration in '+path);
   const xml=new DOMParser().parseFromString(text,'application/xml');
   if(firstTag(xml,'parsererror'))throw Error('Invalid Excel XML in '+path);
@@ -33,12 +33,12 @@ function xmlChild(parent,tag,attributes={},text){
   parent.append(node);return node;
 }
 function savePart(files,path,doc){
-  files[path]=Iron.strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'+new XMLSerializer().serializeToString(doc.documentElement));
+  files[path]=Codec.strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'+new XMLSerializer().serializeToString(doc.documentElement));
 }
 function unpackWorkbook(bytes){
   if(bytes.length>64*1024*1024)throw Error('Excel file is larger than 64 MB.');
   let size=0,parts=0;
-  const files=Iron.unzipSync(bytes,{filter(item){
+  const files=Codec.unzipSync(bytes,{filter(item){
     const name=item.name;
     if(!/^(xl\/|_rels\/|docProps\/|\[Content_Types\]\.xml)/.test(name)||name.split('/').includes('..')||name.endsWith('/'))return false;
     if(name.toLowerCase().endsWith('vbaproject.bin'))throw Error('Save a macro-free .xlsx file before importing.');
@@ -93,30 +93,46 @@ function decodeFormula(text){
   // Keep names that occur inside a literal ("_xlfn." can itself be a value).
   return '='+text.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|(?:_xlfn\.|_xlws\.|_xlpm\.)+/gi,p=>p.startsWith('_')?'':p);
 }
-function colorValue(m,c){
-  if(!c)return undefined;
-  const value=typeof c==='string'?c:m?.resolveColor(c);
+function themeColors(files){
+  const theme=firstTag(xmlPart(files,'xl/theme/theme1.xml',false),'clrScheme');
+  const defaults=['FFFFFF','000000','EEECE1','1F497D','4F81BD','C0504D','9BBB59','8064A2','4BACC6','F79646','0000FF','800080'];
+  return ['lt1','dk1','lt2','dk2','accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink'].map((name,i)=>{
+    const el=child(theme,name)?.firstElementChild;
+    return '#'+(attr(el,'lastClr')||attr(el,'val')||defaults[i]);
+  });
+}
+function colorValue(theme,c){
+  if(!c)return;
+  let value=c;
+  if(Array.isArray(c)){
+    const [id,tint]=c;
+    value=theme[id];
+    if(value&&tint)value='#'+value.slice(1).match(/../g).map(hex=>{
+      const n=parseInt(hex,16);
+      return Math.round(tint>0?n+(255-n)*tint:n*(1+tint)).toString(16).padStart(2,'0');
+    }).join('');
+  }
   return /^#[a-f0-9]{6}$/i.test(value)?value:undefined;
 }
-function publicStyle(m,st){
+function publicStyle(theme,st){
   const result={},f=st.font;
   if(f.b)result.bold=true;if(f.i)result.italic=true;if(f.u)result.underline=true;if(f.strike)result.strike=true;
   if(f.sz&&f.sz!==12)result.size=f.sz;
   if(f.name&&f.name!=='Inter')result.font=f.name;
-  if(f.color)result.color=colorValue(m,f.color);
-  if(st.fill?.color)result.bg=colorValue(m,st.fill.color);
+  if(f.color)result.color=colorValue(theme,f.color);
+  if(st.fill?.color)result.bg=colorValue(theme,st.fill.color);
   const align=st.alignment;
   if(align?.horizontal&&align.horizontal!=='general')result.align=align.horizontal;
   if(align?.vertical)result.vertical=align.vertical;
   if(align?.wrap_text)result.wrap=true;
   for(const side of ['left','right','top','bottom']){
     const edge=st.border?.[side];if(!edge?.style)continue;
-    (result.edges??={})[side]={style:edge.style,color:colorValue(m,edge.color)};
+    (result.edges??={})[side]={style:edge.style,color:colorValue(theme,edge.color)};
   }
   const fmt=st.num_fmt;
   if(fmt&&fmt.toLowerCase()!=='general'){
     result.numFmt=fmt;
-    result.format=fmt.includes('%')?'percent':fmt.includes('$')?'currency':Iron.SSF.is_date(fmt)?'date':fmt.includes('0.00')?'number':'custom';
+    result.format=fmt.includes('%')?'percent':fmt.includes('$')?'currency':Codec.SSF.is_date(fmt)?'date':fmt.includes('0.00')?'number':'custom';
   }
   return result;
 }
@@ -134,7 +150,7 @@ function rawStyles(files){
   return childrenNamed(firstTag(doc,'cellXfs'),'xf').map(xf=>{
     const f=fonts[+attr(xf,'fontId')],fill=fills[+attr(xf,'fillId')],b=borders[+attr(xf,'borderId')],alignment=child(xf,'alignment'),id=+attr(xf,'numFmtId');
     const st={font:{name:attr(child(f,'name'),'val'),sz:+attr(child(f,'sz'),'val'),b:yes(f,'b'),u:yes(f,'u'),i:yes(f,'i'),strike:yes(f,'strike'),color:color(child(f,'color'))},
-      fill:{color:color(firstTag(fill,'fgColor'))},border:{},num_fmt:formats.get(id)||Iron.SSF._table[id]||'general'};
+      fill:{color:color(firstTag(fill,'fgColor'))},border:{},num_fmt:formats.get(id)||Codec.SSF._table[id]||'general'};
     for(const side of ['left','right','top','bottom']){
       const edge=child(b,side);
       if(attr(edge,'style'))st.border[side]={style:attr(edge,'style'),color:color(child(edge,'color'))};
@@ -142,24 +158,6 @@ function rawStyles(files){
     if(alignment)st.alignment={horizontal:attr(alignment,'horizontal'),vertical:attr(alignment,'vertical'),wrap_text:flag(alignment,'wrapText')};
     return st;
   });
-}
-function importRules(m,i,s,warnings){
-  if(!m)return;
-  const rules=m.getConditionalFormattingList(i);
-  for(const {range,cf_rule:original,index} of rules.reverse()){
-    const rule=structuredClone(original);
-    if(rule.dxf_id!=null){
-      const fmt=m.getDxfForConditionalFormatting(i,index);
-      if(fmt)rule.format=fmt;
-      delete rule.dxf_id;
-    }
-    if(rule.type==='DataBar'){rule.min??=null;rule.max??=null}
-    if(rule.type==='CellIs')rule.formula2??=null;
-    for(const part of range.split(/\s+/)){
-      try{(s.rules??=[]).push({range:rangeOf(part),rule})}
-      catch{warnings.add('some conditional format ranges')}
-    }
-  }
 }
 function importValidation(s,xml,warnings){
   for(const entry of descendants(xml,'dataValidation')){
@@ -240,7 +238,7 @@ function readDimensions(s,xml){
   const auto=firstTag(xml,'autoFilter');
   if(auto&&attr(auto,'ref'))s.autoFilter=rangeOf(attr(auto,'ref'));
 }
-function readSheetCells(s,xml,m,i,styles,strings,date1904,warnings){
+function readSheetCells(s,xml,styles,strings,date1904,warnings){
   let lastY=-1,count=0;
   const arrayRanges=[],shared=new Map();
   const rows=firstTag(xml,'sheetData')?.children||[];
@@ -264,12 +262,12 @@ function readSheetCells(s,xml,m,i,styles,strings,date1904,warnings){
           if(attr(formula,'t')==='array'&&attr(formula,'ref'))arrayRanges.push(rangeOf(attr(formula,'ref')));
         }else{
           const origin=shared.get(attr(formula,'si'));
-          text=origin?translated(origin.text,x-origin.x,y-origin.y):m?readSource(m,i,y+1,x+1):'';
+          text=origin?translated(origin.text,x-origin.x,y-origin.y):'';
           if(!text){text=value;warnings.add('some shared formulas')}
         }
-      }else if(type==='inlineStr')text=excelLiteral(sharedText(child(c,'is')));
-      else if(type==='s')text=excelLiteral(strings[+value]||'');
-      else if(type==='str')text=excelLiteral(value);
+      }else if(type==='inlineStr')text=excelLiteral(readExcelString(sharedText(child(c,'is'))));
+      else if(type==='s')text=excelLiteral(readExcelString(strings[+value]||''));
+      else if(type==='str')text=excelLiteral(readExcelString(value));
       else if(type==='b')text=['1','true'].includes(value)?'TRUE':'FALSE';
       else if(type==='d')text=value.slice(0,10);
       else if(value)text=date1904&&st?.format==='date'&&numeric(value)?String(+value+1462):value;
@@ -293,37 +291,28 @@ function fromExcel(bytes,name){
     return {name:attr(tab,'name'),path:rel.target,state:attr(tab,'state'),rels:relationships(files,rel.target)};
   });
   const strings=descendants(xmlPart(files,'xl/sharedStrings.xml',false),'si').map(sharedText);
-  if(!files['xl/sharedStrings.xml'])files['xl/sharedStrings.xml']=Iron.strToU8('<sst xmlns="'+nsSheet+'" count="0" uniqueCount="0"/>');
   const warnings=new Set();
   const date1904=flag(firstTag(wb,'workbookPr'),'date1904');
   if(Object.keys(files).some(n=>/^xl\/(tables|pivotTables|pivotCache|media|externalLinks)\//.test(n)&&!n.endsWith('.vml')))warnings.add('external data, media or live table definitions');
-  // Normalize package paths first. Some producers use absolute paths and no
-  // shared strings table. Formula text and typed values are read from XML even
-  // if the external model does not support a feature of this workbook.
-  let m;
-  try{m=Iron.Model.fromXlsx(Iron.zipSync(files,{level:0}),name,'en','UTC','en')}
-  catch{warnings.add('some Excel-specific formatting')}
-  try{
-    const styles=rawStyles(files).map(st=>publicStyle(m,st));
-    const props=m?.getWorksheetsProperties();
-    const sheets=meta.map(({name,path,state,rels},i)=>{
-      const s=sheet(name,[]),xml=xmlPart(files,path);
-      if(['hidden','veryHidden'].includes(state))s.hidden=state;
-      const color=colorValue(m,props?.[i]?.color)||colorValue(m,'#'+attr(firstTag(xml,'tabColor'),'rgb').slice(-6));
-      if(color)s.tabColor=color;
-      readDimensions(s,xml);
-      readSheetCells(s,xml,m,i,styles,strings,date1904,warnings);
-      importRules(m,i,s,warnings);importValidation(s,xml,warnings);importLinks(files,xml,rels,s,warnings);readExcelCharts(files,xml,rels,s,warnings);
-      return s;
-    });
-    const names=descendants(wb,'definedName').filter(el=>!attr(el,'name').startsWith('_xlnm.')).map(el=>({name:attr(el,'name'),scope:el.hasAttribute('localSheetId')?+attr(el,'localSheetId'):undefined,formula:decodeFormula(el.textContent.replace(/^=/,'')).slice(1)}));
-    let index=+attr(firstTag(wb,'workbookView'),'activeTab');
-    if(!sheets[index]||sheets[index].hidden)index=sheets.findIndex(s=>!s.hidden);
-    if(index<0)throw Error('There are no visible sheets in this workbook.');
-    const next={name,index,sheets,names};
-    if(warnings.size)next.importWarnings=Array.from(warnings);
-    return next;
-  }finally{m?.free()}
+  const theme=themeColors(files),styles=rawStyles(files).map(st=>publicStyle(theme,st));
+  const formats=readDifferentialStyles(files,theme);
+  const sheets=meta.map(({name,path,state,rels},i)=>{
+    const s=sheet(name,[]),xml=xmlPart(files,path);
+    if(['hidden','veryHidden'].includes(state))s.hidden=state;
+    const color=colorValue(theme,'#'+attr(firstTag(xml,'tabColor'),'rgb').slice(-6));
+    if(color)s.tabColor=color;
+    readDimensions(s,xml);
+    readSheetCells(s,xml,styles,strings,date1904,warnings);
+    importRules(xml,s,formats,theme,warnings);importValidation(s,xml,warnings);importLinks(files,xml,rels,s,warnings);readExcelCharts(files,xml,rels,s,warnings);
+    return s;
+  });
+  const names=descendants(wb,'definedName').filter(el=>!attr(el,'name').startsWith('_xlnm.')).map(el=>({name:attr(el,'name'),scope:el.hasAttribute('localSheetId')?+attr(el,'localSheetId'):undefined,formula:decodeFormula(el.textContent.replace(/^=/,'')).slice(1)}));
+  let index=+attr(firstTag(wb,'workbookView'),'activeTab');
+  if(!sheets[index]||sheets[index].hidden)index=sheets.findIndex(s=>!s.hidden);
+  if(index<0)throw Error('There are no visible sheets in this workbook.');
+  const next={name,index,sheets,names};
+  if(warnings.size)next.importWarnings=Array.from(warnings);
+  return next;
 }
 // Keep structural parts in schema order. A few readers reject a valid element
 // when it follows a later sibling (notably data validation and drawings).
@@ -365,7 +354,7 @@ function writeNotes(ctx){
     '<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox inset="3.65pt,3.65pt,3.65pt,3.65pt" style="mso-direction-alt:auto"><div style="text-align:left"/></v:textbox>'+
     '<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>'+[x,15,y,2,Math.min(maxCols-1,x+3),15,Math.min(maxRows-1,y+4),4].join(', ')+'</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>'+y+'</x:Row><x:Column>'+x+'</x:Column></x:ClientData></v:shape>';
   });
-  savePart(files,path,doc);files[part]=Iron.strToU8(vml+'</xml>');
+  savePart(files,path,doc);files[part]=Codec.strToU8(vml+'</xml>');
   contentType(types,path,'spreadsheetml.comments');
   if(!descendants(types,'Default').some(el=>attr(el,'Extension')==='vml')){
     const tag=xmlChild(types.documentElement,'Default',{Extension:'vml',ContentType:'application/vnd.openxmlformats-officedocument.vmlDrawing'});
@@ -414,63 +403,6 @@ function writeValidations(ctx){
     if(f2!=null)xmlChild(entry,'formula2',{},f2);
   }
 }
-function prepareStyles(files){
-  const doc=xmlPart(files,'xl/styles.xml'),fonts=firstTag(doc,'fonts'),borders=firstTag(doc,'borders'),xfs=firstTag(doc,'cellXfs');
-  const fontIds=new Map(),borderIds=new Map(),xfIds=new Map();
-  const remap=new Map();
-  descendants(firstTag(doc,'numFmts'),'numFmt').forEach((fmt,i)=>{
-    const id=attr(fmt,'numFmtId');
-    remap.set(id,164+i);fmt.setAttribute('numFmtId',164+i);
-  });
-  for(const xf of descendants(doc,'xf')){
-    const key=attr(xf,'numFmtId');
-    if(remap.has(key))xf.setAttribute('numFmtId',remap.get(key));
-  }
-  function store(collection,node){
-    const id=collection.childElementCount;
-    collection.append(node);collection.setAttribute('count',id+1);return id;
-  }
-  function resolveFont(base,name){
-    if(!name)return base;
-    const key=JSON.stringify([base,name]);
-    if(!fontIds.has(key)){
-      const font=fonts.children[base].cloneNode(true);
-      child(font,'scheme')?.remove();
-      const el=child(font,'name')||xmlChild(font,'name');
-      el.setAttribute('val',name);
-      fontIds.set(key,store(fonts,font));
-    }
-    return fontIds.get(key);
-  }
-  function resolveBorder(edges){
-    const key=JSON.stringify(edges);
-    if(borderIds.has(key))return borderIds.get(key);
-    const border=doc.createElementNS(nsSheet,'border');
-    for(const side of ['left','right','top','bottom','diagonal']){
-      const edge=edges[side],el=xmlChild(border,side,{style:edge?.style});
-      if(edge)xmlChild(el,'color',{rgb:'FF'+colorRGB(edge.color||'#697d75').slice(1).toUpperCase()});
-    }
-    const id=store(borders,border);borderIds.set(key,id);return id;
-  }
-  const all=Object.fromEntries(['top','left','right','bottom'].map(k=>[k,{style:'thin',color:'#697d75'}]));
-  function amend(cell,style){
-    const base=+attr(cell,'s');
-    if(!style.font&&!style.edges&&!style.border)return;
-    const origin=xfs.children[base];
-    const font=resolveFont(+attr(origin,'fontId'),style.font);
-    const border=style.border||style.edges?resolveBorder(style.edges||all):+attr(origin,'borderId');
-    const key=[base,font,border].join('/');
-    if(!xfIds.has(key)){
-      const xf=origin.cloneNode(true);
-      xf.setAttribute('fontId',font);xf.setAttribute('borderId',border);
-      if(style.font)xf.setAttribute('applyFont','1');
-      if(style.edges||style.border)xf.setAttribute('applyBorder','1');
-      xfIds.set(key,store(xfs,xf));
-    }
-    cell.setAttribute('s',xfIds.get(key));
-  }
-  return {doc,amend};
-}
 // Choose an initial printable size for cells without user-set dimensions.
 // Sample only populated cells and preserve explicit Sheet/Excel widths.
 function excelWidths(ctx){
@@ -514,7 +446,7 @@ function excelPageLayout(ctx){
   setup.setAttribute('fitToHeight',prefs.fit==='page'?'1':'0');
 }
 function writeRowSettings(ctx){
-  const {s,xml,styles}=ctx;
+  const {s,xml}=ctx;
   const data=firstTag(xml,'sheetData');
   let changed=false;
   const rowMap=new Map(Array.from(data.children,row=>[+attr(row,'r')-1,row]));
@@ -539,12 +471,6 @@ function writeRowSettings(ctx){
         return filterAccepts(rule,v,numeric(v)?+v:null);
       });
       if(!matches)row.setAttribute('hidden','1');
-    }
-  }
-  for(const [y,row] of rowMap){
-    for(const c of row.children){
-      const addr=attr(c,'r');if(!addr||!s.styles[addr])continue;
-      styles.amend(c,s.styles[addr]);
     }
   }
   if(changed)data.replaceChildren(...Array.from(rowMap.keys()).sort((a,b)=>a-b).map(y=>rowMap.get(y)));
@@ -586,57 +512,6 @@ function writeFilters(ctx){
       xmlChild(xmlChild(column,'customFilters'),'customFilter',{operator:op,val:value});
     }
   }
-}
-function freezeExcelCells(xml){
-  for(const cell of descendants(xml,'c')){
-    child(cell,'f')?.remove();
-    cell.removeAttribute('cm');
-    if(attr(cell,'t')==='str'){
-      const text=child(cell,'v')?.textContent??'';
-      cell.replaceChildren();cell.setAttribute('t','inlineStr');
-      const t=xmlChild(xmlChild(cell,'is'),'t',{},text);
-      if(text!==text.trim())t.setAttributeNS('http://www.w3.org/XML/1998/namespace','xml:space','preserve');
-    }
-  }
-}
-function finishExcel(bytes,valuesOnly=false){
-  const files=Iron.unzipSync(bytes),styles=prepareStyles(files);
-  const types=xmlPart(files,'[Content_Types].xml'),wb=xmlPart(files,'xl/workbook.xml');
-  const sheets=descendants(wb,'sheet');
-  const calc=firstTag(wb,'calcPr')||xmlChild(wb.documentElement,'calcPr');
-  calc.setAttribute('fullCalcOnLoad',valuesOnly?'0':'1');
-  if(valuesOnly)for(const name of descendants(wb,'definedName')){
-    if(name.textContent.includes('('))name.remove();
-  }
-  const bookView=firstTag(wb,'workbookView');bookView?.setAttribute('activeTab',book.index);
-  book.sheets.forEach((s,i)=>{
-    const path='xl/worksheets/sheet'+(i+1)+'.xml';
-    const xml=xmlPart(files,path),rels=xmlPart(files,relFile(path),false)||newDocument('Relationships',nsPackage);
-    const ctx={s,i,xml,rels,styles,types,files};
-    if(s.hidden)sheets[i].setAttribute('state',s.hidden==='veryHidden'?'veryHidden':'hidden');
-    const view=firstTag(xml,'sheetView');
-    if(view){
-      view.setAttribute('showGridLines',s.hideGrid?'0':'1');
-      view.setAttribute('tabSelected',book.index===i?'1':'0');
-    }
-    writeRowSettings(ctx);writeValidations(ctx);writeFilters(ctx);writeNotes(ctx);writeLinks(ctx);excelPageLayout(ctx);writeExcelCharts(ctx);
-    if(valuesOnly)freezeExcelCells(xml);
-    savePart(files,path,xml);
-    if(rels.documentElement.childElementCount)savePart(files,relFile(path),rels);
-  });
-  savePart(files,'xl/styles.xml',styles.doc);
-  savePart(files,'xl/workbook.xml',wb);
-  savePart(files,'[Content_Types].xml',types);
-  return Iron.zipSync(files,{level:5});
-}
-function excelBytes(valuesOnly=false){
-  const m=freshModel();
-  try{
-    m.pauseEvaluation();
-    book.sheets.forEach((s,i)=>writeStyles(m,s,i));
-    m.resumeEvaluation();m.evaluate();
-    return finishExcel(m.toXlsx(),valuesOnly);
-  }finally{m.free()}
 }
 function excelDownload(valuesOnly=false){
   download(book.name+(valuesOnly?' - values':'')+'.xlsx',excelBytes(valuesOnly),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

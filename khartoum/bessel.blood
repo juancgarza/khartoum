@@ -1,0 +1,131 @@
+namespace khartoum
+
+priv const BESSEL_OPS: str = " BESSELI BESSELJ BESSELK BESSELY "
+
+priv fn bessel_series(x: f64,n: u64,modified: bool) -> f64 fails { Fault } {
+    let factor = if modified { 0.25*x*x } else { -0.25*x*x }
+    let term = std.f64.exp(n.to_f64()*std.f64.ln(x*0.5)-log_gamma(n.to_f64()+1.0)?)
+    let sum = term
+    for k in 1..4096 {
+        term *= factor/(k*(k+n)).to_f64()
+        sum += term
+        if std.f64.abs(term)<=std.f64.abs(sum)*1e-16 { return sum }
+    }
+    fail Fault { code: "#NUM!" }
+}
+
+// Order zero and one are enough to seed the forward recurrence when x
+// exceeds n. Truncate the asymptotic expansion at its smallest term.
+priv fn bessel_wave(x: f64,n: u64,second: bool) -> f64 {
+    let phase = x-(2*n+1).to_f64()*std.f64.PI*0.25
+    let cosine = 1.0
+    let sine = 0.0
+    let term = 1.0
+    for k in 1..48 {
+        let odd = (2*k-1).to_f64()
+        let next = term*((4*n*n).to_f64()-odd*odd)/(8.0*x*k.to_f64())
+        if std.f64.abs(next)>std.f64.abs(term) { break }
+        term = next
+        let value = if k%4>=2 { -term } else { term }
+        if k%2==0 { cosine += value } else { sine += value }
+        if std.f64.abs(term)<1e-16 { break }
+    }
+    let magnitude = std.f64.sqrt(2.0/(std.f64.PI*x))
+    if second { return magnitude*(std.f64.sin(phase)*cosine+std.f64.cos(phase)*sine) }
+    magnitude*(std.f64.cos(phase)*cosine-std.f64.sin(phase)*sine)
+}
+
+priv fn bessel_base(x: f64,first_order: bool,modified: bool) -> f64 fails { Fault } {
+    let order: u64 = if first_order { 1 } else { 0 }
+    if !modified && x>=12.0 { return bessel_wave(x,order,true) }
+    if modified && x>=2.0 {
+        // K_n at integer n=0,1 from its decaying cosh integral. This
+        // avoids subtracting two exponentially growing power series.
+        let total = 0.5*std.f64.exp(-x)
+        for i in 1..160 {
+            let u = cosh_value(i.to_f64()*0.075)
+            if x*u>x+48.0 { break }
+            let t = std.f64.exp(-x*u)
+            total += if first_order { t*u } else { t }
+        }
+        return total*0.075
+    }
+    let factor = if modified { x*x*0.25 } else { -x*x*0.25 }
+    let log = std.f64.ln(x*0.5)+0.5772156649015329
+    let zero = bessel_series(x,0,modified)?
+    let one = bessel_series(x,1,modified)?
+    let term = 1.0
+    let h = 0.0
+    let correction = 0.0
+    let derivative = 0.0
+    for k in 1..128 {
+        term *= factor/(k*k).to_f64()
+        h += 1.0/k.to_f64()
+        correction += h*term
+        derivative += h*term*(2*k).to_f64()/x
+        if std.f64.abs(term)<1e-20 { break }
+    }
+    if modified { return if first_order { zero/x+log*one-derivative } else { correction-log*zero } }
+    let result = if first_order { log*one-zero/x+derivative } else { log*zero-correction }
+    2.0*result/std.f64.PI
+}
+
+priv fn bessel_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
+    count_args(args,2,2)?
+    let raw = optional_number(mut sheet,args,0,0.0,depth)?
+    let degree = int_at(mut sheet,args,1,0,depth)?
+    let first = op=="BESSELI" || op=="BESSELJ"
+    let modified = op=="BESSELI" || op=="BESSELK"
+    if degree<0 || (!first && raw<=0.0) { fail Fault { code: "#NUM!" } }
+    if degree>4096 { fail Fault { code: "#SIZE!" } }
+    let x = std.f64.abs(raw)
+    if x==0.0 { return if degree==0 { 1.0 } else { 0.0 } }
+    let n = degree.to_u64()
+    let sign = if raw<0.0 && n%2==1 { -1.0 } else { 1.0 }
+    if first && (modified || x<12.0 || x*x<2.0*n.to_f64()) { return sign*bessel_series(x,n,modified)? }
+    if first && n.to_f64()>x {
+        // Backward recursion avoids amplifying the growing Y solution.
+        let m = n+64+std.f64.sqrt(48.0*n.to_f64()).to_u64()
+        let higher: f64 = 0.0
+        let current: f64 = 1.0
+        let target: f64 = 0.0
+        let sum: f64 = 0.0
+        for j in 0..m {
+            let k = m-j
+            if k==n { target = current }
+            if k%2==0 { sum += 2.0*current }
+            let lower = 2.0*k.to_f64()*current/x-higher
+            higher = current
+            current = lower
+            if std.f64.abs(current)>1e100 {
+                higher *= 1e-100
+                current *= 1e-100
+                sum *= 1e-100
+                target *= 1e-100
+            }
+        }
+        return sign*target/(sum+current)
+    }
+    let prev = if first { bessel_wave(x,0,false) } else { bessel_base(x,false,modified)? }
+    if n==0 { return prev }
+    let current = if first { bessel_wave(x,1,false) } else { bessel_base(x,true,modified)? }
+    for i in 1..n {
+        let next = 2.0*i.to_f64()*current/x + (if modified { prev } else { -prev })
+        prev = current
+        current = next
+    }
+    sign*current
+}
+
+test "integer Bessel orders and width conversions" {
+    let s = Sheet.new()
+    assert s.eval("=ROUND(BESSELI(1.5,1),6)")=="0.981666"
+    assert s.eval("=ROUND(BESSELJ(1.9,2),6)")=="0.329926"
+    assert s.eval("=ROUND(BESSELK(1.5,1),6)")=="0.277388"
+    assert s.eval("=ROUND(BESSELY(2.5,1),6)")=="0.145918"
+    assert s.eval("=BESSELK(0,1)")=="#NUM!"
+    assert s.eval("=ASC(\"Ｂｌｏｏｄ　ガパ\")")=="Blood ｶﾞﾊﾟ"
+    assert s.eval("=RIGHTB(\"abc\",2)")=="bc"
+    assert s.eval("=FINDB(\"b\",\"abc\")")=="2"
+    assert s.eval("=INFO(\"numfile\")")=="1"
+}

@@ -1,0 +1,12 @@
+{
+  "name": "khartoum-benchmarks",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local comparison harness, separate from the Khartoum application runtime",
+  "scripts": {
+    "bench": "node run.cjs"
+  },
+  "devDependencies": {
+    "hyperformula": "3.5.0"
+  }
+}

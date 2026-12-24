@@ -2,7 +2,8 @@ namespace khartoum
 
 priv fn functions_list() -> str {
     let names: Vec<str> = []
-    for group in [LOGIC,MATH,STATS,CRITERIA,LOOKUPS,TEXT_OPS,DATES,FINANCE,FUNCTIONAL] {
+    for group in [LOGIC,MATH,STATS,CRITERIA,LOOKUPS,TEXT_OPS,DATES,FINANCE,FUNCTIONAL,
+        REGEX_FUNCTIONS,ENGINEERING,PAIRS,LAMBDA_ARRAYS,ORDER_ARRAYS,RESHAPE,TEXT_FORMATS,EXTRA,TRIG_OPS,COUNTS,EXTRA_MATH,RANDOM_OPS,MEASURES,INCLUSIVE_STATS,ORDER_STATS,MATRIX_OPS,DATABASE_OPS,INFORMATION,IMAGINARY_OPS,PROBABILITY_OPS,BETA_OPS,DISCRETE_OPS,TEST_OPS,FIT_OPS,BESSEL_OPS,COUPON_OPS,ACCRUAL] {
         for name in group.trim().split(" ") {
             if !name.is_empty() { names.push(name.clone()) }
         }
@@ -74,6 +75,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.
     }
     let sheet = if standalone { Sheet.new() } else { from_delimited(read_input(args[0])?,if csv { 44 } else { 9 })? }
     sheet.now = now
+    sheet.seed = (now*86400000.0).to_u64()%2147483646+1
     for i in start..args.len() {
         let arg = args[i].clone()
         let pos = arg.find("=") ?? { fail Fault { code: "Expected CELL=value" } }

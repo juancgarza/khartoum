@@ -44,7 +44,13 @@ PROJECT = COMMON + SITE_FILES + [
     SITE, "khartoum/engine.wasm", "vault/vault.wasm",
     "README.md", "DEVELOPMENT.md", "launch.sh", "blood", ".gitignore",
     "scripts/verify-install.py", "scripts/test-terminal.py", "scripts/wasm-env.sh", "scripts/package-release.py",
-    "dusk/aurora.png", "khartoum/khartoum", "vault/vault", "vault/package.lock",
+    "scripts/check-statistics.py",
+    *("benchmarks/" + name for name in (
+        "README.md", ".gitignore", "package.json", "package-lock.json",
+        "run.cjs", "calc.py", "report.cjs", "template.html", "report.html",
+        "results/engines.json", "results/browser.json"
+    )),
+    "dusk/aurora.png", "khartoum/khartoum", "vault/vault", "vault/package.lock", "khartoum/package.lock",
     "vault/smoke.py", "vault/demo.sh", "vault/test.sh", "vault/build-browser.sh",
     "vault/wasm/prepare.py", "khartoum/build-web.sh",
     *(pkg + "/" + name for pkg in ("khartoum", "vault") for name in (
@@ -68,7 +74,7 @@ for pattern in ("khartoum/*.blood", "vault/*.blood", "vault/wasm/*.blood.in", "v
                 "vault/tests/*.cjs", "khartoum/web/*.js", "khartoum/web/*.cjs",
                 "khartoum/web/*.css", "khartoum/web/fonts/*.woff2"):
     PROJECT.extend(p.relative_to(ROOT).as_posix() for p in ROOT.glob(pattern)
-                   if p.is_file() and p.name != "iron.js")
+                   if p.is_file() and p.name != "codecs.js")
 
 START = b"""Khartoum  /  Horse Sheets in Blood
 
@@ -124,6 +130,15 @@ def manifest(entries):
 
 def linux_archive(path):
     entries = contents(PROJECT)
+    # Keep the data, standalone charts and source in this distribution. The
+    # high-resolution film and its production sources live in the Git checkout.
+    for doc in ("README.md", "benchmarks/README.md"):
+        lines = entries[doc].decode().splitlines()
+        for i, line in enumerate(lines):
+            if "launch/output/Benchmarks/" in line:
+                lines[i] = (line.split(" The [benchmark film]")[0] if doc == "README.md"
+                            else line.split(" · [48-second film]")[0])
+        entries[doc] = ("\n".join(lines) + "\n").encode()
     entries["SHA256SUMS"] = manifest(entries)
     with path.open("wb") as file, gzip.GzipFile(filename="", mode="wb", fileobj=file, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w|", format=tarfile.GNU_FORMAT) as archive:
@@ -182,10 +197,17 @@ def react_source():
     entries = {name[len(WEB):]:data for name,data in contents(selected).items()}
     config = json.loads(entries["package.json"])
     config["scripts"] = {name:cmd for name,cmd in config["scripts"].items()
-                         if name not in ("bench", "samples", "test")}
+                         if name not in ("bench", "samples", "test", "test:reference", "test:numeric")}
     config["scripts"]["test"] = "npm run test:site"
+    # The independent reference oracle is used by the full source tests only.
+    oracle = "@ironcalc/wasm-xlsx"
+    del config["devDependencies"][oracle]
+    lock = json.loads(entries["package-lock.json"])
+    del lock["packages"][""]["devDependencies"][oracle]
+    del lock["packages"]["node_modules/"+oracle]
+    entries["package-lock.json"] = (json.dumps(lock, indent=2)+"\n").encode()
     entries["package.json"] = (json.dumps(config, indent=2)+"\n").encode()
-    entries[".gitignore"] = b"node_modules/\ndist/\ndist-cloudflare/\n.wrangler/\niron.js\nKhartoum.html\n"
+    entries[".gitignore"] = b"node_modules/\ndist/\ndist-cloudflare/\n.wrangler/\ncodecs.js\nKhartoum.html\n"
     for name, data in contents(["khartoum/engine.wasm","vault/vault.wasm",
                                 "khartoum/automate.khm","vault/blood-license.txt"]).items():
         entries["runtime/"+Path(name).name] = data

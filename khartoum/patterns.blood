@@ -1,0 +1,74 @@
+namespace khartoum
+
+// Use Blood's first-party Pike VM, including its Unicode and capture handling.
+// Bound both the pattern and total output before constructing spill cells.
+priv fn pattern_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let replace = op == "REGEXREPLACE"
+    let test_only = op == "REGEXTEST"
+    count_args(args,if replace { 3 } else { 2 },if replace { 5 } else if test_only { 3 } else { 4 })?
+    let input = text_at(mut sheet,args,0,depth)?
+    let pattern = text_at(mut sheet,args,1,depth)?
+    let mode = if test_only { 0 } else { int_at(mut sheet,args,if replace { 3 } else { 2 },0,depth)? }
+    let insensitive = int_at(mut sheet,args,if replace { 4 } else if test_only { 2 } else { 3 },0,depth)?
+    if insensitive<0 || insensitive>1 || (!replace && (mode<0 || mode>2)) { fail Fault { code: "#VALUE!" } }
+    if input.len()>1048576 || pattern.len()>4096 { fail Fault { code: "#SIZE!" } }
+    let re = regex.pike_unicode(if insensitive==1 { "(?i)$pattern" } else { pattern.clone() }) ?? { fail Fault { code: "#VALUE!" } }
+    let work = re.work()
+    if test_only { return logical(regex.captures(re,mut work,input).is_some()) }
+    let replacement = if replace { text_at(mut sheet,args,2,depth)? } else { "" }
+    let results: Vec<Value> = []
+    let out = ""
+    let last: u64 = 0
+    let pos: u64 = 0
+    let count: i64 = 0
+    let target = mode
+    if replace && mode<0 {
+        target = regex.captures_all_bytes(re,mut work,input).len().to_i64()+mode+1
+        if target<1 { return string_value(input) }
+    }
+    while pos<=input.len() {
+        let hit = regex.captures_bytes(re,mut work,input,pos) ?? { break }
+        let (lo,hi) = hit.group(0) ?? { break }
+        count += 1
+        if count>250000 { fail Fault { code: "#SIZE!" } }
+        if replace {
+            if target==0 || count==target {
+                out.push(input[last..lo])
+                out.push(regex.expand_template(replacement,input,hit).to_str() ?? { fail Fault { code: "#VALUE!" } })
+                last = hi
+                if out.len()>1048576 { fail Fault { code: "#SIZE!" } }
+                if count==target { break }
+            }
+        } else if mode==2 {
+            for group in 1..hit.len() {
+                results.push(string_value(hit.text(input,group) ?? ""))
+            }
+            let width = results.len()
+            return matrix(mut sheet,width,results)?
+        } else {
+            let value = string_value(hit.text(input,0) ?? "")
+            if mode==0 { return value }
+            results.push(move value)
+        }
+        pos = hi
+        if hi==lo {
+            if hi==input.len() { break }
+            pos += std.text.decode_char(input,hi).len
+        }
+    }
+    if replace {
+        out.push(input[last..])
+        return limited_text(out)?
+    }
+    if results.is_empty() { fail Fault { code: "#N/A" } }
+    matrix(mut sheet,1,results)?
+}
+
+test "regular expressions run in Blood and preserve captures" {
+    let s = Sheet.new()
+    assert s.eval("=REGEXTEST(\"KH-12\",\"^kh-[0-9]+$$\",1)") == "TRUE"
+    assert s.eval("=REGEXREPLACE(\"hold 25 boxes 12\",\"[0-9]+\",\"-\")") == "hold - boxes -"
+    assert s.eval("=REGEXREPLACE(\"a11a22\",\"a([0-9]+)\",\"#$$1\",-1)") == "a11#22"
+    assert s.eval("=REGEXEXTRACT(\"room 42\",\"[0-9]+\")") == "42"
+    assert s.eval("=REGEXTEST(\"text\",\"[\")") == "#VALUE!"
+}

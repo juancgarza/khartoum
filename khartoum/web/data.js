@@ -114,20 +114,7 @@ function selectionStats(){
 }
 function numberAt(x,y,v=valueAt(x,y),index=book.index){
   if(v===''||model.getCellType(index,y+1,x+1)!==1)return null;
-  if(numeric(v))return +v;
-  // IronCalc returns formatted display strings for currency/date literals.
-  if(!(book.sheets[index].rows[y]?.[x]??"").startsWith('=')){
-    const content=model.getCellContent(index,y+1,x+1);
-    if(numeric(content))return +content;
-  }
-  const date=/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(v);
-  if(date)return Date.UTC(+date[3],+date[1]-1,+date[2])/86400000+25569;
-  const iso=/^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
-  if(iso)return Date.UTC(+iso[1],+iso[2]-1,+iso[3])/86400000+25569;
-  const time=/^(\d+):(\d{2})(?::(\d{2}))?$/.exec(v);
-  if(time)return (+time[1]*3600 + +time[2]*60 + +(time[3]||0))/86400;
-  const amount=v.replace(/[$,%\s()]/g,'');
-  return numeric(amount)?Number(amount)*(v.includes('%')?.01:1)*(v.startsWith('(')?-1:1):null;
+  return Number(model.getCell(index,y+1,x+1).text);
 }
 function resetValues(full=true,delta=null){
   values=[];
@@ -149,23 +136,17 @@ function resetValues(full=true,delta=null){
   }
 }
 function calculateWorkbook(){
-  const next=freshModel();
-  model?.free();model=next;
+  model=freshModel();
   resetValues();
 }
 function applyInputDelta(index,delta,reverse){
   if(!delta.length)return;
-  model.pauseEvaluation();
-  try{
-    for(const [x,y,prior,next] of delta){
-      const v=reverse?prior:next;
-      if(v==='')model.rangeClearContents(index,y+1,x+1,y+1,x+1);
-      else{installAdapters(model,v);model.setUserInput(index,y+1,x+1,inputText(v))}
-    }
-  }finally{model.resumeEvaluation()}
-  model.evaluate();
-  // Drop IronCalc's network-diff queue. History belongs to the workbook UI.
-  model.flushSendQueue();
+  for(const [x,y,prior,next] of delta){
+    const v=reverse?prior:next;
+    installAdapters(model,v);
+    model.setUserInput(index,y+1,x+1,inputText(v));
+  }
+  model.evaluateEdits(index,delta);
 }
 let pendingEdits=null;
 function set(x,y,v){
@@ -243,7 +224,7 @@ function historyStep(from,to){
     const patches=back?[...delta].reverse():delta;
     book.index=index;
     for(const [x,y,old,next] of patches)put(current(),x,y,back?old:next);
-    model.setSelectedSheet(index);applyInputDelta(index,patches,back);
+    applyInputDelta(index,patches,back);
     resetValues();
   }
   from.pop();to.push(inverse);

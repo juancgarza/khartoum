@@ -60,40 +60,6 @@ function jumpEdge(dx,dy){
   }
   return dx?[target,b.y]:[b.x,target];
 }
-// The lexer excludes quoted strings, names, and literal text. Its offsets are
-// Unicode code points, so a preceding emoji must not break a reference.
-function tokensOf(v){
-  if(!v.startsWith('='))return [];
-  try{return Iron.getTokens(v.slice(1))}catch{return []}
-}
-function translated(value,dx,dy){
-  if(!dx&&!dy||!value||!/^[@=+]/.test(value))return value;
-  const formula=inputText(value),chars=Array.from(formula.slice(1));
-  if(!formula.startsWith('='))return value;
-  const move=(part)=>{
-    const x=part.column-1+(part.absolute_column?0:dx),y=part.row-1+(part.absolute_row?0:dy);
-    if(x<0||y<0||x>=maxCols||y>=maxRows)return '#REF!';
-    return (part.absolute_column?'$':'')+col(x)+(part.absolute_row?'$':'')+(y+1);
-  };
-  for(const {token,start,end} of tokensOf(formula).reverse()){
-    const range=token.Range,cell=token.Reference;
-    if(!range&&!cell)continue;
-    const prior=chars.slice(start,end).join(''),last=prior.lastIndexOf('!');
-    const prefix=last<0?prior.match(/^\s*/)[0]:prior.slice(0,last+1);
-    let next;
-    if(cell)next=move(cell);
-    else{
-      let left=move(range.left),right=move(range.right);
-      const area=prior.slice(last+1).trim();
-      if(left==='#REF!'||right==='#REF!')next='#REF!';
-      else if(/^\$?[A-Z]+:\$?[A-Z]+$/i.test(area))next=left.replace(/\$?\d+$/,'')+':'+right.replace(/\$?\d+$/,'');
-      else if(/^\$?\d+:\$?\d+$/.test(area))next=left.replace(/^\$?[A-Z]+/,'')+':'+right.replace(/^\$?[A-Z]+/,'');
-      else next=left+':'+right;
-    }
-    chars.splice(start,end-start,...(prefix+next));
-  }
-  return '='+chars.join('');
-}
 function fillSelection(v){
   writeCells(()=>visibleArea((x,y)=>set(x,y,translated(v,x-a.x,y-a.y))));
 }
@@ -172,7 +138,6 @@ function captureRange(cut=false){
   }
   if(!cells.length)throw Error('Choose visible cells.');
   clipboard={cells,bounds,sheet:book.index,source:current(),cut,token:newDocumentId(),text:lines.join('\n')};
-  if(cut)clipboard.clip=copyArea(...bounds);
   paintSelection();return clipboard;
 }
 function copyToSystem(cut){
@@ -185,8 +150,6 @@ function pasteCut(clip,x,y){
   if(clip.source!==book.sheets[clip.sheet]||clip.cells.some(row=>row.some(c=>(clip.source.rows[c.y]?.[c.x]??'')!==c.v)))throw Error('Source has changed. Cut the range again.');
   if(gridState.filters)throw Error('Clear filters before moving a range.');
   if(current().merges?.some(m=>overlap(m,[x,y,x+r-l,y+d-t]))||clip.source.merges?.some(m=>overlap(m,clip.bounds)))throw Error('Unmerge the cells before moving them.');
-  model.setSelectedSheet(book.index);model.setSelectedCell(y+1,x+1);
-  model.pasteFromClipboard(clip.sheet,clip.clip.range,clip.clip.data,true);
   for(const row of clip.cells)for(const c of row){
     put(clip.source,c.x,c.y,'');
     delete clip.source.styles[ref(c.x,c.y)];
@@ -195,11 +158,11 @@ function pasteCut(clip,x,y){
   }
   for(const row of clip.cells)for(const c of row){
     const xx=x+c.x-l,yy=y+c.y-t;
-    set(xx,yy,/^[=+@]/.test(c.v)?readSource(model,book.index,yy+1,xx+1):c.v);
+    set(xx,yy,c.v);
     duplicateStyle(xx,yy,c.style);
     setNote(xx,yy,c.note);setLink(xx,yy,c.link);
   }
-  refreshFormulas();
+  moveReferences(clip.sheet,clip.bounds,book.index,x,y);
 }
 function pasteCells(mode='all',clip=clipboard){
   if(!clip)throw Error('Copy a range first or use Ctrl+V to paste from another app.');
@@ -578,7 +541,7 @@ function visitForFormula(e,index){
   const start=input.selectionStart,end=input.selectionEnd,v=input.value,changed=dirty;
   transferring=true;
   bar.focus({preventScroll:true});edit.hidden=true;
-  book.index=index;model.setSelectedSheet(index);
+  book.index=index;
   a={x:0,y:0};b={...a};view.scrollTo(0,0);
   rows=400;cols=32;resetValues(false);render();
   bar.value=edit.value=v;bar.setSelectionRange(start,end);dirty=changed;
@@ -589,7 +552,7 @@ function returnFromFormula(){
   if(!formulaHome)return;
   const {index,a:anchor,b:other,sx,sy}=formulaHome;
   const v=bar.value,changed=dirty;
-  formulaHome=null;book.index=index;model.setSelectedSheet(index);
+  formulaHome=null;book.index=index;
   a=anchor;b=other;resetValues(false);render();
   view.scrollTo(sx,sy);showWindow();
   bar.value=v;dirty=changed;
@@ -622,8 +585,7 @@ function showArgument(input){
   help.hidden=true;
   showReferences(input);
   if(!input.value.startsWith('=')||!tips.hidden)return;
-  const context=model.getFormulaCompletion(book.index,a.y+1,a.x+1,input.value,Array.from(input.value.slice(0,input.selectionStart)).length);
-  const arg=context?.expecting?.find(k=>k.Argument)?.Argument;
+  const arg=argumentAt(input.value,input.selectionStart);
   if(!arg)return;
   const [name,number]=arg;
   help.replaceChildren();

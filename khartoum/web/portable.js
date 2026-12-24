@@ -20,7 +20,7 @@ function snapshotWorkbook(payload=originalSnapshot){
   if(!/^[a-f0-9-]{32,36}$/.test(id)||!Number.isSafeInteger(length)||length<1||length>maxSnapshot)throw bad();
   try{
     const packed=fromBase64(payload.slice(third+1));
-    const bytes=Iron.unzlibSync(packed,{out:new Uint8Array(length)});
+    const bytes=Codec.unzlibSync(packed,{out:new Uint8Array(length)});
     if(bytes.length!==length||eventCrc(bytes)!==crc)throw bad();
     return JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(bytes));
   }catch{throw bad()}
@@ -48,8 +48,8 @@ function portableFile({database=true,macros=true,queries=true}={}){
   }
   const bytes=new TextEncoder().encode(serializeBook(source));
   if(bytes.length>maxSnapshot)throw Error("This workbook exceeds 64 MiB. Exclude the embedded database or export a smaller copy.");
-  const payload=[newDocumentId(),bytes.length,eventCrc(bytes),toBase64(Iron.zlibSync(bytes,{level:5}))].join(".");
-  const header=Iron.unzlibSync(fromBase64(portablePrefix));
+  const payload=[newDocumentId(),bytes.length,eventCrc(bytes),toBase64(Codec.zlibSync(bytes,{level:5}))].join(".");
+  const header=Codec.unzlibSync(fromBase64(portablePrefix));
   const file=new Blob([header,snapshotStart,payload,scriptEnd,'\n<script id="kh-program">',applicationSource,scriptEnd,"\n</html>\n"],{type:"text/html;charset=utf-8"});
   if(file.size>maxSnapshot)throw Error("The portable file exceeds 64 MiB. Exclude the embedded database or export a smaller copy.");
   return file;

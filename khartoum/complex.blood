@@ -1,0 +1,124 @@
+namespace khartoum
+
+priv const IMAGINARY_OPS: str = " IMABS IMAGINARY IMARGUMENT IMCONJUGATE IMCOS IMCOSH IMCOT IMCSC IMCSCH IMDIV IMEXP IMLN IMLOG10 IMLOG2 IMPOWER IMPRODUCT IMREAL IMSEC IMSECH IMSIN IMSINH IMSQRT IMSUB IMSUM IMTAN "
+
+@derive(Copy)
+priv struct Cartesian { re: f64, im: f64, j: bool = false }
+
+priv fn coefficient(text: str) -> f64 fails { Fault } {
+    if text.is_empty() || text=="+" { return 1.0 }
+    if text=="-" { return -1.0 }
+    let v = if text.starts_with("+") { text[1..].clone() } else { text.clone() }
+    std.num.parse_f64(v) ?? { fail Fault { code: "#NUM!" } }
+}
+
+priv fn parse_complex(v: Value) -> Cartesian fails { Fault } {
+    if v.logical { fail Fault { code: "#VALUE!" } }
+    if !v.error.is_empty() { fail Fault { code: v.error.clone() } }
+    if !v.string { return Cartesian { re: v.number,im: 0.0 } }
+    let text = v.text.trim()
+    let j = text.ends_with("j")
+    if !j && !text.ends_with("i") { return Cartesian { re: as_number(v)?,im: 0.0 } }
+    let z = text[..text.len()-1].clone()
+    let split: u64 = 0
+    for i in 1..z.len() {
+        if (z.byte(i)==43 || z.byte(i)==45) && upper(z.byte(i-1))!=69 { split = i }
+    }
+    let a = if split>0 { coefficient(z[..split])? } else { 0.0 }
+    let b = coefficient(z[split..])?
+    Cartesian { re: a,im: b,j }
+}
+
+priv fn complex_result(z: Cartesian) -> Value fails { Fault } {
+    if !std.f64.is_finite(z.re) || !std.f64.is_finite(z.im) { fail Fault { code: "#NUM!" } }
+    complex_text(z.re,z.im,if z.j { "j" } else { "i" })?
+}
+
+priv fn complex_quotient(z: Cartesian,b: Cartesian) -> Cartesian fails { Fault } {
+    let d = b.re*b.re+b.im*b.im
+    if d==0.0 { fail Fault { code: "#NUM!" } }
+    Cartesian { re: (z.re*b.re+z.im*b.im)/d, im: (z.im*b.re-z.re*b.im)/d,j: z.j || b.j }
+}
+
+priv fn complex_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let multi = op=="IMSUM" || op=="IMPRODUCT"
+    let pair = op=="IMSUB" || op=="IMDIV" || op=="IMPOWER"
+    let count: u64 = if pair { 2 } else { 1 }
+    count_args(args,count,if multi { 255 } else { count })?
+    if multi {
+        let z = Cartesian { re: if op=="IMSUM" { 0.0 } else { 1.0 },im: 0.0 }
+        for arg in args {
+            let src = operand(mut sheet,arg,depth)?
+            for i in 0..src.area.size() {
+                let v = fetch(mut sheet,src,i,depth)?
+                if blank(v) { continue }
+                let b = parse_complex(v)?
+                if op=="IMSUM" { z = Cartesian { re: z.re+b.re,im: z.im+b.im,j: z.j || b.j } }
+                else { z = Cartesian { re: z.re*b.re-z.im*b.im,im: z.re*b.im+z.im*b.re,j: z.j || b.j } }
+            }
+        }
+        return complex_result(z)?
+    }
+    let z = parse_complex(scalar(mut sheet,args[0],depth)?)?
+    let x = z.re
+    let y = z.im
+    let j = z.j
+    if op=="IMREAL" { return checked_number(x)? }
+    if op=="IMAGINARY" { return checked_number(y)? }
+    if op=="IMCONJUGATE" { return complex_result(Cartesian { re: x,im: -y,j })? }
+    if op=="IMSUB" || op=="IMDIV" {
+        let b = parse_complex(scalar(mut sheet,args[1],depth)?)?
+        if op=="IMDIV" { return complex_result(complex_quotient(z,b)?)? }
+        return complex_result(Cartesian { re: x-b.re,im: y-b.im,j: j || b.j })?
+    }
+    let radius = std.f64.sqrt(x*x+y*y)
+    if op=="IMABS" { return checked_number(radius)? }
+    let theta = std.f64.atan2(y,x)
+    if op=="IMARGUMENT" {
+        if radius==0.0 { fail Fault { code: "#DIV/0!" } }
+        return checked_number(theta)?
+    }
+    if op=="IMSQRT" {
+        let a = std.f64.sqrt((radius+x)/2.0)
+        let b = std.f64.sqrt((radius-x)/2.0)
+        return complex_result(Cartesian { re: a,im: if y<0.0 { -b } else { b },j })?
+    }
+    if op=="IMPOWER" {
+        let power = as_number(scalar(mut sheet,args[1],depth)?)?
+        if radius==0.0 && power<=0.0 { fail Fault { code: "#NUM!" } }
+        let r = std.f64.pow(radius,power)
+        let a = std.f64.cos(theta*power)
+        let b = std.f64.sin(theta*power)
+        return complex_result(Cartesian { re: if std.f64.abs(a)<1e-15 { 0.0 } else { r*a },im: if std.f64.abs(b)<1e-15 { 0.0 } else { r*b },j })?
+    }
+    if op=="IMEXP" { return complex_result(Cartesian { re: std.f64.exp(x)*std.f64.cos(y),im: std.f64.exp(x)*std.f64.sin(y),j })? }
+    if op.starts_with("IML") {
+        if radius==0.0 { fail Fault { code: "#NUM!" } }
+        let factor = if op=="IMLOG10" { std.f64.ln(10.0) } else if op=="IMLOG2" { std.f64.ln(2.0) } else { 1.0 }
+        return complex_result(Cartesian { re: std.f64.ln(radius)/factor,im: theta/factor,j })?
+    }
+    let hyper = op.ends_with("H")
+    let sine = if hyper { Cartesian { re: sinh_value(x)*std.f64.cos(y),im: cosh_value(x)*std.f64.sin(y),j } }
+        else { Cartesian { re: std.f64.sin(x)*cosh_value(y),im: std.f64.cos(x)*sinh_value(y),j } }
+    let cosine = if hyper { Cartesian { re: cosh_value(x)*std.f64.cos(y),im: sinh_value(x)*std.f64.sin(y),j } }
+        else { Cartesian { re: std.f64.cos(x)*cosh_value(y),im: -std.f64.sin(x)*sinh_value(y),j } }
+    if op.starts_with("IMSIN") { return complex_result(sine)? }
+    if op.starts_with("IMCOS") { return complex_result(cosine)? }
+    if op=="IMTAN" { return complex_result(complex_quotient(sine,cosine)?)? }
+    if op=="IMCOT" { return complex_result(complex_quotient(cosine,sine)?)? }
+    let one = Cartesian { re: 1.0,im: 0.0 }
+    complex_result(complex_quotient(one,if op.starts_with("IMSEC") { cosine } else { sine })?)?
+}
+
+test "complex computations respect scientific notation, signs and suffixes" {
+    let s = Sheet.new()
+    assert s.eval("=IMABS(\"3-4i\")")=="5"
+    assert s.eval("=IMAGINARY(\"2.1e-2-1.2e-1j\")")=="-0.12"
+    assert s.eval("=IMSUM(\"i\",\"2-i\",4)")=="6"
+    assert s.eval("=IMPRODUCT(\"2+3j\",\"2-3j\")")=="13"
+    assert s.eval("=IMDIV(\"1+i\",\"1-i\")")=="i"
+    assert s.eval("=IMCONJUGATE(\"4+5j\")")=="4-5j"
+    assert s.eval("=IMSQRT(\"-9\")")=="3i"
+    assert s.eval("=IMEXP(0)")=="1"
+    assert s.eval("=IMPOWER(\"i\",2)")=="-1"
+}

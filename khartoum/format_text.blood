@@ -1,0 +1,162 @@
+namespace khartoum
+
+priv fn pad_integer(value: i64,width: u64) -> str {
+    let out = "$value"
+    while out.len()<width { out = "0$out" }
+    out
+}
+
+// A formula's TEXT result is a string and must be identical in a terminal,
+// a macro and the browser. Styles applied to numeric cells are separate.
+priv fn format_calendar(v: f64,mask: str) -> str fails { Fault } {
+    if v<0.0 || v>=2958466.0 { fail Fault { code: "#VALUE!" } }
+    let serial = std.f64.floor(v).to_i64()
+    let date = calendar(serial)?
+    let seconds = std.f64.round((v-std.f64.floor(v))*86400.0).to_i64()%86400
+    let hours = seconds/3600
+    let months = ["January","February","March","April","May","June","July","August","September","October","November","December"]
+    let days = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
+    let fmt = uppercase(mask)
+    let twelve = fmt.contains("AM/PM")
+    let out = ""
+    let quoted = false
+    let minute = false
+    let pos: u64 = 0
+    while pos<fmt.len() {
+        let c = fmt.byte(pos)
+        if c==34 {
+            quoted = !quoted
+            pos += 1
+            continue
+        }
+        if quoted || !letter(c) {
+            if !quoted && c==92 && pos+1<fmt.len() { pos += 1 }
+            let end = pos+std.text.decode_char(mask,pos).len
+            out.push(mask[pos..end])
+            pos = end
+            continue
+        }
+        if fmt[pos..].starts_with("AM/PM") {
+            out.push(if hours<12 { "AM" } else { "PM" })
+            pos += 5
+            continue
+        }
+        let start = pos
+        while pos<fmt.len() && fmt.byte(pos)==c { pos += 1 }
+        let count = pos-start
+        if c==89 { out.push(if count<=2 { pad_integer(date.year%100,2) } else { pad_integer(date.year,4) }) }
+        else if c==72 {
+            minute = true
+            out.push(pad_integer(if twelve { (hours+11)%12+1 } else { hours },count))
+        } else if c==83 { out.push(pad_integer(seconds%60,count)) }
+        else if c==77 && (minute || fmt[pos..].starts_with(":S")) {
+            out.push(pad_integer(seconds/60%60,count))
+            minute = false
+        } else if c==77 || c==68 {
+            let month = c==77
+            if count<3 { out.push(pad_integer(if month { date.month } else { date.day },count)) }
+            else {
+                let name = if month { months[(date.month-1).to_u64()].clone() } else { days[monday_index(serial).to_u64()].clone() }
+                if count==3 { out.push(name[..3]) }
+                else if count==5 && month { out.push(name[..1]) }
+                else { out.push(name) }
+            }
+        } else { out.push(mask[start..pos]) }
+    }
+    out
+}
+
+priv fn decimal_string(v: f64,places: u64,required: u64,whole: u64,grouped: bool) -> str fails { Fault } {
+    if places>15 || whole>255 { fail Fault { code: "#VALUE!" } }
+    let power: i64 = 1
+    for _ in 0..places { power *= 10 }
+    let rounded = std.f64.round(std.f64.abs(v)*power.to_f64())
+    if rounded>9007199254740991.0 { fail Fault { code: "#NUM!" } }
+    let amount = rounded.to_i64()
+    let digits = pad_integer(amount/power,whole)
+    let text = if v<0.0 { "-" } else { "" }
+    for i in 0..digits.len() {
+        if i>0 && grouped && (digits.len()-i)%3==0 { text.push(",") }
+        text.push(digits[i..i+1])
+    }
+    if places>0 {
+        let fraction = pad_integer(amount%power,places)
+        let end = fraction.len()
+        while end>required && fraction.byte(end-1)==48 { end -= 1 }
+        if end>0 {
+            text.push(".")
+            text.push(fraction[..end])
+        }
+    }
+    text
+}
+
+priv fn text_mask(n: f64,mask: str) -> str fails { Fault } {
+    if mask.len()>1024 { fail Fault { code: "#VALUE!" } }
+    if uppercase(mask)=="GENERAL" { return display(number(n)) }
+    let sections = mask.split(";")
+    let index: u64 = if n<0.0 && sections.len()>1 { 1 } else if n==0.0 && sections.len()>2 { 2 } else { 0 }
+    let fmt = sections[index].clone()
+    let value = if index==1 { -n } else { n }
+    let quoted = false
+    let start = fmt.len()
+    let end: u64 = 0
+    let places: u64 = 0
+    let required: u64 = 0
+    let whole: u64 = 0
+    let grouping = false
+    let fractional = false
+    for i in 0..fmt.len() {
+        let c = upper(fmt.byte(i))
+        if c==34 { quoted = !quoted }
+        if quoted { continue }
+        if c==89 || c==68 || c==77 || c==72 || c==83 { return format_calendar(value,fmt)? }
+        if c==37 { value *= 100.0 }
+        if c==46 { fractional = true }
+        if c==44 { grouping = true }
+        if c!=48 && c!=35 { continue }
+        if i<start { start = i }
+        end = i+1
+        if fractional {
+            places += 1
+            if c==48 { required = places }
+        } else if c==48 { whole += 1 }
+    }
+    if end==0 { return fmt.replace("\"","") }
+    let prefix = fmt[..start].clone().replace("\"","")
+    let suffix = fmt[end..].clone().replace("\"","")
+    let body = decimal_string(value,places,required,whole,grouping)?
+    "$prefix$body$suffix"
+}
+
+priv fn formatted_text(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    if op=="TEXT" {
+        count_args(args,2,2)?
+        let value = scalar(mut sheet,args[0],depth)?
+        let mask = text_at(mut sheet,args,1,depth)?
+        if value.string && !(try std.num.parse_f64(value.text)).is_ok() { return value }
+        return string_value(text_mask(as_number(value)?,mask)?)
+    }
+    count_args(args,1,if op=="FIXED" { 3 } else { 2 })?
+    let n = optional_number(mut sheet,args,0,0.0,depth)?
+    let places = int_at(mut sheet,args,1,2,depth)?
+    if places < -15 || places > 15 { fail Fault { code: "#VALUE!" } }
+    let grouped = !option_at(mut sheet,args,2,false,depth)?
+    let power = if places>=0 { 1.0 } else { std.f64.pow(10.0,(-places).to_f64()) }
+    let amount = if places>=0 { n } else { std.f64.round(n/power)*power }
+    let digits = if places<0 { 0 } else { places.to_u64() }
+    let body = decimal_string(if op=="DOLLAR" { std.f64.abs(amount) } else { amount },digits,digits,1,grouped)?
+    if op=="DOLLAR" { return string_value(if n<0.0 { "($$$body)" } else { "$$$body" }) }
+    string_value(body)
+}
+
+test "TEXT applies calendar, percent, grouped and fractional masks" {
+    let s = Sheet.new()
+    assert s.eval("=TEXT(DATE(2026,2,1),\"yyyy-mm-dd\")") == "2026-02-01"
+    assert s.eval("=TEXT(DATE(2026,2,1),\"dddd, mmmm d, yyyy\")") == "Sunday, February 1, 2026"
+    assert s.eval("=TEXT(TIME(15,4,5),\"h:mm:ss AM/PM\")") == "3:04:05 PM"
+    assert s.eval("=TEXT(0.1234,\"0.0%\")") == "12.3%"
+    assert s.eval("=TEXT(12345.678,\"#,##0.00\")") == "12,345.68"
+    assert s.eval("=TEXT(7,\"0000\")") == "0007"
+    assert s.eval("=DOLLAR(-45)") == "($$45.00)"
+}

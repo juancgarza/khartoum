@@ -1,0 +1,107 @@
+namespace khartoum
+
+priv const PAIRS: str = " SLOPE INTERCEPT CORREL PEARSON RSQ COVAR COVARIANCE.P COVARIANCE.S FORECAST FORECAST.LINEAR STEYX SUMX2MY2 SUMX2PY2 SUMXMY2 "
+
+// Keep the centered sums online so large, closely spaced measurements do
+// not lose their variance to the subtraction of two large squares.
+priv fn pair_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let forecast = op=="FORECAST" || op=="FORECAST.LINEAR"
+    let first: u64 = if forecast { 1 } else { 0 }
+    count_args(args,first+2,first+2)?
+    let ys = operand(mut sheet,args[first],depth)?
+    let xs = operand(mut sheet,args[first+1],depth)?
+    if xs.area.size()!=ys.area.size() { fail Fault { code: "#N/A" } }
+    let count: f64 = 0.0
+    let xmean: f64 = 0.0
+    let ymean: f64 = 0.0
+    let xx: f64 = 0.0
+    let yy: f64 = 0.0
+    let xy: f64 = 0.0
+    let sum: f64 = 0.0
+    for i in 0..xs.area.size() {
+        let x = fetch(mut sheet,xs,i,depth)?
+        let y = fetch(mut sheet,ys,i,depth)?
+        if !x.numeric || !y.numeric { continue }
+        if op.starts_with("SUM") {
+            if op=="SUMXMY2" { sum += (y.number-x.number)*(y.number-x.number) }
+            else if op=="SUMX2MY2" { sum += y.number*y.number-x.number*x.number }
+            else { sum += x.number*x.number+y.number*y.number }
+            continue
+        }
+        count += 1.0
+        let dx = x.number-xmean
+        let dy = y.number-ymean
+        xmean += dx/count
+        ymean += dy/count
+        xx += dx*(x.number-xmean)
+        yy += dy*(y.number-ymean)
+        xy += dx*(y.number-ymean)
+    }
+    if op.starts_with("SUM") { return checked_number(sum)? }
+    if count==0.0 { fail Fault { code: "#DIV/0!" } }
+    if op=="COVAR" || op=="COVARIANCE.P" { return checked_number(xy/count)? }
+    if count<2.0 { fail Fault { code: "#DIV/0!" } }
+    if op=="COVARIANCE.S" { return checked_number(xy/(count-1.0))? }
+    if xx<=0.0 { fail Fault { code: "#DIV/0!" } }
+    let slope = xy/xx
+    if op=="SLOPE" { return checked_number(slope)? }
+    if op=="INTERCEPT" { return checked_number(ymean-slope*xmean)? }
+    if forecast {
+        let target = as_number(scalar(mut sheet,args[0],depth)?)?
+        return checked_number(ymean+slope*(target-xmean))?
+    }
+    if op=="STEYX" {
+        if count<3.0 { fail Fault { code: "#DIV/0!" } }
+        return checked_number(std.f64.sqrt(std.num.max(0.0,yy-xy*slope)/(count-2.0)))?
+    }
+    if yy<=0.0 { fail Fault { code: "#DIV/0!" } }
+    let corr = xy/std.f64.sqrt(xx*yy)
+    checked_number(if op=="RSQ" { corr*corr } else { corr })?
+}
+
+priv fn multiples(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,1,255)?
+    let common: i64 = if op=="GCD" { 0 } else { 1 }
+    for arg in args {
+        let src = operand(mut sheet,arg,depth)?
+        for i in 0..src.area.size() {
+            let item_value = fetch(mut sheet,src,i,depth)?
+            if src.range && !item_value.numeric { continue }
+            let n = as_integer(item_value)?
+            if n<0 { fail Fault { code: "#NUM!" } }
+            let a = common
+            let b = n
+            while b!=0 {
+                let r = a%b
+                a = b
+                b = r
+            }
+            if op=="GCD" { common = a }
+            else if n==0 || common==0 { common = 0 }
+            else {
+                if common/a>9007199254740991/n { fail Fault { code: "#NUM!" } }
+                common = common/a*n
+            }
+        }
+    }
+    number(common.to_f64())
+}
+
+test "paired measurements, signed representations and unit conversions" {
+    let s = Sheet.new()
+    assert s.eval("=SLOPE({3;5;7},{1;2;3})") == "2"
+    assert s.eval("=FORECAST.LINEAR(4,{3;5;7},{1;2;3})") == "9"
+    assert s.eval("=CORREL({3;5;7},{3;2;1})") == "-1"
+    assert s.eval("=SLOPE({1;1},{2;2})") == "#DIV/0!"
+    assert s.eval("=GCD(6,18,30)") == "6"
+    assert s.eval("=LCM(8,6)") == "24"
+    assert s.eval("=BIN2DEC(\"1010\")") == "10"
+    assert s.eval("=DEC2HEX(31)") == "1F"
+    assert s.eval("=HEX2DEC(DEC2HEX(-42))") == "-42"
+    assert s.eval("=CONVERT(3,\"m\",\"cm\")") == "300"
+    assert s.eval("=CONVERT(2,\"MiB\",\"byte\")") == "#N/A"
+    assert s.eval("=CONVERT(1,\"Mibyte\",\"byte\")") == "1048576"
+    assert s.eval("=CONVERT(1,\"km\",\"m\")") == "1000"
+    assert s.eval("=COMPLEX(2,3)") == "2+3i"
+    assert s.eval("=COMPLEX(0,-1,\"j\")") == "-j"
+}

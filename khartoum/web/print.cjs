@@ -61,7 +61,7 @@ test("Print preview, pagination and PDFs",async({p,run,press,go,menu,assert})=>{
   assert.match(await ui.locator(".print-summary").textContent(),/Saved for Expenses/);
   await button("Close print preview");await ui.waitFor({state:"detached"});
   const prefs=await run(()=>{
-    const text=Iron.strFromU8(Iron.unzipSync(excelBytes())["xl/worksheets/sheet1.xml"]);
+    const text=Codec.strFromU8(Codec.unzipSync(excelBytes())["xl/worksheets/sheet1.xml"]);
     const setup=asXml(text);
     const attr=tag=>Object.fromEntries([...setup.querySelector(tag).attributes].map(a=>[a.name,a.value]));
     return {saved:current().print,page:attr("pageSetup"),print:attr("printOptions")};

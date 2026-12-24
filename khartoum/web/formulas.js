@@ -57,6 +57,9 @@ function lambdaSpec(formula){
   while(parts.length>1&&/^[A-Za-z_][\w.]*$/.test(parts[0].trim()))args.push(parts.shift().trim());
   return {args,expression:parts.join(',').trim()};
 }
+function implemented(item){
+  return item.group==='My functions'||item.group==='Sheets helpers'||bloodFunctions.has(item.name);
+}
 function functionCatalog(){
   const local=(book.names||[]).flatMap(n=>{
     if(n.scope!=null&&n.scope!==book.index)return [];
@@ -77,6 +80,7 @@ function describeFunction(item){
   const name=element('h3','',item.name);
   const signature=element('code','signature',item.name+'('+item.args.map(([n])=>n).join(', ')+')');
   info.append(name,element('small','',item.group),signature,element('p','',item.description));
+  if(!implemented(item))info.append(element('strong','',"Reference only. This function is unavailable in this Blood build."));
   if(item.example)info.append(element('div','formula-example',item.example));
   for(const [arg,text] of item.args){
     if(!text)continue;
@@ -89,7 +93,7 @@ function showFunctions(){
   const dlg=$('library'),list=$('functionList'),query=$('functionQuery'),groups=$('functionGroup');
   const items=functionCatalog();
   let selection=-1,results=[];
-  groups.replaceChildren(new Option('All categories',''),...Array.from(new Set(items.map(f=>f.group))).sort().map(g=>new Option(g,g)));
+  groups.replaceChildren(new Option('All categories',''),new Option('Available in Blood','supported'),...Array.from(new Set(items.map(f=>f.group))).sort().map(g=>new Option(g,g)));
   function selectItem(i){
     if(!results.length){describeFunction(null);return}
     list.children[selection]?.classList.remove('on');
@@ -99,22 +103,23 @@ function showFunctions(){
     describeFunction(item);
   }
   function insert(item){
-    if(!item)return;
+    if(!item||!implemented(item))return;
     dlg.close();insertFunction(item.name);
   }
   function search(){
     const q=query.value.trim().toLowerCase();
     const rank=f=>f.name.toLowerCase()===q?0:f.name.toLowerCase().startsWith(q)?1:f.name.toLowerCase().includes(q)?2:3;
-    results=items.filter(f=>(!groups.value||groups.value===f.group)&&
-      (f.name+' '+f.group+' '+f.description).toLowerCase().includes(q)).sort((a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name));
+    results=items.filter(f=>(!groups.value||groups.value===f.group||(groups.value==='supported'&&implemented(f)))&&
+      (f.name+' '+f.group+' '+f.description).toLowerCase().includes(q)).sort((a,b)=>rank(a)-rank(b)||Number(implemented(b))-Number(implemented(a))||a.name.localeCompare(b.name));
     list.replaceChildren();
     for(const [i,f] of results.entries()){
       const btn=button(f.name,'',()=>insert(f));
-      btn.append(f.name,element('small','',f.group));
+      if(!implemented(f))btn.setAttribute('aria-disabled','true');
+      btn.append(f.name,element('small','',implemented(f)?f.group:'Reference only'));
       btn.onmouseenter=btn.onfocus=()=>selectItem(i);list.append(btn);
     }
     if(!results.length)list.textContent='No matching functions';
-    $('functionCount').textContent=results.length+' functions';
+    $('functionCount').textContent=results.filter(implemented).length+' available · '+results.length+' listed';
     list.scrollTop=0;selectItem(0);
   }
   query.value='';query.oninput=groups.onchange=search;

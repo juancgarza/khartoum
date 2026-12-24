@@ -1,0 +1,196 @@
+namespace khartoum
+
+priv const PROBABILITY_OPS: str = " NORM.DIST NORMDIST NORM.S.DIST NORMSDIST NORM.INV NORMINV NORM.S.INV NORMSINV LOGNORM.DIST LOGNORMDIST LOGNORM.INV LOGINV PHI GAUSS ERF ERF.PRECISE ERFC ERFC.PRECISE CONFIDENCE CONFIDENCE.NORM EXPON.DIST EXPONDIST WEIBULL WEIBULL.DIST GAMMA GAMMALN GAMMALN.PRECISE GAMMA.DIST GAMMADIST GAMMA.INV GAMMAINV CHISQ.DIST CHISQ.DIST.RT CHIDIST CHISQ.INV CHISQ.INV.RT CHIINV POISSON POISSON.DIST "
+
+// Lanczos, g=7. Use recurrence for the narrow interval near zero.
+priv fn log_gamma(x: f64) -> f64 fails { Fault } {
+    if x<=0.0 || !std.f64.is_finite(x) { fail Fault { code: "#NUM!" } }
+    if x==1.0 || x==2.0 { return 0.0 }
+    if x<1.0 { return log_gamma(x+1.0)?-std.f64.ln(x) }
+    let coefficients: Vec<f64> = [676.5203681218851,-1259.1392167224028,771.3234287776531,-176.61502916214059,
+        12.507343278686905,-0.13857109526572012,9.9843695780195716e-6,1.5056327351493116e-7]
+    let sum: f64 = 0.99999999999980993
+    for i in 0..coefficients.len() { sum += coefficients[i]/(x+i.to_f64()) }
+    let t = x+6.5
+    0.9189385332046727+(x-0.5)*std.f64.ln(t)-t+std.f64.ln(sum)
+}
+
+// Series for the lower incomplete gamma, continued fraction for the upper
+// tail. Choosing the smaller tail first avoids subtraction near 1.
+priv fn gamma_ratio(shape: f64,x: f64,upper_tail: bool) -> f64 fails { Fault } {
+    if shape<=0.0 || x<0.0 { fail Fault { code: "#NUM!" } }
+    if x==0.0 { return if upper_tail { 1.0 } else { 0.0 } }
+    let factor = std.f64.exp(shape*std.f64.ln(x)-x-log_gamma(shape)?)
+    if x<shape+1.0 {
+        let term = 1.0/shape
+        let sum = term
+        for i in 1..4097 {
+            term *= x/(shape+i.to_f64())
+            sum += term
+            if std.f64.abs(term)<=std.f64.abs(sum)*1e-15 {
+                let p = std.f64.clamp(factor*sum,0.0,1.0)
+                return if upper_tail { 1.0-p } else { p }
+            }
+        }
+    } else {
+        let b = x+1.0-shape
+        let c: f64 = 1e300
+        let d = 1.0/b
+        let h = d
+        for i in 1..4097 {
+            let k = i.to_f64()
+            let a = k*(shape-k)
+            b += 2.0
+            d = a*d+b
+            if std.f64.abs(d)<1e-300 { d = 1e-300 }
+            c = b+a/c
+            if std.f64.abs(c)<1e-300 { c = 1e-300 }
+            d = 1.0/d
+            let delta = d*c
+            h *= delta
+            if std.f64.abs(delta-1.0)<1e-15 {
+                let q = std.f64.clamp(h*factor,0.0,1.0)
+                return if upper_tail { q } else { 1.0-q }
+            }
+        }
+    }
+    fail Fault { code: "#NUM!" }
+}
+
+priv fn normal_cdf(x: f64) -> f64 fails { Fault } {
+    if x < -39.0 { return 0.0 }
+    if x>9.0 { return 1.0 }
+    let tail = gamma_ratio(0.5,x*x*0.5,true)?/2.0
+    if x<0.0 { tail } else { 1.0-tail }
+}
+
+priv fn normal_quantile(p: f64) -> f64 fails { Fault } {
+    if p<=0.0 || p>=1.0 { fail Fault { code: "#NUM!" } }
+    if p==0.5 { return 0.0 }
+    let target = if p<0.5 { p } else { 1.0-p }
+    let low: f64 = -39.0
+    let high: f64 = 0.0
+    for _ in 0..64 {
+        let mid = (low+high)/2.0
+        if normal_cdf(mid)?<target { low = mid } else { high = mid }
+    }
+    if p<0.5 { high } else { -high }
+}
+
+priv fn normal_density(x: f64) -> f64 { 0.3989422804014327*std.f64.exp(-0.5*x*x) }
+
+priv fn gamma_distribution(op: str,x: f64,shape: f64,scale: f64,cumulative: bool) -> f64 fails { Fault } {
+    if scale<=0.0 || shape<=0.0 || x<0.0 { fail Fault { code: "#NUM!" } }
+    let right = op.ends_with(".RT") || op=="CHIDIST" || op=="CHIINV"
+    if op.contains("INV") {
+        if x>1.0 || (right && x==0.0) || (!right && x==1.0) { fail Fault { code: "#NUM!" } }
+        if x==0.0 || x==1.0 { return 0.0 }
+        let low: f64 = 0.0
+        let high = std.f64.max(shape,1.0)
+        for _ in 0..64 {
+            if (gamma_ratio(shape,high,right)?<x)==right { break }
+            high *= 2.0
+        }
+        for _ in 0..128 {
+            let mid = (low+high)/2.0
+            if (gamma_ratio(shape,mid,right)?<x)!=right { low = mid } else { high = mid }
+        }
+        return high*scale
+    }
+    if cumulative || right { return gamma_ratio(shape,x/scale,right)? }
+    if x==0.0 {
+        if shape<1.0 { fail Fault { code: "#NUM!" } }
+        return if shape==1.0 { 1.0/scale } else { 0.0 }
+    }
+    std.f64.exp((shape-1.0)*std.f64.ln(x/scale)-x/scale-log_gamma(shape)?)/scale
+}
+
+priv fn probability_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
+    count_args(args,1,4)?
+    let x = optional_number(mut sheet,args,0,0.0,depth)?
+    if op.starts_with("ERF") {
+        count_args(args,1,if op=="ERF" { 2 } else { 1 })?
+        if op.starts_with("ERFC") { return 2.0*normal_cdf(-x*1.4142135623730951)? }
+        let y = optional_number(mut sheet,args,1,0.0,depth)?
+        let left = if x<0.0 { -gamma_ratio(0.5,x*x,false)? } else { gamma_ratio(0.5,x*x,false)? }
+        if args.len()==1 { return left }
+        let right = if y<0.0 { -gamma_ratio(0.5,y*y,false)? } else { gamma_ratio(0.5,y*y,false)? }
+        return right-left
+    }
+    if matches(" GAMMA GAMMALN GAMMALN.PRECISE GAUSS PHI NORM.S.INV NORMSINV NORMSDIST ",op) {
+        count_args(args,1,1)?
+        if op=="PHI" { return normal_density(x) }
+        if op=="GAUSS" { return normal_cdf(x)?-0.5 }
+        if op=="NORMSDIST" { return normal_cdf(x)? }
+        if op.ends_with("INV") { return normal_quantile(x)? }
+        if op=="GAMMA" {
+            if x<0.0 && x!=std.f64.trunc(x) { return std.f64.PI/(std.f64.sin(std.f64.PI*x)*std.f64.exp(log_gamma(1.0-x)?)) }
+            return std.f64.exp(log_gamma(x)?)
+        }
+        return log_gamma(x)?
+    }
+    if op=="NORM.S.DIST" {
+        count_args(args,2,2)?
+        return if option_at(mut sheet,args,1,false,depth)? { normal_cdf(x)? } else { normal_density(x) }
+    }
+    let a = optional_number(mut sheet,args,1,0.0,depth)?
+    if op.starts_with("CHI") {
+        let n: u64 = if op=="CHISQ.DIST" { 3 } else { 2 }
+        count_args(args,n,n)?
+        if a<1.0 || a>=1e10 { fail Fault { code: "#NUM!" } }
+        return gamma_distribution(op,x,std.f64.trunc(a)*0.5,2.0,option_at(mut sheet,args,2,true,depth)?)?
+    }
+    if op.starts_with("EXPON") || op.starts_with("POISSON") {
+        count_args(args,3,3)?
+        let cumulative = option_at(mut sheet,args,2,false,depth)?
+        if x<0.0 || a<=0.0 { fail Fault { code: "#NUM!" } }
+        if op.starts_with("POISSON") {
+            let k = std.f64.trunc(x)
+            if cumulative { return gamma_ratio(k+1.0,a,true)? }
+            return std.f64.exp(-a+k*std.f64.ln(a)-log_gamma(k+1.0)?)
+        }
+        let decay = std.f64.exp(-a*x)
+        return if cumulative { 1.0-decay } else { a*decay }
+    }
+    let b = optional_number(mut sheet,args,2,0.0,depth)?
+    if op.starts_with("CONFIDENCE") {
+        count_args(args,3,3)?
+        if x<=0.0 || x>=1.0 || a<=0.0 || b<1.0 { fail Fault { code: "#NUM!" } }
+        return -normal_quantile(x*0.5)?*a/std.f64.sqrt(std.f64.trunc(b))
+    }
+    let inverse = op.ends_with("INV")
+    let required: u64 = if inverse || op=="LOGNORMDIST" { 3 } else { 4 }
+    count_args(args,required,required)?
+    let cumulative = option_at(mut sheet,args,3,true,depth)?
+    if b<=0.0 { fail Fault { code: "#NUM!" } }
+    if op.starts_with("GAMMA") { return gamma_distribution(op,x,a,b,cumulative)? }
+    if op.starts_with("WEIBULL") {
+        if x<0.0 || a<=0.0 { fail Fault { code: "#NUM!" } }
+        let exp = std.f64.exp(-std.f64.pow(x/b,a))
+        return if cumulative { 1.0-exp } else { a/b*std.f64.pow(x/b,a-1.0)*exp }
+    }
+    let log_normal = op.starts_with("LOG")
+    if inverse {
+        let y = a+b*normal_quantile(x)?
+        return if log_normal { std.f64.exp(y) } else { y }
+    }
+    if log_normal && x<=0.0 { fail Fault { code: "#NUM!" } }
+    let z = ((if log_normal { std.f64.ln(x) } else { x })-a)/b
+    if cumulative { return normal_cdf(z)? }
+    normal_density(z)/(if log_normal { b*x } else { b })
+}
+
+test "distribution tails, densities and inverse probabilities" {
+    let s = Sheet.new()
+    assert s.eval("=ROUND(NORM.S.INV(0.975),8)")=="1.95996398"
+    assert s.eval("=NORM.S.DIST(0,TRUE)")=="0.5"
+    assert s.eval("=ROUND(NORM.DIST(1,0,1,TRUE),8)")=="0.84134475"
+    assert s.eval("=ROUND(NORM.S.DIST(-8,TRUE)*1E16,4)")=="6.221"
+    assert s.eval("=ROUND(ERF(1),8)")=="0.84270079"
+    assert s.eval("=ROUND(GAMMA(6),8)")=="120"
+    assert s.eval("=ROUND(POISSON.DIST(2,3,FALSE),8)")=="0.22404181"
+    assert s.eval("=ROUND(CHISQ.INV.RT(0.05,2),8)")=="5.99146455"
+    assert s.eval("=ROUND(GAMMA.INV(GAMMA.DIST(4,2,3,TRUE),2,3),8)")=="4"
+    assert s.eval("=ROUND(WEIBULL.DIST(1,2,1,TRUE),8)")=="0.63212056"
+    assert s.eval("=NORM.INV(1,1,1)")=="#NUM!"
+}

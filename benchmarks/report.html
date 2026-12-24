@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Khartoum · Calculation times</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:900px;font:14px/1.45 var(--font-sans,system-ui,sans-serif);color:var(--foreground,CanvasText)}
+html{color-scheme:light dark}
+video{display:block;width:100%;aspect-ratio:16/9;border-radius:var(--radius,8px);background:#060203;margin-bottom:16px}
+nav{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+nav select{color:inherit;background:var(--card,Canvas);border:1px solid var(--border,#8887);border-radius:var(--radius,7px);font:inherit;font-size:13px;font-weight:550;padding:5px 8px;max-width:100%}
+nav select:focus-visible{outline:2px solid var(--ring,#da3829);outline-offset:3px}
+p,.fine{color:var(--muted-foreground,GrayText);font-size:12px;margin:8px 0}
+.formula{font:12px/1.55 var(--font-mono,monospace);color:var(--foreground,CanvasText);overflow-wrap:anywhere}
+.unit{margin-left:auto;color:var(--muted-foreground,GrayText);font-size:12px}
+section{padding:10px 0 9px;border-top:1px solid var(--border,#8885)}
+h3{font-size:14px;font-weight:620;margin:0 0 5px;display:flex;align-items:baseline;justify-content:space-between}
+h3 small{font-size:11px;font-weight:400;color:var(--muted-foreground,GrayText)}
+.row{display:grid;grid-template-columns:124px minmax(10px,1fr) 78px;gap:10px;align-items:center;font-size:13px;height:24px}
+.track{background:var(--secondary,#8882);height:9px;border-radius:2px;overflow:hidden}
+.bar{height:9px;background:var(--chart-2,#5e8dad);border-radius:2px;transition:width .26s ease-out}
+.khartoum .bar{background:var(--destructive,#d7343d)}
+.hyperformula .bar{background:var(--chart-4,#c78b45)}
+.row strong{font-size:12px;font-variant-numeric:tabular-nums;font-weight:530;text-align:right}
+.khartoum,.khartoum strong{font-weight:650}
+footer{font-size:12px;color:var(--muted-foreground,GrayText);border-top:1px solid var(--border,#8885);padding-top:8px}
+@media(max-width:530px){.unit{width:100%;margin:0}nav select{padding:5px 4px;font-size:12px}.row{grid-template-columns:100px 1fr 66px;gap:6px;font-size:12px}.row strong{font-size:11px}.formula{font-size:11px}}
+@media(prefers-reduced-motion:reduce){.bar{transition:none}}
+</style>
+<body>
+
+<nav aria-label="Benchmark settings">
+<select id="work" aria-label="Workload"><option value="numeric">Numeric</option><option value="conditional">Text + IF</option></select>
+<select id="size" aria-label="Row count"><option value="10000">10,000 rows</option><option value="1000">1,000 rows</option></select>
+<select id="metric" aria-label="Statistic"><option value="median">Median</option><option value="p95">95th percentile</option></select>
+<span class="unit">Milliseconds · Lower is faster</span>
+</nav>
+<p class="formula" id="source"></p>
+<main id="plots" aria-live="polite"></main>
+<footer id="note"></footer>
+<script>
+const {workload,summary,labels,events,repeats,edits}={"summary":{"khartoum":{"numeric-1000":{"load":{"n":9,"median":7.174147,"p95":42.928651},"edit":{"n":81,"median":0.122897,"p95":0.182736},"fanout":{"n":81,"median":0.110773,"p95":0.173833}},"numeric-10000":{"load":{"n":9,"median":66.836957,"p95":79.074686},"edit":{"n":81,"median":0.830605,"p95":1.117553},"fanout":{"n":81,"median":0.836604,"p95":1.122923}},"conditional-1000":{"load":{"n":9,"median":27.395847,"p95":50.033496},"edit":{"n":81,"median":0.742763,"p95":1.829036},"fanout":{"n":81,"median":6.299484,"p95":13.434439}},"conditional-10000":{"load":{"n":9,"median":239.76466,"p95":275.287015},"edit":{"n":81,"median":8.737862,"p95":15.050387},"fanout":{"n":81,"median":76.616929,"p95":97.262244}}},"calc":{"numeric-1000":{"load":{"n":9,"median":11.939748,"p95":12.373755},"edit":{"n":81,"median":0.808752,"p95":1.179403},"fanout":{"n":81,"median":1.942435,"p95":2.308675}},"numeric-10000":{"load":{"n":9,"median":66.490818,"p95":75.439693},"edit":{"n":81,"median":1.50488,"p95":2.269949},"fanout":{"n":81,"median":12.426211,"p95":13.355322}},"conditional-1000":{"load":{"n":9,"median":12.761312,"p95":13.106598},"edit":{"n":81,"median":0.522505,"p95":0.764787},"fanout":{"n":81,"median":2.714313,"p95":2.987939}},"conditional-10000":{"load":{"n":9,"median":87.811546,"p95":234.434027},"edit":{"n":81,"median":0.732386,"p95":1.327119},"fanout":{"n":81,"median":21.447497,"p95":25.970117}}},"hyperformula":{"numeric-1000":{"load":{"n":9,"median":40.060198,"p95":150.054346},"edit":{"n":81,"median":0.272664,"p95":3.368087},"fanout":{"n":81,"median":2.937516,"p95":7.69677}},"numeric-10000":{"load":{"n":9,"median":379.094458,"p95":476.29063},"edit":{"n":81,"median":1.37012,"p95":5.069064},"fanout":{"n":81,"median":50.96257,"p95":77.764815}},"conditional-1000":{"load":{"n":9,"median":42.127933,"p95":48.505255},"edit":{"n":81,"median":0.187609,"p95":0.377207},"fanout":{"n":81,"median":5.794968,"p95":10.243117}},"conditional-10000":{"load":{"n":9,"median":503.923949,"p95":671.454099},"edit":{"n":81,"median":1.413918,"p95":4.502546},"fanout":{"n":81,"median":77.250296,"p95":97.872842}}}},"labels":{"khartoum":"Khartoum","calc":"LibreOffice Calc","hyperformula":"HyperFormula"},"events":{"load":"Load and first total","edit":"Edit one row","fanout":"Change the shared rate"},"workload":[{"id":"numeric-1000","kind":"numeric","rows":1000,"expected":1001000,"formulas":1001,"filled":3002,"first":[1,2,"=A1*B1*$E$1","=SUM(C1:C1000)",1]},{"id":"numeric-10000","kind":"numeric","rows":10000,"expected":100010000,"formulas":10001,"filled":30002,"first":[1,2,"=A1*B1*$E$1","=SUM(C1:C10000)",1]},{"id":"conditional-1000","kind":"conditional","rows":1000,"expected":750500,"formulas":1001,"filled":3002,"first":[1,"PRO","=IF(B1=\"PRO\",A1*$E$1,A1)","=SUM(C1:C1000)",2]},{"id":"conditional-10000","kind":"conditional","rows":10000,"expected":75005000,"formulas":10001,"filled":30002,"first":[1,"PRO","=IF(B1=\"PRO\",A1*$E$1,A1)","=SUM(C1:C10000)",2]}],"repeats":9,"edits":9};
+const $=id=>document.getElementById(id);
+function redraw(){
+  const key=$('work').value+'-'+$('size').value,stat=$('metric').value;
+  const spec=workload.find(w=>w.id===key);
+  $('source').textContent='C1 '+spec.first[2]+'   ·   D1 '+spec.first[3];
+  const plots=$('plots');
+  plots.replaceChildren();
+  for(const [event,title] of Object.entries(events)){
+    const section=document.createElement('section');
+    const h=document.createElement('h3');
+    const tries=event==='load'?repeats:repeats*edits;
+    h.innerHTML=title+'<small>'+tries+' samples each</small>';
+    section.append(h);
+    const values=Object.keys(labels).map(k=>summary[k][key][event][stat]);
+    const largest=Math.max(...values);
+    Object.entries(labels).forEach(([k,name],i)=>{
+      const row=document.createElement('div');
+      row.className='row '+k;
+      row.innerHTML='<span>'+name+'</span><div class="track" aria-hidden="true"><div class="bar" style="width:'+(100*values[i]/largest)+'%"></div></div><strong>'+values[i].toFixed(2)+' ms</strong>';
+      section.append(row);
+    });
+    plots.append(section);
+  }
+  $('note').textContent=spec.formulas.toLocaleString('en-US')+' formulas per sheet. Each chart has its own linear scale. Warm local APIs, including Calc’s UNO pipe. No file parsing or screen rendering. Every total was verified.';
+}
+document.querySelectorAll('select').forEach(s=>s.addEventListener('change',redraw));
+redraw();
+</script>
+</body>
+</html>

@@ -9,7 +9,7 @@
 /khartoum
 
 /web/node_modules/
-/web/iron.js
+/web/codecs.js
 /engine.wasm
 
 /web/dist/

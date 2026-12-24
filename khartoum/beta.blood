@@ -1,0 +1,142 @@
+namespace khartoum
+
+priv const BETA_OPS: str = " BETA.DIST BETA.INV BETADIST BETAINV F.DIST F.DIST.RT F.INV F.INV.RT FDIST FINV T.DIST T.DIST.2T T.DIST.RT T.INV T.INV.2T TDIST TINV CONFIDENCE.T "
+
+priv fn log_beta(a: f64,b: f64) -> f64 fails { Fault } {
+    log_gamma(a)? + log_gamma(b)? - log_gamma(a+b)?
+}
+
+priv fn nonzero(x: f64) -> f64 {
+    if std.f64.abs(x)<1e-280 { 1e-280 } else { x }
+}
+
+// Modified Lentz iteration of the incomplete beta continued fraction.
+// Evaluate the shorter tail directly, including for right-tail tests.
+priv fn beta_cdf(x: f64,a: f64,b: f64) -> f64 fails { Fault } {
+    if x<0.0 || x>1.0 || a<=0.0 || b<=0.0 { fail Fault { code: "#NUM!" } }
+    if x==0.0 || x==1.0 { return x }
+    if x>(a+1.0)/(a+b+2.0) { return 1.0-beta_small(1.0-x,b,a)? }
+    beta_small(x,a,b)?
+}
+
+priv fn beta_small(x: f64,a: f64,b: f64) -> f64 fails { Fault } {
+    if x<=0.0 { return 0.0 }
+    let front = std.f64.exp(a*std.f64.ln(x)+b*std.f64.ln(1.0-x)-log_beta(a,b)?)/a
+    let c = 1.0
+    let d = 1.0/nonzero(1.0-(a+b)*x/(a+1.0))
+    let h = d
+    for i in 1..4097 {
+        let m = i.to_f64()
+        let z = a+2.0*m
+        let even = m*(b-m)*x/((z-1.0)*z)
+        d = 1.0/nonzero(1.0+even*d)
+        c = nonzero(1.0+even/c)
+        h *= c*d
+        let odd = -(a+m)*(a+b+m)*x/(z*(z+1.0))
+        d = 1.0/nonzero(1.0+odd*d)
+        c = nonzero(1.0+odd/c)
+        let step = c*d
+        h *= step
+        if std.f64.abs(step-1.0)<3e-15 { return std.f64.clamp(h*front,0.0,1.0) }
+    }
+    fail Fault { code: "#NUM!" }
+}
+
+priv fn beta_inverse(p: f64,a: f64,b: f64) -> f64 fails { Fault } {
+    if p<0.0 || p>1.0 || a<=0.0 || b<=0.0 { fail Fault { code: "#NUM!" } }
+    if p==0.0 || p==1.0 { return p }
+    let lo = 0.0
+    let hi = 1.0
+    for _ in 0..256 {
+        let mid = (lo+hi)*0.5
+        if mid==lo || mid==hi { break }
+        if beta_cdf(mid,a,b)?<p { lo = mid } else { hi = mid }
+    }
+    (lo+hi)*0.5
+}
+
+priv fn student_tail(t: f64,df: f64) -> f64 fails { Fault } {
+    let tail = 0.5*beta_cdf(df/(df+t*t),0.5*df,0.5)?
+    if t<0.0 { 1.0-tail } else { tail }
+}
+
+priv fn student_two_inv(p: f64,df: f64) -> f64 fails { Fault } {
+    if p<=0.0 || p>1.0 { fail Fault { code: "#NUM!" } }
+    let v = beta_inverse(p,0.5*df,0.5)?
+    if v<=0.0 { fail Fault { code: "#NUM!" } }
+    std.f64.sqrt(df*(1.0-v)/v)
+}
+
+priv fn f_tail(x: f64,a: f64,b: f64) -> f64 fails { Fault } {
+    beta_cdf(b/(b+a*x),0.5*b,0.5*a)?
+}
+
+priv fn beta_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
+    count_args(args,2,6)?
+    let x = optional_number(mut sheet,args,0,0.0,depth)?
+    let a = optional_number(mut sheet,args,1,0.0,depth)?
+    let b = optional_number(mut sheet,args,2,0.0,depth)?
+    if op.starts_with("BETA") {
+        let offset: u64 = if op=="BETA.DIST" { 4 } else { 3 }
+        count_args(args,offset,offset+2)?
+        let lo = optional_number(mut sheet,args,offset,0.0,depth)?
+        let hi = optional_number(mut sheet,args,offset+1,1.0,depth)?
+        if hi<=lo || a<=0.0 || b<=0.0 { fail Fault { code: "#NUM!" } }
+        if op.ends_with("INV") { return lo+(hi-lo)*beta_inverse(x,a,b)? }
+        let t = (x-lo)/(hi-lo)
+        if t<0.0 || t>1.0 { fail Fault { code: "#NUM!" } }
+        if offset==3 || option_at(mut sheet,args,3,false,depth)? { return beta_cdf(t,a,b)? }
+        if t==0.0 || t==1.0 {
+            let edge = if t==0.0 { a } else { b }
+            if edge<1.0 { fail Fault { code: "#NUM!" } }
+            return if edge==1.0 { (a+b-1.0)/(hi-lo) } else { 0.0 }
+        }
+        return std.f64.exp((a-1.0)*std.f64.ln(t)+(b-1.0)*std.f64.ln(1.0-t)-log_beta(a,b)?)/(hi-lo)
+    }
+    if op=="CONFIDENCE.T" {
+        count_args(args,3,3)?
+        if x<=0.0 || x>=1.0 || a<=0.0 || b<1.0 { fail Fault { code: "#NUM!" } }
+        if b<2.0 { fail Fault { code: "#DIV/0!" } }
+        let size = std.f64.trunc(b)
+        return student_two_inv(x,size-1.0)?*a/std.f64.sqrt(size)
+    }
+    let df = std.f64.trunc(a)
+    if df<1.0 || df>=1e10 { fail Fault { code: "#NUM!" } }
+    if op.starts_with("F") {
+        let n: u64 = if op=="F.DIST" { 4 } else { 3 }
+        count_args(args,n,n)?
+        let df2 = std.f64.trunc(b)
+        if df2<1.0 || df2>=1e10 || x<0.0 { fail Fault { code: "#NUM!" } }
+        if op.contains("INV") {
+            let right = op!="F.INV"
+            if x>1.0 || (right && x==0.0) || (!right && x==1.0) { fail Fault { code: "#NUM!" } }
+            let v = if right { beta_inverse(x,df2*0.5,df*0.5)? } else { beta_inverse(x,df*0.5,df2*0.5)? }
+            if right { return df2*(1.0-v)/(df*v) }
+            return df2*v/(df*(1.0-v))
+        }
+        if op!="F.DIST" { return f_tail(x,df,df2)? }
+        let t = x*df/df2
+        if option_at(mut sheet,args,3,false,depth)? { return beta_cdf(t/(1.0+t),df*0.5,df2*0.5)? }
+        if x==0.0 {
+            if df<2.0 { fail Fault { code: "#DIV/0!" } }
+            return if df==2.0 { 1.0 } else { 0.0 }
+        }
+        return std.f64.exp(0.5*df*std.f64.ln(t)-0.5*(df+df2)*std.f64.ln(1.0+t)-log_beta(df*0.5,df2*0.5)?)/x
+    }
+    let n: u64 = if op=="TDIST" || op=="T.DIST" { 3 } else { 2 }
+    count_args(args,n,n)?
+    if op=="T.INV" {
+        if x<=0.0 || x>=1.0 { fail Fault { code: "#NUM!" } }
+        if x<0.5 { return -student_two_inv(2.0*x,df)? }
+        return student_two_inv(2.0*(1.0-x),df)?
+    }
+    if op=="TINV" || op=="T.INV.2T" { return student_two_inv(x,df)? }
+    if op=="T.DIST" {
+        if option_at(mut sheet,args,2,false,depth)? { return student_tail(-x,df)? }
+        return std.f64.exp(-log_beta(0.5,df*0.5)?-0.5*(df+1.0)*std.f64.ln(1.0+x*x/df))/std.f64.sqrt(df)
+    }
+    if op=="T.DIST.RT" { return student_tail(x,df)? }
+    let tails = if op=="TDIST" { std.f64.trunc(b) } else { 2.0 }
+    if x<0.0 || (tails!=1.0 && tails!=2.0) { fail Fault { code: "#NUM!" } }
+    student_tail(x,df)?*tails
+}

@@ -35,6 +35,7 @@ priv fn parse_region(text: str) -> Region fails { Fault } {
 // An operand can be a literal, expression, or a range. Track a range once,
 // then visit the values in row-major order without materializing the grid.
 priv struct Operand {
+    omitted: bool = false,
     range: bool = false,
     area: Region = Region { left: 0, right: 0, top: 0, bottom: 0 },
     value: Value = Value {},
@@ -56,16 +57,25 @@ priv fn operand(mut sheet: Sheet, arg: str, depth: u64) -> Operand fails { Fault
         watch_region(mut sheet, addr)
         return Operand { range: true, area: addr }
     }
-    if (try parse_region(arg)) is .Ok(area) {
+    if depth > 128 { fail Fault { code: "#DEPTH!" } }
+    let body = named(sheet,uppercase(arg))
+    if !body.is_empty() { return operand(mut sheet,body,depth+1)? }
+    if (try tab_region(sheet,arg)) is .Ok(area) {
         if area.size() > 1048576 { fail Fault { code: "#SIZE!" } }
         watch_region(mut sheet, area)
         return Operand { range: true, area }
     }
-    Operand { value: scalar(mut sheet, arg, depth)? }
+    let v = scalar(mut sheet,arg,depth)?
+    as_operand(sheet,v)
 }
 
 priv fn item(mut sheet: Sheet, src: Operand, i: u64, depth: u64) -> Value {
-    if src.range { return evaluate(mut sheet, src.area.key(i), depth) }
+    if src.value.matrix > 0 { return sheet.arrays[src.value.matrix-1].data[i].clone() }
+    if src.range {
+        let v = evaluate(mut sheet,src.area.key(i),depth)
+        v.matrix = 0
+        return v
+    }
     src.value.clone()
 }
 

@@ -1,0 +1,206 @@
+namespace khartoum
+
+priv const INFORMATION: str = " INFO ERROR.TYPE SHEET SHEETS CELL AREAS ISOMITTED VALUETOTEXT ARRAYTOTEXT NUMBERVALUE ROMAN ARABIC TRIMRANGE "
+
+priv fn sheet_information(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    if op=="INFO" {
+        count_args(args,1,1)?
+        let key = uppercase(text_at(mut sheet,args,0,depth)?)
+        if key=="NUMFILE" { return number(std.num.max(sheet.tabs.len(),1).to_f64()) }
+        if key=="RECALC" { return string_value("Automatic") }
+        if key=="RELEASE" { return string_value("Khartoum 0.1.0") }
+        if key=="SYSTEM" { return string_value(if sheet.tabs.is_empty() { "Native" } else { "WebAssembly" }) }
+        if matches(" DIRECTORY OSVERSION ORIGIN ",key) { fail Fault { code: "#N/A" } }
+        fail Fault { code: "#VALUE!" }
+    }
+    if op=="ISOMITTED" {
+        count_args(args,1,1)?
+        let slot = bound_name(sheet,uppercase(args[0]))
+        return logical(slot>0 && sheet.bindings[slot-1].source.omitted)
+    }
+    if op=="ERROR.TYPE" {
+        count_args(args,1,1)?
+        let val = try { scalar(mut sheet,args[0],depth)? } catch { Fault { code } => Value { error: code } }
+        let codes = ["#NULL!","#DIV/0!","#VALUE!","#REF!","#NAME?","#NUM!","#N/A","#GETTING_DATA"]
+        for j in 0..codes.len() {
+            if val.error==codes[j] { return number((j+1).to_f64()) }
+        }
+        fail Fault { code: "#N/A" }
+    }
+    if op=="SHEET" || op=="SHEETS" {
+        count_args(args,0,1)?
+        if args.is_empty() { return number((if op=="SHEET" { current_tab(sheet)+1 } else { std.num.max(1u64,sheet.tabs.len()) }).to_f64()) }
+        if (try resolve_region(mut sheet,args[0],depth)) is .Ok(area) {
+            return number(if op=="SHEETS" { 1.0 } else { (area.top/TAB_ROWS+1).to_f64() })
+        }
+        if op=="SHEET" {
+            let name = uppercase(text_at(mut sheet,args,0,depth)?)
+            for i in 0..sheet.tabs.len() {
+                if name==sheet.tabs[i] { return number((i+1).to_f64()) }
+            }
+        }
+        fail Fault { code: "#N/A" }
+    }
+    if op=="AREAS" {
+        count_args(args,1,1)?
+        let text = args[0].clone()
+        if text.starts_with("(") && text.ends_with(")") {
+            let at: u64 = 1
+            let refs = arguments(text,mut at)?
+            for r in refs { let _ = resolve_region(mut sheet,r,depth)? }
+            return number(refs.len().to_f64())
+        }
+        let _ = resolve_region(mut sheet,text,depth)?
+        return number(1.0)
+    }
+    if op=="CELL" {
+        count_args(args,1,2)?
+        let kind = uppercase(text_at(mut sheet,args,0,depth)?)
+        let id = if args.len()>1 { resolve_region(mut sheet,args[1],depth)?.key(0) } else { sheet.active }
+        if id==BAND_BASE { fail Fault { code: "#REF!" } }
+        let x = id%16384
+        let y = id/16384%TAB_ROWS+1
+        if kind=="COL" { return number((x+1).to_f64()) }
+        if kind=="ROW" { return number(y.to_f64()) }
+        if kind=="ADDRESS" { return string_value("$$${column(x)}$$$y") }
+        if kind=="CONTENTS" { return read_cell(mut sheet,id,depth)? }
+        if kind=="TYPE" {
+            watch(mut sheet,id,id)
+            let value = evaluate(mut sheet,id,depth)
+            return string_value(if blank(value) { "b" } else if value.string { "l" } else { "v" })
+        }
+        fail Fault { code: "#VALUE!" }
+    }
+    if op=="TRIMRANGE" { return trim_array(mut sheet,args,depth)? }
+    if op=="ROMAN" || op=="ARABIC" { return roman_function(mut sheet,op,args,depth)? }
+    if op=="NUMBERVALUE" {
+        count_args(args,1,3)?
+        let text = text_at(mut sheet,args,0,depth)?.replace(" ","")
+        let decimal = if args.len()>1 && !args[1].is_empty() { text_at(mut sheet,args,1,depth)? } else { "." }
+        let group = if args.len()>2 && !args[2].is_empty() { text_at(mut sheet,args,2,depth)? } else { "," }
+        if decimal==group || decimal.is_empty() { fail Fault { code: "#VALUE!" } }
+        if text.is_empty() { return number(0.0) }
+        if !group.is_empty() {
+            let fields = text.split(decimal)
+            if fields.len()>1 && fields[1].contains(group) { fail Fault { code: "#VALUE!" } }
+            text = text.replace(group,"")
+        }
+        text = text.replace(decimal,".")
+        let scale: f64 = 1.0
+        while text.ends_with("%") {
+            text = text[..text.len()-1].clone()
+            scale *= 100.0
+        }
+        let v = std.num.parse_f64(text) ?? { fail Fault { code: "#VALUE!" } }
+        return checked_number(v/scale)?
+    }
+    count_args(args,1,2)?
+    let strict = int_at(mut sheet,args,1,0,depth)?
+    if strict<0 || strict>1 { fail Fault { code: "#VALUE!" } }
+    let src = operand(mut sheet,args[0],depth)?
+    let array = op=="ARRAYTOTEXT"
+    let text = if array && strict==1 { "{" } else { "" }
+    let size = if array { src.area.size() } else { 1 }
+    for i in 0..size {
+        if i>0 {
+            if strict==0 { text.push(", ") }
+            else { text.push(if i%src.area.width()==0 { ";" } else { "," }) }
+        }
+        let v = item(mut sheet,src,i,depth)
+        if strict==1 && v.string {
+            text.push("\"")
+            text.push(v.text.replace("\"","\"\""))
+            text.push("\"")
+        } else { text.push(display(v)) }
+        if text.len()>1048576 { fail Fault { code: "#SIZE!" } }
+    }
+    if array && strict==1 { text.push("}") }
+    string_value(text)
+}
+
+priv fn roman_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,1,if op=="ROMAN" { 2 } else { 1 })?
+    let symbols = ["M","CM","D","CD","C","XC","L","XL","X","IX","V","IV","I"]
+    let amounts: Vec<i64> = [1000,900,500,400,100,90,50,40,10,9,5,4,1]
+    if op=="ARABIC" {
+        let text = uppercase(text_at(mut sheet,args,0,depth)?)
+        let neg = text.starts_with("-")
+        if text.len()>255 { fail Fault { code: "#VALUE!" } }
+        let i = text.len()
+        let total: i64 = 0
+        let last: i64 = 0
+        while i>(if neg { 1 } else { 0 }) {
+            i -= 1
+            let n = for j in 0..symbols.len() {
+                if symbols[j]==text[i..i+1] { break amounts[j] }
+            } else { fail Fault { code: "#VALUE!" } }
+            if n<last { total -= n } else { total += n }
+            last = n
+        }
+        return number((if neg { -total } else { total }).to_f64())
+    }
+    let n = int_at(mut sheet,args,0,0,depth)?
+    let level = int_at(mut sheet,args,1,0,depth)?
+    if n<0 || n>3999 || level<0 || level>4 { fail Fault { code: "#VALUE!" } }
+    let out = ""
+    for i in 0..symbols.len() {
+        if i%2==0 {
+            while n>=amounts[i] {
+                n -= amounts[i]
+                out.push(symbols[i])
+            }
+        } else if n>=amounts[i] {
+            let j = if i%4==1 { i+3 } else { i+1 }
+            let steps: i64 = 0
+            while j+2<symbols.len() && steps<level && n>=amounts[i-1]-amounts[j+2] {
+                j += 2
+                steps += 1
+            }
+            n -= amounts[i-1]-amounts[j]
+            out.push(symbols[j])
+            out.push(symbols[i-1])
+        }
+    }
+    string_value(out)
+}
+
+priv fn trim_array(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,1,3)?
+    let src = operand(mut sheet,args[0],depth)?
+    let rows = int_at(mut sheet,args,1,3,depth)?
+    let cols = int_at(mut sheet,args,2,3,depth)?
+    if rows<0 || rows>3 || cols<0 || cols>3 { fail Fault { code: "#VALUE!" } }
+    let w = src.area.width()
+    let h = src.area.height()
+    let top = h
+    let left = w
+    let bottom: u64 = 0
+    let right: u64 = 0
+    for i in 0..src.area.size() {
+        if blank(item(mut sheet,src,i,depth)) { continue }
+        top = std.num.min(top,i/w)
+        left = std.num.min(left,i%w)
+        right = std.num.max(right,i%w+1)
+        bottom = std.num.max(bottom,i/w+1)
+    }
+    if left==w { fail Fault { code: "#CALC!" } }
+    if rows%2==0 { top = 0 }
+    if cols%2==0 { left = 0 }
+    if rows<2 { bottom = h }
+    if cols<2 { right = w }
+    let sub = slice_operand(mut sheet,src,left,top,right-left,bottom-top,depth)?
+    materialize(mut sheet,sub,depth)?
+}
+
+test "addresses, omitted arguments and portable text conversions" {
+    let s = Sheet.new()
+    assert s.eval("=CELL(\"address\",B2)")=="$$B$$2"
+    assert s.eval("=AREAS((A1:A3,C2:D7))")=="2"
+    assert s.eval("=LAMBDA(a,b,IF(ISOMITTED(b),a,b))(6,)")=="6"
+    assert s.eval("=NUMBERVALUE(\"1.234,50\",\",\",\".\")")=="1234.5"
+    assert s.eval("=ARABIC(ROMAN(1994))")=="1994"
+    assert s.eval("=ROMAN(49)")=="XLIX"
+    assert s.eval("=ROMAN(499,4)")=="ID"
+    assert s.eval("=ERROR.TYPE(1/0)")=="2"
+    assert s.eval("=ARRAYTOTEXT({1,2;3,4},1)")=="{1,2;3,4}"
+}

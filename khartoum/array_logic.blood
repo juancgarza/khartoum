@@ -1,0 +1,107 @@
+namespace khartoum
+
+priv fn caught_error(v: Value,op: str) -> bool {
+    !v.error.is_empty() && v.error!="#CYCLE!" && v.error!="#DEPTH!" && (op!="IFNA" || v.error=="#N/A")
+}
+
+priv fn conditional_array(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let branch = op=="IF"
+    count_args(args,2,if branch { 3 } else { 2 })?
+    let test_value = try { scalar(mut sheet,args[0],depth)? } catch { Fault { code } => Value { error: code } }
+    if test_value.matrix==0 {
+        if !branch {
+            if caught_error(test_value,op) { return scalar(mut sheet,args[1],depth)? }
+            if !test_value.error.is_empty() { fail Fault { code: test_value.error } }
+            return test_value
+        }
+        if truth(test_value)? { return scalar(mut sheet,args[1],depth)? }
+        if args.len()<3 { return logical(false) }
+        return scalar(mut sheet,args[2],depth)?
+    }
+    let source = as_operand(sheet,test_value)
+    let w = source.area.width()
+    let h = source.area.height()
+    let need_yes = false
+    let need_no = false
+    for i in 0..source.area.size() {
+        let v = item(mut sheet,source,i,depth)
+        if !branch {
+            if caught_error(v,op) { need_yes = true }
+        } else if (try truth(v)) is .Ok(yes) {
+            if yes { need_yes = true } else { need_no = true }
+        }
+    }
+    let yes_values = Operand {}
+    let no_values = Operand { value: logical(false) }
+    if need_yes {
+        let value = try { scalar(mut sheet,args[1],depth)? } catch { Fault { code } => Value { error: code } }
+        yes_values = as_operand(sheet,value)
+        w = std.num.max(w,yes_values.area.width())
+        h = std.num.max(h,yes_values.area.height())
+    }
+    if need_no && args.len()>2 {
+        let value = try { scalar(mut sheet,args[2],depth)? } catch { Fault { code } => Value { error: code } }
+        no_values = as_operand(sheet,value)
+        w = std.num.max(w,no_values.area.width())
+        h = std.num.max(h,no_values.area.height())
+    }
+    let n = array_size(w,h)?
+    let items: Vec<Value> = []
+    for i in 0..n {
+        let x = i%w
+        let y = i/w
+        let v = broadcast(mut sheet,source,x,y,depth)
+        if !branch {
+            if caught_error(v,op) { items.push(broadcast(mut sheet,yes_values,x,y,depth)) }
+            else { items.push(v) }
+        } else {
+            let entry = try {
+                if truth(v)? { broadcast(mut sheet,yes_values,x,y,depth) }
+                else { broadcast(mut sheet,no_values,x,y,depth) }
+            } catch { Fault { code } => Value { error: code } }
+            items.push(entry)
+        }
+    }
+    matrix(mut sheet,w,items)?
+}
+
+priv fn math_value(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    if op=="PI" {
+        count_args(args,0,0)?
+        return number(std.f64.PI)
+    }
+    let two = matches(" MOD POWER ROUND ROUNDUP ROUNDDOWN QUOTIENT ATAN2 MROUND ",op)
+    let optional = matches(" LOG TRUNC CEILING FLOOR CEILING.MATH FLOOR.MATH ",op)
+    let mode = op=="FLOOR.MATH" || op=="CEILING.MATH"
+    count_args(args,if two { 2 } else { 1 },if mode { 3 } else if two || optional { 2 } else { 1 })?
+    let a = scalar(mut sheet,args[0],depth)?
+    let fallback = if op=="LOG" { 10.0 } else if op=="TRUNC" { 0.0 } else { 1.0 }
+    let b = if args.len()<2 || args[1].is_empty() { number(fallback) } else { scalar(mut sheet,args[1],depth)? }
+    let away = mode && optional_number(mut sheet,args,2,0.0,depth)?!=0.0
+    if a.matrix==0 && b.matrix==0 { return checked_number(math_function(op,as_number(a)?,as_number(b)?,away)?)? }
+    let left = as_operand(sheet,a)
+    let right = as_operand(sheet,b)
+    let w = std.num.max(left.area.width(),right.area.width())
+    let h = std.num.max(left.area.height(),right.area.height())
+    let n = array_size(w,h)?
+    let data: Vec<Value> = []
+    for i in 0..n {
+        let x = broadcast(mut sheet,left,i%w,i/w,depth)
+        let y = broadcast(mut sheet,right,i%w,i/w,depth)
+        let val = try { checked_number(math_function(op,as_number(x)?,as_number(y)?,away)?)? }
+            catch { Fault { code } => Value { error: code } }
+        data.push(val)
+    }
+    matrix(mut sheet,w,data)?
+}
+
+test "conditional arrays evaluate only selected branches and keep element errors local" {
+    let s = Sheet.new()
+    assert s.eval("=SUM(IF({1;0;1},SEQUENCE(3),0))")=="4"
+    assert s.eval("=SUM(IFERROR(10/{2;0;5},1))")=="8"
+    assert s.eval("=SUM(ABS(-SEQUENCE(4)))")=="10"
+    assert s.eval("=SUM(ROUND({1.1;2.8;3.4},0))")=="7"
+    assert s.eval("=SUM(IF({1;1},2,1/0))")=="4"
+    assert s.eval("=SUM(IFERROR(SQRT({4;-1;9}),0))")=="5"
+    assert s.eval("=SUM({25;75}%)")=="1"
+}

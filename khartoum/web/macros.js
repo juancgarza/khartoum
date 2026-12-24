@@ -45,7 +45,7 @@ class MacroTransaction{
   }
   flush(){
     if(!this.dirty)return;
-    model.resumeEvaluation();model.evaluate();model.pauseEvaluation();
+    model.evaluate();
     values=[];this.dirty=false;
   }
   scalar(x,y){
@@ -76,7 +76,7 @@ class MacroTransaction{
       if(shape&&(shape[0]>1||shape[1]>1))throw Error('Expected a scalar expression.');
       return this.scalar(x,y);
     }finally{
-      model.rangeClearContents(book.index,y+1,x+1,y+1,x+1);
+      model.setUserInput(book.index,y+1,x+1,'');
       this.dirty=true;
     }
   }
@@ -91,8 +91,7 @@ class MacroTransaction{
     }else{
       if(!map.has(name))throw Error('Unknown sheet '+name);
       book.sheets[book.index]=map.get(name);
-      const prior=model;
-      model=freshModel();prior.free();model.pauseEvaluation();
+      model=freshModel();
       this.dirty=false;values=[];
     }
   }
@@ -103,7 +102,7 @@ class MacroTransaction{
       const name=tail.startsWith('"')?JSON.parse(tail):tail;
       const i=book.sheets.findIndex(s=>s.name.toLowerCase()===name.toLowerCase());
       if(i<0)throw Error('Unknown worksheet '+name);
-      book.index=i;model.setSelectedSheet(i);values=[];return '';
+      book.index=i;values=[];return '';
     }
     if(op==='CLONE'||op==='USE'){this.scenario(op,tail);return ''}
     const space=tail.indexOf(' '),address=space===-1?tail:tail.slice(0,space);
@@ -151,7 +150,7 @@ class MacroTransaction{
       if(owner&&!inRect(owner[1]-1,owner[0]-1,bounds))throw Error('Edit the array anchor first.');
       const v=op==='FREEZE'?frozen[at++]:op==='FILL'?translated(rawValue,x-l,y-t):rawValue;
       set(x,y,v);
-      if(v==='')model.rangeClearContents(book.index,y+1,x+1,y+1,x+1);
+      if(v==='')model.setUserInput(book.index,y+1,x+1,'');
       else{installAdapters(model,v);model.setUserInput(book.index,y+1,x+1,inputText(v))}
       this.dirty=true;
     }
@@ -166,7 +165,7 @@ function stageMacro(script){
   book=structuredClone(original);
   values=[];extents=new WeakMap();cachedRows=new WeakMap();
   try{
-    model=freshModel();model.pauseEvaluation();
+    model=freshModel();
     playScript(script);
     session.flush();
     const diff=[];let count=0;
@@ -179,7 +178,6 @@ function stageMacro(script){
     book.index=original.index;
     return {next:book,diff,count,source:script,base:original,revision:storageState.latest?.revision};
   }finally{
-    if(model!==live)model.free();
     book=original;model=live;values=cache;extents=bounds;cachedRows=indices;runningMacro=null;
   }
 }

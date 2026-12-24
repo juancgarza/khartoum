@@ -1,0 +1,98 @@
+namespace khartoum
+
+priv const DATABASE_OPS: str = " DAVERAGE DCOUNT DCOUNTA DGET DMAX DMIN DPRODUCT DSTDEV DSTDEVP DSUM DVAR DVARP "
+
+priv struct FieldTest { field: u64, rule: Criterion }
+priv struct Alternative { terms: Vec<FieldTest> }
+
+// The first row of each range contains field names. Criteria on a row
+// are joined by AND, rows by OR. Repeated headers can bound one field.
+priv fn database_field(headers: Vec<str>,key: Value) -> u64 fails { Fault } {
+    if key.numeric {
+        let n = as_integer(key)?
+        if n>=1 && n<=headers.len().to_i64() { return n.to_u64()-1 }
+    } else {
+        let text = uppercase(display(key))
+        for i in 0..headers.len() {
+            if headers[i]==text { return i }
+        }
+    }
+    fail Fault { code: "#VALUE!" }
+}
+
+priv fn database_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,3,3)?
+    let data = operand(mut sheet,args[0],depth)?
+    let criteria = operand(mut sheet,args[2],depth)?
+    let w = data.area.width()
+    let h = data.area.height()
+    let cw = criteria.area.width()
+    if h<2 || criteria.area.height()<2 { fail Fault { code: "#VALUE!" } }
+    if h*criteria.area.size()>20000000 { fail Fault { code: "#SIZE!" } }
+    let headers: Vec<str> = []
+    for x in 0..w { headers.push(uppercase(display(fetch(mut sheet,data,x,depth)?))) }
+    let count_rows = args[1].is_empty() && (op=="DCOUNT" || op=="DCOUNTA")
+    let field = if count_rows { 0 } else { database_field(headers,scalar(mut sheet,args[1],depth)?)? }
+    let columns: Vec<u64> = []
+    for x in 0..cw { columns.push(database_field(headers,fetch(mut sheet,criteria,x,depth)?)?) }
+    let rows: Vec<Alternative> = []
+    for y in 1..criteria.area.height() {
+        let terms: Vec<FieldTest> = []
+        for x in 0..cw {
+            let condition = fetch(mut sheet,criteria,y*cw+x,depth)?
+            if blank(condition) || (condition.string && condition.text.is_empty()) { continue }
+            let check = criterion(condition)
+            if condition.string && check.key.string && !check.pattern && !condition.text.starts_with("=") && check.op=="=" {
+                check.key.text.push("*")
+                check.pattern = true
+            }
+            terms.push(FieldTest { field: columns[x],rule: check })
+        }
+        rows.push(Alternative { terms })
+    }
+    let stats = Stats {}
+    let found: u64 = 0
+    let value = Value {}
+    for y in 1..h {
+        let hit = for row in rows {
+            let matched = for term in row.terms {
+                let cell = item(mut sheet,data,y*w+term.field,depth)
+                if !satisfies(term.rule,cell) { break false }
+            } else { true }
+            if matched { break true }
+        } else { false }
+        if !hit { continue }
+        found += 1
+        if count_rows { continue }
+        value = item(mut sheet,data,y*w+field,depth)
+        if !blank(value) { stats.present += 1 }
+        if value.numeric { include_number(mut stats,value.number) }
+        if !value.error.is_empty() && op!="DCOUNT" && op!="DCOUNTA" { fail Fault { code: value.error } }
+    }
+    if count_rows { return number(found.to_f64()) }
+    if op=="DGET" {
+        if found==0 { fail Fault { code: "#VALUE!" } }
+        if found>1 { fail Fault { code: "#NUM!" } }
+        return value
+    }
+    summarize(op[1..],stats)?
+}
+
+test "database functions match columns by name with AND and OR rows" {
+    let s = Sheet.new()
+    let rows = ["Name","Price","Qty","Cap","2","12","Cape","3","15","Saddle","100","2"]
+    for i in 0..rows.len() {
+        let name = column(i%3)
+        s.set("$name${i/3+1}",rows[i])?
+    }
+    s.set("E1","Name")?
+    s.set("F1","Qty")?
+    s.set("E2","Cap")?
+    s.set("F2",">12")?
+    s.set("E3","Saddle")?
+    assert s.eval("=DSUM(A1:C4,\"Price\",E1:F3)")=="103"
+    assert s.eval("=DGET(A1:C4,1,E1:F2)")=="Cape"
+    assert s.eval("=DCOUNT(A1:C4,,E1:F3)")=="2"
+    assert s.eval("=DAVERAGE(A1:C4,3,E1:F3)")=="8.5"
+    assert s.eval("=DGET(A1:C4,\"Price\",E1:F3)")=="#NUM!"
+}

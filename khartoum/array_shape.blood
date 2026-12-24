@@ -1,0 +1,167 @@
+namespace khartoum
+
+@derive(Copy)
+priv struct Slice { start: u64, count: u64 }
+
+priv fn take_slice(length: u64, amount: i64, drop: bool) -> Slice {
+    let n = std.num.min(length, (if amount < 0 { -amount } else { amount }).to_u64())
+    let from_end = amount < 0
+    if drop { return Slice { start: if from_end { 0 } else { n }, count: length-n } }
+    Slice { start: if from_end { length-n } else { 0 }, count: n }
+}
+
+priv fn reshape_array(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let expand = op == "EXPAND"
+    let wrap = op == "WRAPROWS" || op == "WRAPCOLS"
+    let take_rows = op == "TAKE" || op == "DROP"
+    count_args(args,if expand || wrap || take_rows { 2 } else { 1 },if expand { 4 } else if op == "TRANSPOSE" { 1 } else { 3 })?
+    let src = operand(mut sheet,args[0],depth)?
+    let w = src.area.width()
+    let h = src.area.height()
+    let values: Vec<Value> = []
+    if take_rows {
+        let drop = op == "DROP"
+        let rows = take_slice(h,int_at(mut sheet,args,1,if drop { 0 } else { h.to_i64() },depth)?,drop)
+        let cols = take_slice(w,int_at(mut sheet,args,2,if drop { 0 } else { w.to_i64() },depth)?,drop)
+        let _ = array_size(cols.count,rows.count)?
+        let sub = slice_operand(mut sheet,src,cols.start,rows.start,cols.count,rows.count,depth)?
+        return materialize(mut sheet,sub,depth)?
+    }
+    let size = array_size(w,h)?
+    if wrap || expand {
+        let pad = if expand { 3 } else { 2 }
+        let fill = if args.len() > pad { scalar(mut sheet,args[pad],depth)? } else { Value { error: "#N/A" } }
+        if fill.matrix != 0 { fail Fault { code: "#VALUE!" } }
+        let cols = w
+        let rows = h
+        if expand {
+            rows = positive(mut sheet,args,1,h.to_i64(),depth)?
+            cols = positive(mut sheet,args,2,w.to_i64(),depth)?
+            if rows < h || cols < w { fail Fault { code: "#VALUE!" } }
+        } else {
+            if w > 1 && h > 1 { fail Fault { code: "#VALUE!" } }
+            let span = positive(mut sheet,args,1,1,depth)?
+            let count = (size+span-1)/span
+            rows = if op == "WRAPROWS" { count } else { span }
+            cols = if op == "WRAPROWS" { span } else { count }
+        }
+        let n = array_size(cols,rows)?
+        for i in 0..n {
+            let y = i/cols
+            let x = i%cols
+            let j = if expand { y*w+x } else if op == "WRAPROWS" { i } else { x*rows+y }
+            if j>=size || (expand && x>=w) { values.push(fill.clone()) }
+            else { values.push(item(mut sheet,src,j,depth)) }
+        }
+        return matrix(mut sheet,cols,values)?
+    }
+    let ignore = int_at(mut sheet,args,1,0,depth)?
+    if ignore < 0 || ignore > 3 { fail Fault { code: "#VALUE!" } }
+    let across = op == "TRANSPOSE" || option_at(mut sheet,args,2,false,depth)?
+    for i in 0..size {
+        let v = item(mut sheet,src,if across { i%h*w+i/h } else { i },depth)
+        if (ignore == 1 || ignore == 3) && blank(v) { continue }
+        if ignore >= 2 && !v.error.is_empty() { continue }
+        values.push(v)
+    }
+    let out_w = if op == "TRANSPOSE" { h } else if op == "TOROW" { values.len() } else { 1 }
+    matrix(mut sheet,out_w,values)?
+}
+
+priv fn stack_array(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,1,255)?
+    let inputs: Vec<Operand> = []
+    let vertical = op == "VSTACK"
+    let w: u64 = 0
+    let h: u64 = 0
+    for arg in args {
+        let src = operand(mut sheet,arg,depth)?
+        w = if vertical { std.num.max(w,src.area.width()) } else { w+src.area.width() }
+        h = if vertical { h+src.area.height() } else { std.num.max(h,src.area.height()) }
+        inputs.push(src)
+    }
+    let n = array_size(w,h)?
+    let values: Vec<Value> = []
+    let start: u64 = 0
+    let slot: u64 = 0
+    for i in 0..n {
+        let x = i%w
+        let y = i/w
+        if !vertical && x==0 {
+            start = 0
+            slot = 0
+        }
+        let extent = if vertical { inputs[slot].area.height() } else { inputs[slot].area.width() }
+        if (if vertical { y } else { x }) >= start+extent {
+            start += extent
+            slot += 1
+        }
+        let col = if vertical { x } else { x-start }
+        let row = if vertical { y-start } else { y }
+        let width = inputs[slot].area.width()
+        if col>=width || row>=inputs[slot].area.height() { values.push(Value { error: "#N/A" }) }
+        else { values.push(item(mut sheet,inputs[slot],row*width+col,depth)) }
+    }
+    matrix(mut sheet,w,values)?
+}
+
+priv fn split_array(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,2,6)?
+    let input = text_at(mut sheet,args,0,depth)?
+    let sep = text_at(mut sheet,args,1,depth)?
+    let line = if args.len()>2 { text_at(mut sheet,args,2,depth)? } else { "" }
+    let skip_empty = option_at(mut sheet,args,3,false,depth)?
+    let mode = int_at(mut sheet,args,4,0,depth)?
+    let pad = if args.len()>5 { scalar(mut sheet,args[5],depth)? } else { Value { error: "#N/A" } }
+    if (sep.is_empty() && line.is_empty()) || pad.matrix>0 || mode<0 || mode>1 { fail Fault { code: "#VALUE!" } }
+    let text = input.clone()
+    let column_sep = sep.clone()
+    let row_sep = line.clone()
+    if mode==1 {
+        text = uppercase(input)
+        column_sep = uppercase(sep)
+        row_sep = uppercase(line)
+    }
+    let data: Vec<Value> = []
+    let widths: Vec<u64> = []
+    let width: u64 = 0
+    let start: u64 = 0
+    let pos: u64 = 0
+    let w: u64 = 0
+    while pos <= text.len() {
+        let end = pos == text.len()
+        let row = end || (!row_sep.is_empty() && pos+row_sep.len()<=text.len() && text[pos..pos+row_sep.len()] == row_sep)
+        let col = !column_sep.is_empty() && pos+column_sep.len()<=text.len() && text[pos..pos+column_sep.len()] == column_sep
+        if !row && !col {
+            pos += std.text.decode_char(text,pos).len
+            continue
+        }
+        if pos>start || !skip_empty {
+            data.push(string_value(input[start..pos].clone()))
+            w += 1
+            if data.len()>250000 { fail Fault { code: "#SIZE!" } }
+        }
+        if row {
+            if w>0 {
+                widths.push(w)
+                width = std.num.max(width,w)
+            }
+            w = 0
+        }
+        if end { break }
+        pos += if row { row_sep.len() } else { column_sep.len() }
+        start = pos
+    }
+    let _ = array_size(width,widths.len())?
+    if width*widths.len()==data.len() { return matrix(mut sheet,width,data)? }
+    let result: Vec<Value> = []
+    let j: u64 = 0
+    for count in widths {
+        for i in 0..width {
+            if i<count { result.push(data[j+i].clone()) }
+            else { result.push(pad.clone()) }
+        }
+        j += count
+    }
+    matrix(mut sheet,width,result)?
+}

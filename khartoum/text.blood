@@ -130,7 +130,33 @@ priv fn split_text(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Val
     string_value(input[pos+sep.len()..].clone())
 }
 
+priv fn narrow(input: str) -> str {
+    let wide = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜"
+    let voiced = "ガギグゲゴザジズゼゾダヂヅデドバビブベボヴパピプペポ"
+    let bases = "ｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾊﾋﾌﾍﾎｳﾊﾋﾌﾍﾎ"
+    let out = ""
+    let at: u64 = 0
+    while at<input.len() {
+        let ch = std.text.decode_char(input,at)
+        let s = input[at..at+ch.len].clone()
+        if ch.c>=65281 && ch.c<=65374 { out.push(std.text.from_scalar(ch.c-65248)) }
+        else if ch.c==12288 { out.push(" ") }
+        else if (try wide.find(s)) is .Ok(i) { out.push(std.text.from_scalar(65377+(i/3).to_u32())) }
+        else if (try voiced.find(s)) is .Ok(i) {
+            out.push(bases[i..i+3])
+            out.push(if i<63 { "ﾞ" } else { "ﾟ" })
+        } else { out.push(s) }
+        at += ch.len
+    }
+    out
+}
+
 priv fn text_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+    // Khartoum's English locale uses the single-byte behavior of the
+    // legacy B functions. Never split a UTF-8 character at a byte boundary.
+    if matches(" LEFTB RIGHTB MIDB REPLACEB FINDB SEARCHB LENB ",op) {
+        return text_function(mut sheet,op[..op.len()-1],args,depth)?
+    }
     if matches(" JOIN TEXTJOIN CONCAT CONCATENATE ", op) { return join_text(mut sheet, op, args, depth)? }
     if op == "FIND" || op == "SEARCH" { return text_search(mut sheet, op, args, depth)? }
     if op == "TEXTBEFORE" || op == "TEXTAFTER" { return split_text(mut sheet, op, args, depth)? }
@@ -145,7 +171,7 @@ priv fn text_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> 
     }
     let input = display(value)
     if op == "LEN" { return number(chars_count(input).to_f64()) }
-    if op == "LENB" { return number(input.len().to_f64()) }
+    if op == "ASC" { return limited_text(narrow(input))? }
     if op == "VALUE" {
         let cleaned = input.trim().replace(",", "").replace("$$", "")
         let percent = cleaned.ends_with("%")

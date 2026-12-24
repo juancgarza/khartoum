@@ -67,6 +67,10 @@ Keep Vault on loopback on a trusted machine. The SQL database, Redis, catalog an
 
 ## Development
 
+The worksheet uses Khartoum's Blood WebAssembly module for formula parsing, calculation, spills, conditional expressions and macro evaluation. `blood-model.js` provides typed cell access. `numeric.js` retains per-workbook arrays for Blood's compiled numeric programs. The JavaScript workbook layer handles view state and XLSX packaging.
+
+In the full checkout, `npm run test:numeric` compares compiled and general calculations. `npm run test:reference` checks typed outputs against a development-only oracle. The editable React archive excludes those checks and their oracle. Both the app and the source archive retain the MIT notice for the static function descriptions.
+
 React owns the workspace bar, command palette and worksheet tabs in `react/main.jsx`. The grid, calculations, macros and database workers use the same program as the offline workbook. `pack.cjs` assembles that program. `vite.config.mjs` embeds the production React module and license notices. React component changes use Vite during development. Classic worksheet source changes trigger a page reload.
 
 Install Chromium with `npx --no-install playwright-core install chromium` or set `CHROME` to a Chromium executable. Run `npm run build` then `npm run test:site` to exercise root and nested paths, a phone layout, autosave, the command palette, embedded SQL, standalone exports and the development server. In the full repository, `REACT_SITE=1 node suite.cjs demo workspace macros` also exercises the local service with React.
