@@ -1,0 +1,56 @@
+namespace film
+
+// The printed rows drive the 3D rig and the final compositor. The score
+// is 48 seconds long. Each numbered frame belongs to exactly one shot.
+priv fn cue(frame: u64, start: u64, span: u64) -> f32 {
+    motion.curve_window(timeline.frame_to_ns(frame,30),timeline.frame_to_ns(start,30),timeline.frame_to_ns(span,30),.Smoothstep)
+}
+
+priv fn snap(frame: u64, start: u64, span: u64) -> f32 {
+    motion.curve_window(timeline.frame_to_ns(frame,30),timeline.frame_to_ns(start,30),timeline.frame_to_ns(span,30),.CubicOut)
+}
+
+priv fn travel(frame: u64) -> f32 {
+    // Three detents, one full move on the switch, then a damped rebound.
+    if frame<120 { return cue(frame,107,12) }
+    let t = timeline.frame_to_ns(frame-120,30).to_f32()/1e9
+    motion.sample(motion.Spring { duration: 0.46, bounce: 0.18 },1.0,0.0,0.0,t).x
+}
+
+priv fn row(frame: u64, shot: u64, start: u64, end: u64) -> str {
+    let f = frame-start
+    let n = end-start
+    let progress = f.to_f32()/n.to_f32()
+    let drift = 0.30*progress + 0.70*cue(f,0,n)
+    let entrance = snap(f,0,16)
+    let exit = cue(f,n-8,8)
+    let step = snap(frame,14,4) + snap(frame,29,5) + snap(frame,45,5)
+    let press = travel(frame)
+    let flash = cue(frame,113,7)*(1.0-cue(frame,120,16))
+    let bar_a = snap(f,4,22)
+    let bar_b = snap(f,7,22)
+    let bar_c = snap(f,10,22)
+    let beat = 1.0-cue(frame%60,0,17)
+    "$frame $shot $f $n $progress $drift $entrance $exit $step $press $flash $bar_a $bar_b $bar_c $beat"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let cuts: Vec<u64> = [0,60,120,240,300,360,420,480,600,720,840,900,960,1080,1200,1320,1440]
+        for i in 0..cuts.len()-1 {
+            for frame in cuts[i]..cuts[i+1] {
+                let line = row(frame,i,cuts[i],cuts[i+1])
+                try { std.sys.Stdio.write_out("$line\n")? } catch { std.sys.IoError { .. } => { return 1 } }
+            }
+        }
+        0
+    }
+}
+
+test "frame boundaries and switch motion match the mix" {
+    assert timeline.frame_to_ns(1440,30)==timeline.ms(48000)
+    assert travel(100)==0.0
+    assert travel(119)==1.0
+    assert travel(150).abs()<0.001
+    assert snap(50,45,5)==1.0
+}

@@ -4,6 +4,8 @@ This folder is the JavaScript project. In the full repository it lives at `khart
 
 ## Cloudflare
 
+The public site also serves a [benchmark film and interactive comparison](https://khartoum.jcgarzar.workers.dev/benchmarks/). To preserve that page when updating the live Worker from the full Git checkout, use `sh launch/benchmark/release.sh short publish` from the repository root. The standalone worksheet commands and ZIP below publish only the application and replace other static assets on the selected Worker.
+
 **Publish from the dashboard.** For [Pages Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/), use `Khartoum-cloudflare-pages.zip` as downloaded. In the [Cloudflare dashboard](https://dash.cloudflare.com/), open **Workers & Pages → Create application**. In the Pages section choose **Get started → Drag and drop your files**. Pick a project name, upload the ZIP and select **Save and Deploy**. Open the resulting `pages.dev` address. On subsequent releases, create a deployment in that same project to keep the site's address and browser autosaves.
 
 **Deploy automatically from Git.** Choose [Pages Git integration](https://developers.cloudflare.com/pages/get-started/git-integration/) when creating the project. Switching a Direct Upload project to Git requires a new project. Commit the extracted React source ZIP to a repository, or use the complete checkout with the offline workbook included.

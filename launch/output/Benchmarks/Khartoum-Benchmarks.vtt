@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.000
+[Three clicks. A lone brass call.]
+A red knight presses Enter.
+
+00:00:04.000 --> 00:00:08.000
+[Strings rise] Khartoum. Horse Sheets in Blood.
+
+00:00:08.000 --> 00:00:12.000
+A Blood spreadsheet in WebAssembly.
+492 built-in function names.
+
+00:00:12.000 --> 00:00:14.000
+SpreadsheetBench Verified.
+400 files opened. 41,269 formulas.
+
+00:00:14.000 --> 00:00:16.000
+126 comparable workbooks.
+11,729 formula cells.
+
+00:00:16.000 --> 00:00:20.000
+Files matching every saved result.
+Khartoum 118, Calc 122,
+HyperFormula 87.
+
+00:00:20.000 --> 00:00:24.000
+Load, 85 files. Median of medians.
+Khartoum 0.498 ms, Calc 3.90 ms,
+HyperFormula 1.63 ms.
+
+00:00:24.000 --> 00:00:28.000
+Edit, 45 files. Median of medians.
+Khartoum 0.142 ms, Calc 0.917 ms,
+HyperFormula 0.170 ms.
+
+00:00:28.000 --> 00:00:30.000
+A seven-day school timetable. Add 1 to B2.
+
+00:00:30.000 --> 00:00:32.000
+121 results change. INDEX and MATCH.
+
+00:00:32.000 --> 00:00:36.000
+Timetable edit, median of 27 runs.
+Khartoum 28.71 ms, Calc 3.93 ms,
+HyperFormula 7.87 ms.
+
+00:00:36.000 --> 00:00:40.000
+Horse show, 2,155 formulas. Median load.
+Khartoum 64.51 ms, Calc 285.98 ms,
+HyperFormula 168.48 ms.
+
+00:00:40.000 --> 00:00:44.000
+[A red chess knight on the Enter key.]
+
+00:00:44.000 --> 00:00:48.000
+khartoum.jcgarzar.workers.dev
+[Music fades. A chess piece lands.]

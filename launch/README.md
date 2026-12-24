@@ -1,5 +1,7 @@
 # Khartoum / The recount
 
+See [400 workbooks](benchmark/README.md) for the 48-second benchmark film, its Blood timeline and the public measurements.
+
 A 24.8-second launch walkthrough, composed for 16:9 and 9:16 at 30 fps. The on-screen edits and results come from an isolated browser session on [Khartoum](https://khartoum.jcgarzar.workers.dev/). The film features sample data. The keys are a 3D title sequence.
 
 ## Rebuild

@@ -9,3 +9,7 @@ __pycache__/
 # Distribution archives duplicate the source and final cuts.
 /output/**/*.zip
 /output/**/*.partial.mp4
+/output/**/*.partial.wav
+/output/**/*.partial.mp3
+benchmark/motion/.blood/
+benchmark/motion/director

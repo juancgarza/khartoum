@@ -205,7 +205,8 @@ if(video){
   nav.className='jump';
   nav.setAttribute('aria-label','Jump to a measurement in the film');
   video.after(nav);
-  const scenes=[[16,'Matches','','agreement'],[20,'Load','','load'],[24,'Edit','','edit'],[32,'School','50916','edit'],[36,'Horses','35742','load']];
+  const scenes=[[16,'Matches','','agreement'],[20,'Load','','load'],[24,'Edit','','edit'],[32,'School','50916','edit'],[36,'Horses','35742','load']]
+    .map(([t,...rest])=>[t-Number(video.dataset.offset||0),...rest]);
   let active=null;
   function sync(scene){
     if(active===scene)return;
@@ -220,15 +221,51 @@ if(video){
     nav.children[scenes.indexOf(scene)].setAttribute('aria-current','time');
     $('time-'+scene[3]).classList.add('now');
   }
+  let buffered,request=0;
+  function metadata(){
+    if(video.readyState>=1)return Promise.resolve();
+    return new Promise((resolve,reject)=>{
+      const clear=()=>{video.removeEventListener('loadedmetadata',ready);video.removeEventListener('error',failed)};
+      const ready=()=>{clear();resolve()};
+      const failed=()=>{clear();reject(Error('No video'))};
+      video.addEventListener('loadedmetadata',ready);
+      video.addEventListener('error',failed);
+    });
+  }
+  async function jump(scene){
+    const id=++request;
+    video.pause();
+    sync(scene);
+    await metadata();
+    if(id!==request)return;
+    const time=scene[0];
+    // Static hosts can reply 200 to a byte-range request. Chromium then
+    // reports a zero seekable range and silently seeks back to the start.
+    // Fetch just the selected format once, only when seeking needs it.
+    if(video.dataset.offset!==undefined&&/^https?:/.test(video.currentSrc)&&
+        (!video.seekable.length||video.seekable.end(video.seekable.length-1)<time)){
+      if(!buffered)buffered=fetch(video.currentSrc,{mode:'same-origin'}).then(r=>{
+        if(!r.ok)throw Error('Video unavailable');
+        return r.blob();
+      }).then(blob=>URL.createObjectURL(blob));
+      const local=await buffered;
+      if(id!==request)return;
+      video.src=local;
+      await metadata();
+      if(id!==request)return;
+    }
+    video.currentTime=time;
+    sync(scene);
+    await video.play();
+  }
   scenes.forEach(scene=>{
     const [seconds,title]=scene,button=document.createElement('button');
     button.type='button';
     button.innerHTML=title+'<span>0:'+seconds+'</span>';
-    button.onclick=()=>{
-      video.currentTime=seconds;
-      sync(scene);
-      video.play().catch(()=>{});
-    };
+    button.onclick=()=>jump(scene).catch(()=>{
+      buffered=null;
+      if(active===scene)button.title='Use the player controls to resume this chapter.';
+    });
     nav.append(button);
   });
   const follow=()=>sync(scenes.find(([t])=>video.currentTime>=t&&video.currentTime<t+4)||null);
@@ -236,6 +273,7 @@ if(video){
   video.addEventListener('seeked',follow);
   video.addEventListener('play',follow);
   document.querySelectorAll('select').forEach(s=>s.addEventListener('change',()=>{
+    request++;
     video.pause();
     sync(null);
   }));

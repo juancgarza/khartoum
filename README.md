@@ -5,6 +5,7 @@
 | Start here | What opens |
 |---|---|
 | [Live worksheet](https://khartoum.jcgarzar.workers.dev/) | Open the React app on Cloudflare. Your data stays in this browser. |
+| [Watch the film and explore 400 workbooks](https://khartoum.jcgarzar.workers.dev/benchmarks/) | Compare Khartoum, LibreOffice Calc and HyperFormula. Download the data or follow a case from the film. |
 | [Khartoum.html](khartoum/Khartoum.html) | The offline workbook. Save the file and open it in a modern browser. Includes formulas, macros and embedded SQLite. |
 | [React and Vite](khartoum/web/README.md) | Install with `npm ci` in `khartoum/web`. Run `npm run dev` or deploy `dist/` after `npm run build`. |
 | [Cloudflare](khartoum/web/README.md#cloudflare) | Upload `Khartoum-cloudflare-pages.zip` to Pages or run `npm run deploy:cloudflare` for Workers Static Assets. Each browser keeps its own workbook. |
