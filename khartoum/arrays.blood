@@ -30,6 +30,7 @@ priv fn place_spill(mut sheet: Sheet,id: u64,root: Value) -> Value {
         let key = id + j/w*16384+j%w
         if sheet.cells.contains(key) || (sheet.spill_owners.get(key) ?? id) != id { return blocked }
     }
+    mark_row(mut sheet,id+(n/w-1)*16384)
     for j in 1..n {
         let key = id + j/w*16384+j%w
         if !sheet.new_spill && (sheet.prior_spills.get(key) ?? BAND_BASE)!=id { sheet.new_spill = true }

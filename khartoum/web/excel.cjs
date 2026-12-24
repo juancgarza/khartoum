@@ -13,6 +13,9 @@ require('./harness.cjs')('ExcelJS interoperability',async({p,assert,run,openFile
   a.getCell('B2').font={bold:true,name:'Georgia',size:16,italic:true};
   a.getCell('B2').border={bottom:{style:'medium',color:{argb:'FF198674'}}};
   a.getCell('B2').dataValidation={type:'decimal',operator:'greaterThan',formulae:[0]};
+  a.getCell('G2').dataValidation={type:'list',formulae:['"10000,1000"']};
+  a.getCell('H2').dataValidation={type:'list',formulae:['"TRUE,FALSE"']};
+  a.getCell('I2').dataValidation={type:'list',formulae:['"Say ""yes"",no"']};
   a.getCell('F2').value={text:'Details',hyperlink:'https://example.com/sales?year=2026&month=1'};
   a.getCell('A3').value='=9+1';
   a.getCell('B3').value='007';
@@ -33,6 +36,9 @@ require('./harness.cjs')('ExcelJS interoperability',async({p,assert,run,openFile
   assert.equal(tab.getCell('B2').font.name,'Georgia');
   assert.equal(tab.getCell('B2').border.bottom.style,'medium');
   assert.equal(tab.getCell('B2').dataValidation.operator,'greaterThan');
+  assert.deepEqual(tab.getCell('G2').dataValidation.formulae,['"10000,1000"']);
+  assert.deepEqual(tab.getCell('H2').dataValidation.formulae,['"TRUE,FALSE"']);
+  assert.deepEqual(tab.getCell('I2').dataValidation.formulae,['"Say ""yes"",no"']);
   assert.equal(tab.getCell('C3').value,'@SUM(A1...A2)');
   assert.equal(tab.getCell('D3').value,'Fish & chips <tag>');
   assert.equal(tab.getCell('A3').value,'=9+1');
@@ -44,6 +50,8 @@ require('./harness.cjs')('ExcelJS interoperability',async({p,assert,run,openFile
   assert.equal(typeof note==='string'?note:note.texts.map(r=>r.text).join(''),'Review account details');
   await openFile('Second.xlsx',saved);
   await p.waitForFunction(()=>book.name==='Second');
+  await run(()=>writeCells(()=>set(6,1,'1000')));
+  assert.equal(await run(()=>valueAt(6,1)),'1000');
   assert.deepEqual(await run(()=>[valueAt(3,1),valueAt(5,6),raw(5,6)]),['159','3','']);
   if(process.env.OPENPYXL){
     const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'kh-openpyxl-'));

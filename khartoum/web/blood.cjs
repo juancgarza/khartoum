@@ -35,6 +35,32 @@ require('./harness.cjs')('Blood workbook, graph updates and browser isolation',a
     return {partial,updated,reloaded};
   });
   assert.deepEqual(report,{partial:true,updated:['4','1001002','1001002','4'],reloaded:true});
+  // Whole-column reads must keep depending on blank rows beyond today's data.
+  // Change the distant row, then move a computed range endpoint and undo both.
+  assert.deepEqual(await run(()=>{
+    loadBook({name:'Ledger',index:0,sheets:[
+      sheet('Transactions',[['Hay','12'],['Fuel','7']]),
+      sheet('Summary',[[
+        '=SUMIFS(Transactions!B:B,Transactions!A:A,"Hay")',
+        '=COUNTBLANK(Transactions!A:A)',
+        '=VLOOKUP("Fuel",Transactions!A:B,2,FALSE)',
+        '=SUM(Transactions!B1:INDEX(Transactions!B1:B100,E1))','2'
+      ]])
+    ]});
+    const result=()=>[1,2,3,4].map(n=>model.getCell(1,1,n).text);
+    const stages=[result()];
+    writeCells(()=>{set(0,59,'Hay');set(1,59,'8')});
+    stages.push(result());
+    switchTo(1);
+    writeCells(()=>set(4,0,'60'));
+    stages.push(result());
+    historyStep(undo,redo);
+    stages.push(result());
+    historyStep(undo,redo);
+    stages.push(result());
+    return stages;
+  }),[['12','1048574','7','19'],['20','1048573','7','19'],['20','1048573','7','27'],
+    ['20','1048573','7','19'],['12','1048574','7','19']]);
   const numeric=await run(()=>{
     const rows=[['Units','Rate','Revenue','Total','Multiplier','Mean','Bounds']];
     for(let i=2;i<=301;i++)rows.push([String(i-1),'2','=A'+i+'*B'+i+'*$E$2']);

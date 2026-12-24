@@ -18,7 +18,7 @@ function loadModel() {
     'const maxCols=16384, maxRows=1048576, blockLimit=250000, book={sheets:[{name:"Data"}]};',
     ...scripts,
     'return {BloodWorkbook,runBloodWorkbook,bloodResults,supportedFunctions};'
-  ].join('\n'), ['engine'])(engine);
+  ].join('\n'), ['engine','Codec'])(engine,{SSF:require('ssf')});
   return {...api, engine, sha256:createHash('sha256').update(wasm).digest('hex')};
 }
 module.exports = {loadModel};

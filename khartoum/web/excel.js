@@ -169,6 +169,10 @@ function importValidation(s,xml,warnings){
         const options=f1.slice(1,-1).replaceAll('""','"').split(',');
         if(options.join(',').toUpperCase()==='TRUE,FALSE')item.kind='checkbox';
         else Object.assign(item,{kind:'list',options});
+      }else if(f1.includes(',')&&!/[!:()]/.test(f1)){
+        // Early Khartoum exports omitted formula quotes around literal lists.
+        if(f1.toUpperCase()==='TRUE,FALSE')item.kind='checkbox';
+        else Object.assign(item,{kind:'list',options:f1.split(',')});
       }else if(f1&&!f1.includes('('))Object.assign(item,{kind:'range',source:f1});
       else{warnings.add('formula-based validation');continue}
     }else if(['whole','decimal','date','textLength'].includes(type)&&numeric(f1)&&(!f2||numeric(f2))){

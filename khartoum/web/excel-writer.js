@@ -73,7 +73,8 @@ function excelStyles(){
   style(EMPTY_STYLE);
   return {doc,style,differential};
 }
-function excelString(text){
+// OOXML escaping is separate from quoting a literal in an Excel formula.
+function escapeExcelText(text){
   return text.replace(/_x[0-9a-f]{4}_/gi,m=>'_x005F_'+m.slice(1))
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,c=>'_x'+c.charCodeAt(0).toString(16).padStart(4,'0')+'_');
 }
@@ -111,11 +112,11 @@ function excelCacheCell(ctx,row,key,valuesOnly){
   const {type,text}=computed;
   if(type===2&&!formula){
     c.setAttribute('t','inlineStr');
-    const t=xmlChild(xmlChild(c,'is'),'t',{},excelString(text));
+    const t=xmlChild(xmlChild(c,'is'),'t',{},escapeExcelText(text));
     if(text!==text.trim())t.setAttributeNS('http://www.w3.org/XML/1998/namespace','xml:space','preserve');
   }else{
     if(type!==1)c.setAttribute('t',type===4?'b':type===16?'e':'str');
-    xmlChild(c,'v',{},type===4?(text==='TRUE'?1:0):type===2?excelString(text):text);
+    xmlChild(c,'v',{},type===4?(text==='TRUE'?1:0):type===2?escapeExcelText(text):text);
   }
 }
 function writeExcelSheet(ctx,valuesOnly){

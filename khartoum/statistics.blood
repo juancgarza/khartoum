@@ -49,15 +49,17 @@ priv fn summarize(op: str, s: Stats) -> Value fails { Fault } {
 
 priv fn sum_product(mut sheet: Sheet, args: Vec<str>, depth: u64) -> Value fails { Fault } {
     let inputs: Vec<Operand> = []
+    let limit: u64 = 0
     for arg in args {
         let src = operand(mut sheet, arg, depth)?
         if !inputs.is_empty() && (inputs[0].area.width() != src.area.width() || inputs[0].area.height() != src.area.height()) {
             fail Fault { code: "#VALUE!" }
         }
+        limit = std.num.max(limit, scan_size(sheet,src))
         inputs.push(src)
     }
     let total: f64 = 0.0
-    for i in 0..inputs[0].area.size() {
+    for i in 0..limit {
         let product: f64 = 1.0
         for src in inputs {
             let v = fetch(mut sheet, src, i, depth)?
@@ -106,7 +108,9 @@ priv fn stats_function(mut sheet: Sheet, requested: str, args: Vec<str>, depth: 
     let values: Vec<f64> = []
     for j in start..end {
         let src = operand(mut sheet, args[j], depth)?
-        for i in 0..src.area.size() {
+        let limit = scan_size(sheet,src)
+        stats.empty += src.area.size()-limit
+        for i in 0..limit {
             if requested == "SUBTOTAL" && src.range {
                 let raw = sheet.cells.get(src.area.key(i)) ?? ""
                 if uppercase(raw).starts_with("=SUBTOTAL(") { continue }

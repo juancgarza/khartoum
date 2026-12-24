@@ -129,14 +129,20 @@ function run() {
       hyperformula:{version:HyperFormula.version, samples:{}},
     }
   };
-  for (const [name, factory] of [['khartoum',s=>bloodAdapter(model,s)], ['hyperformula',hyperAdapter]]) {
+  const adapters={khartoum:s=>bloodAdapter(model,s),hyperformula:hyperAdapter};
+  report.order=(process.env.ENGINE_ORDER||'khartoum,hyperformula,calc').split(',');
+  assert.deepEqual([...report.order].sort(),['calc','hyperformula','khartoum']);
+  for (const name of report.order) {
+    if(name==='calc'){
+      console.error('LibreOffice Calc through UNO');
+      report.engines.calc=calc(request);
+      continue;
+    }
     for (const spec of request.workloads) {
       console.error(name, spec.id);
-      report.engines[name].samples[spec.id]=time(factory,spec,repeats,edits);
+      report.engines[name].samples[spec.id]=time(adapters[name],spec,repeats,edits);
     }
   }
-  console.error('LibreOffice Calc through UNO');
-  report.engines.calc = calc(request);
   for (const [name, engine] of Object.entries(report.engines)) {
     engine.summary = {};
     for (const {id:n} of request.workloads) {

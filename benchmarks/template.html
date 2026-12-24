@@ -2,12 +2,21 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Khartoum · Calculation times</title>
+<title>Khartoum · SpreadsheetBench workbook replay</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0 auto;max-width:900px;font:14px/1.45 var(--font-sans,system-ui,sans-serif);color:var(--foreground,CanvasText)}
 html{color-scheme:light dark}
 video{display:block;width:100%;aspect-ratio:16/9;border-radius:var(--radius,8px);background:#060203;margin-bottom:16px}
+.jump{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin:-6px 0 18px}
+.jump button{font:inherit;font-size:13px;cursor:pointer;padding:6px 2px;border-radius:var(--radius,7px);border:1px solid var(--border,#8887);color:inherit;background:transparent}
+.jump button span{font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted-foreground,GrayText);margin-left:7px}
+.jump button:is(:hover,:focus-visible){background:var(--secondary,#8883)}
+.jump button[aria-current],section.now{border-color:var(--destructive,#d53b3b)}
+.jump button[aria-current]{font-weight:620}
+section.now h3::before{content:"";background:var(--destructive,#d53b3b);width:6px;height:6px;border-radius:50%;align-self:center;margin-right:7px}
+section.now h3 small{margin-left:auto}
+@media(max-width:680px){.jump button span{display:block;margin:0}.jump button{font-size:11px;min-width:0}}
 nav{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 nav select{color:inherit;background:var(--card,Canvas);border:1px solid var(--border,#8887);border-radius:var(--radius,7px);font:inherit;font-size:13px;font-weight:550;padding:5px 8px;max-width:100%}
 nav select:focus-visible{outline:2px solid var(--ring,#da3829);outline-offset:3px}
@@ -27,47 +36,211 @@ h3 small{font-size:11px;font-weight:400;color:var(--muted-foreground,GrayText)}
 footer{font-size:12px;color:var(--muted-foreground,GrayText);border-top:1px solid var(--border,#8885);padding-top:8px}
 @media(max-width:530px){.unit{width:100%;margin:0}nav select{padding:5px 4px;font-size:12px}.row{grid-template-columns:100px 1fr 66px;gap:6px;font-size:12px}.row strong{font-size:11px}.formula{font-size:11px}}
 @media(prefers-reduced-motion:reduce){.bar{transition:none}}
+[hidden]{display:none!important}
+#source{margin:12px 0;font:13px/1.5 var(--font-sans,system-ui,sans-serif);color:inherit}
+#source.formula{font:12px/1.55 var(--font-mono,monospace)}
+select#case,select#file{max-width:min(100%,245px)}
+h3{gap:10px;align-items:baseline}
+h3 small{text-align:right}
+h3 b{font-weight:620}
+.import{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;border-top:1px solid var(--border,#8885);padding:12px 0}
+.import strong{font-size:22px;font-variant-numeric:tabular-nums;display:block;font-weight:580}
+.import span{font-size:12px;color:var(--muted-foreground,GrayText)}
+#note,h3 small,.import span{color:color-mix(in srgb,var(--muted-foreground,GrayText) 76%,var(--foreground,CanvasText))}
+@media(max-width:530px){nav select#file{max-width:100%;flex-basis:100%}}
+@media(max-width:530px){h3{font-size:13px}h3 small{max-width:46%}nav select{flex:1 1 auto;min-width:0}nav select#case{order:4;max-width:100%;flex-basis:100%}.import{gap:9px}.import strong{font-size:18px}.import span{font-size:11px}.row{height:26px;grid-template-columns:109px minmax(2px,1fr) 69px}}
 </style>
 <body>
 <!--FILM-->
 <nav aria-label="Benchmark settings">
-<select id="work" aria-label="Workload"><option value="numeric">Numeric</option><option value="conditional">Text + IF</option></select>
-<select id="size" aria-label="Row count"><option value="10000">10,000 rows</option><option value="1000">1,000 rows</option></select>
-<select id="metric" aria-label="Statistic"><option value="median">Median</option><option value="p95">95th percentile</option></select>
-<span class="unit">Milliseconds · Lower is faster</span>
+<select id="work" aria-label="Workload">
+  <option value="verified">SpreadsheetBench</option>
+  <option value="imports">XLSX imports</option>
+  <option value="numeric">Synthetic · Numeric</option>
+  <option value="conditional">Synthetic · Text + IF</option>
+</select>
+<select id="case" aria-label="Workbook"><option value="">All shared cases</option></select>
+<select id="file" aria-label="Imported XLSX" hidden><option value="">All 400 files</option></select>
+<select id="size" aria-label="Row count" hidden><option value="10000">10,000 rows</option><option value="1000">1,000 rows</option></select>
+<select id="metric" aria-label="Statistic"><option value="median">Median</option><option value="p95">95th percentile</option><option id="winner" value="fastest">Fastest per file</option></select>
 </nav>
-<p class="formula" id="source"></p>
+<p id="source"></p>
 <main id="plots" aria-live="polite"></main>
 <footer id="note"></footer>
 <script>
-const {workload,summary,labels,events,repeats,edits}=/*DATA*/;
+const {workload,summary,labels,events,repeats,edits,cases,imports:ledger,verified:v,realRepeats,retention}=/*DATA*/;
 const $=id=>document.getElementById(id);
+const fmt=n=>n.toLocaleString('en-US');
+const suffix=n=>n===1?'':'s';
+const ms=x=>x.toFixed(x<1?3:2)+' ms';
+const engines=Object.keys(labels);
+const sizes=document.createElement('optgroup'),individual=document.createElement('optgroup');
+sizes.label='By number of formulas';individual.label='Individual workbooks';
+for(const [key,g] of Object.entries(v.groups))sizes.append(new Option(g.label,key));
+for(const c of cases)individual.append(new Option('#'+c.id+' · '+(c.name||fmt(c.formulas)+' formula'+suffix(c.formulas)),c.id));
+$('case').append(sizes,individual);
+const reasons={noFormulas:'no formula cells',external:'external workbook parts',
+  volatileOrLinked:'volatile or linked expressions',structuredOrLinked:'structured or linked references',
+  arrayOrDataTable:'an array formula or data table',arrayConstant:'an array constant or semicolon',
+  unresolvableShared:'an unresolved shared formula',missingCache:'a missing saved result',date1904:'the 1904 date system',
+  specialLiteral:'a special literal',definedName:'user-defined names',sparseFootprint:'a large sparse area'};
+const divergent=document.createElement('optgroup'),remaining=document.createElement('optgroup');
+divergent.label='Khartoum differs from saved results';
+remaining.label='Other workbooks';
+for(const c of ledger){
+  const name=c.name||(c.excluded?'Import only':c.timed?'Timed':'Saved result differs');
+  const changed=c.matched&&c.matched.khartoum!==c.formulas;
+  (changed?divergent:remaining).append(new Option(c.id+' · '+(changed&&c.differences.length?c.differences.join(', '):name),c.id));
+}
+$('file').append(divergent,remaining);
+function bars(id,title,description,values,format=ms,largest=Math.max(...values)){
+  const section=document.createElement('section');
+  section.id='time-'+id;
+  const h=document.createElement('h3');
+  h.innerHTML='<b>'+title+'</b><small>'+description+'</small>';
+  section.append(h);
+  engines.forEach((k,i)=>{
+    const row=document.createElement('div');
+    row.className='row '+k;
+    row.innerHTML='<span>'+labels[k]+'</span><div class="track" aria-hidden="true"><div class="bar" style="width:'+(100*values[i]/largest)+'%"></div></div><strong>'+format(values[i])+'</strong>';
+    section.append(row);
+  });
+  $('plots').append(section);
+}
+function importRow(items){
+  const row=document.createElement('div');
+  row.className='import';
+  for(const [value,text] of items){
+    const cell=document.createElement('div');
+    cell.innerHTML='<strong>'+value+'</strong><span>'+text+'</span>';
+    row.append(cell);
+  }
+  $('plots').append(row);
+}
+function imports(){
+  const o=v.opened;
+  const c=ledger.find(r=>r.id===$('file').value);
+  if(c){
+    $('source').textContent='Case '+c.id+' · '+(c.name?c.name+' · ':'')+c.sheets+' sheet'+suffix(c.sheets)+' · '+fmt(c.formulas)+' formula'+suffix(c.formulas);
+    if(c.status!=='opened'){
+      $('note').textContent='The offline importer stopped at '+c.status+'.';
+      return;
+    }
+    importRow([[c.elapsed.toFixed(1)+' ms','One offline open'],[fmt(c.present),'Formulas imported'],[fmt(c.errors),'Formula errors']]);
+    if(c.matched)bars('cells','Saved values matched','Out of '+fmt(c.formulas)+' · Higher is better',
+      engines.map(e=>c.matched[e]),fmt,c.formulas);
+    const message=c.excluded?'Excluded from engine comparison because the workbook contains '+reasons[c.excluded]+'.':
+      'The offline import matched '+fmt(c.imported)+' saved results. The chart shows all three engines on the normalized input. '+
+      (c.timed?'This file is in the paired load test.':'This file did not meet the three-engine agreement requirement.');
+    const s=c.save;
+    const save=s.stage!=='complete'?'Save test stopped at '+s.stage+'.':
+      'After saving and reopening, '+(s.tabs?'sheet names and order stayed the same':'sheet names or order changed')+
+      (s.source?' and '+fmt(s.text)+' of '+fmt(s.source)+' formulas kept their position and text':'')+'.'+
+      (s.altered?' Replacing '+fmt(s.altered)+' saved answers with a marker left '+fmt(s.recomputed)+' calculated results unchanged.':'');
+    const functions=c.differences?.length?' Khartoum differences involve formulas containing '+c.differences.join(', ')+'.':'';
+    $('note').textContent=message+functions+' Khartoum recorded '+c.warnings+' import warning'+suffix(c.warnings)+'. '+save;
+    return;
+  }
+  $('source').textContent='Khartoum in Chromium · '+v.corpus.files+' original XLSX files · One offline page per file';
+  importRow([[o.files+' / '+v.corpus.files,'Opened with all tabs'],[o.elapsed.median.toFixed(1)+' ms','Median open time'],[o.elapsed.p95.toFixed(1)+' ms','95th percentile']]);
+  importRow([[o.matchedFiles+' / '+v.screened.files,'All checked formulas present and matching'],[fmt(o.matchedFormulas),'Matching results out of '+fmt(v.screened.formulas)],[o.withFormulaErrors,'Opened files with formula errors']]);
+  const r=retention;
+  importRow([[r.formulaLocations+' / '+r.attempted,'Files retaining tabs and formula positions after saving'],[fmt(r.unchangedFormulaText),'Unchanged formulas out of '+fmt(v.corpus.formulas)],[fmt(r.recomputed),'Stable results after replacing '+fmt(r.replacedCaches)+' saved answers']]);
+  $('note').textContent='Opening time covers decoding, calculation and layout. The save and reopen test and the separate cache check were untimed. Replacing saved answers with a marker tests whether Khartoum relies on them. A stable result can still be wrong. '+o.withWarnings+' files triggered import warnings.';
+}
+function real(stat){
+  const c=cases.find(x=>x.id===$('case').value);
+  const statName=stat==='median'?'Median':'95th percentile';
+  if(!c){
+    const g=v.groups[$('case').value]||v;
+    $('source').textContent=g===v?fmt(v.corpus.files)+' files · '+fmt(v.corpus.formulas)+' formulas · '+v.screened.files+' comparable':
+      g.label+' · '+g.screened.files+' comparable files · '+g.load.files+' loads · '+g.edit.files+' edits';
+    bars('agreement','All formula results match','Out of '+g.screened.files+' · Higher is better',engines.map(k=>g.coverage[k].files),String,g.screened.files);
+    for(const [op,title] of [['load','Load and calculate'],['edit','Change one input']]){
+      const n=g[op].files;
+      if(stat==='fastest')bars(op,title,'Files with the lowest median',engines.map(k=>g.fastest[op][k]),x=>x+' / '+n,n);
+      else bars(op,title,n+' files · Lower is faster',engines.map(k=>g.times[op][k][stat]));
+    }
+    const intro=stat==='fastest'?'Each file goes to the lowest of the three medians, '+realRepeats+' trials each. ':
+      statName+' of per-file medians, '+realRepeats+' trials each. ';
+    $('note').textContent=intro+'Median file size was '+g.load.medianFormulas+' formulas for loads and '+g.edit.medianFormulas+' for edits. '+
+      (g.edit.files<20?'In this small group the 95th percentile is the maximum. ':'')+
+      'Times include Calc’s UNO pipe and exclude file decoding and painting. This replay uses saved results, separate from the official SpreadsheetBench task score.';
+    return;
+  }
+  $('source').textContent=(c.name||'Case '+c.id)+' · '+fmt(c.sheets)+' sheet'+suffix(c.sheets)+' · '+fmt(c.cells)+' filled cells · '+fmt(c.formulas)+' formula'+suffix(c.formulas);
+  bars('load','Load and calculate','Lower is faster',engines.map(k=>c.times[k].load[stat]));
+  if(c.changed)bars('edit','Change one input',fmt(c.changed)+' result'+suffix(c.changed)+' changed',engines.map(k=>c.times[k].edit[stat]));
+  $('note').textContent='Case '+c.id+' · '+statName+' of '+realRepeats+' trials. All three engines matched all saved results. '+
+    (c.changed?'The edited results agree across engines and the reset restores the original values.':'This case had no qualifying numeric edit.')+
+    ' Times include Calc’s UNO pipe. Each chart has its own linear scale.';
+}
 function redraw(){
-  const key=$('work').value+'-'+$('size').value,stat=$('metric').value;
+  const work=$('work').value;
+  $('winner').hidden=work!=='verified'||cases.some(c=>c.id===$('case').value);
+  if($('winner').hidden&&$('metric').value==='fastest')$('metric').value='median';
+  const stat=$('metric').value;
+  const synthetic=work==='numeric'||work==='conditional';
+  $('case').hidden=work!=='verified';
+  $('file').hidden=work!=='imports';
+  $('size').hidden=!synthetic;
+  $('metric').hidden=work==='imports';
+  $('source').className=synthetic?'formula':'';
+  $('plots').replaceChildren();
+  if(work==='imports')return imports();
+  if(work==='verified')return real(stat);
+  const key=work+'-'+$('size').value;
   const spec=workload.find(w=>w.id===key);
   $('source').textContent='C1 '+spec.first[2]+'   ·   D1 '+spec.first[3];
-  const plots=$('plots');
-  plots.replaceChildren();
   for(const [event,title] of Object.entries(events)){
-    const section=document.createElement('section');
-    const h=document.createElement('h3');
     const tries=event==='load'?repeats:repeats*edits;
-    h.innerHTML=title+'<small>'+tries+' samples each</small>';
-    section.append(h);
-    const values=Object.keys(labels).map(k=>summary[k][key][event][stat]);
-    const largest=Math.max(...values);
-    Object.entries(labels).forEach(([k,name],i)=>{
-      const row=document.createElement('div');
-      row.className='row '+k;
-      row.innerHTML='<span>'+name+'</span><div class="track" aria-hidden="true"><div class="bar" style="width:'+(100*values[i]/largest)+'%"></div></div><strong>'+values[i].toFixed(2)+' ms</strong>';
-      section.append(row);
-    });
-    plots.append(section);
+    bars(event,title,tries+' samples each',engines.map(k=>summary[k][key][event][stat]),x=>x.toFixed(2)+' ms');
   }
-  $('note').textContent=spec.formulas.toLocaleString('en-US')+' formulas per sheet. Each chart has its own linear scale. Warm local APIs, including Calc’s UNO pipe. No file parsing or screen rendering. Every total was verified.';
+  $('note').textContent=fmt(spec.formulas)+' formulas per sheet. Lower is faster. Each chart has its own linear scale. Warm local APIs include Calc’s UNO pipe. The timers exclude file parsing and screen updates.';
+}
+redraw();
+const video=document.querySelector('video');
+if(video){
+  const nav=document.createElement('nav');
+  nav.className='jump';
+  nav.setAttribute('aria-label','Jump to a measurement in the film');
+  video.after(nav);
+  const scenes=[[16,'Matches','','agreement'],[20,'Load','','load'],[24,'Edit','','edit'],[32,'School','50916','edit'],[36,'Horses','35742','load']];
+  let active=null;
+  function sync(scene){
+    if(active===scene)return;
+    active=scene;
+    for(const b of nav.children)b.removeAttribute('aria-current');
+    document.querySelector('section.now')?.classList.remove('now');
+    if(!scene)return;
+    $('work').value='verified';
+    $('case').value=scene[2];
+    $('metric').value='median';
+    redraw();
+    nav.children[scenes.indexOf(scene)].setAttribute('aria-current','time');
+    $('time-'+scene[3]).classList.add('now');
+  }
+  scenes.forEach(scene=>{
+    const [seconds,title]=scene,button=document.createElement('button');
+    button.type='button';
+    button.innerHTML=title+'<span>0:'+seconds+'</span>';
+    button.onclick=()=>{
+      video.currentTime=seconds;
+      sync(scene);
+      video.play().catch(()=>{});
+    };
+    nav.append(button);
+  });
+  const follow=()=>sync(scenes.find(([t])=>video.currentTime>=t&&video.currentTime<t+4)||null);
+  video.addEventListener('timeupdate',()=>{if(!video.paused)follow()});
+  video.addEventListener('seeked',follow);
+  video.addEventListener('play',follow);
+  document.querySelectorAll('select').forEach(s=>s.addEventListener('change',()=>{
+    video.pause();
+    sync(null);
+  }));
 }
 document.querySelectorAll('select').forEach(s=>s.addEventListener('change',redraw));
-redraw();
 </script>
 </body>
 </html>

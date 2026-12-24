@@ -112,7 +112,17 @@ priv fn criteria_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64)
         i += 2
     }
     let stats = Stats {}
-    for pos in 0..target.area.size() {
+    let limit = scan_size(sheet,target)
+    for src in areas { limit = std.num.max(limit,scan_size(sheet,src)) }
+    // Beyond this common bound every argument is blank. Only a count
+    // can change, and only when every criterion also accepts a blank.
+    if count && limit < target.area.size() {
+        let accepts_blank = for rule in checks {
+            if !satisfies(rule,Value {}) { break false }
+        } else { true }
+        if accepts_blank { stats.n = target.area.size()-limit }
+    }
+    for pos in 0..limit {
         let hit = for j in 0..areas.len() {
             if !satisfies(checks[j], item(mut sheet,areas[j],pos,depth)) {
                 break false

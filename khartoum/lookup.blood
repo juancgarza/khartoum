@@ -19,6 +19,14 @@ priv fn ref_call(s: str) -> bool {
     at == s.len()
 }
 
+// In A1:INDEX(A1:A20,n), ':' combines two references. Evaluate the
+// endpoint for its address without reading its value or missing n.
+priv fn computed_end(sheet: Sheet, s: str) -> bool {
+    if !s.ends_with(")") { return false }
+    let sep = s.find(":") ?? { return false }
+    ref_call(s[sep+1..].trim()) && (try tab_region(sheet,s[..sep].trim())).is_ok()
+}
+
 // A reference-producing expression can feed another function without
 // reading any unselected values (especially important for INDEX and OFFSET).
 priv fn resolve_region(mut sheet: Sheet, arg: str, depth: u64) -> Region fails { Fault } {
@@ -28,6 +36,16 @@ priv fn resolve_region(mut sheet: Sheet, arg: str, depth: u64) -> Region fails {
         if slot > 0 && sheet.bindings[slot-1].source.range && sheet.bindings[slot-1].source.value.matrix==0 { return sheet.bindings[slot-1].source.area }
     }
     if !ref_call(arg) {
+        if computed_end(sheet,arg) {
+            let sep = arg.find(":") ?? { fail Fault { code: "#REF!" } }
+            let first = tab_region(sheet,arg[..sep].trim())?
+            let last = resolve_region(mut sheet,arg[sep+1..].trim(),depth+1)?
+            if first.top/TAB_ROWS != last.top/TAB_ROWS { fail Fault { code: "#REF!" } }
+            return Region {
+                left: std.num.min(first.left,last.left), right: std.num.max(first.right,last.right),
+                top: std.num.min(first.top,last.top), bottom: std.num.max(first.bottom,last.bottom),
+            }
+        }
         let body = named(sheet,uppercase(arg))
         if !body.is_empty() { return resolve_region(mut sheet,body,depth+1)? }
         return tab_region(sheet,arg)?
@@ -104,10 +122,20 @@ priv fn address_text(mut sheet: Sheet, args: Vec<str>, depth: u64) -> Value fail
     string_value(out)
 }
 
+// A lookup walks at most one axis and a size query reads no values. Both
+// can use full-column tables such as A:D without allocating the rectangle.
+priv fn lookup_source(mut sheet: Sheet, arg: str, depth: u64) -> Operand fails { Fault } {
+    if arg.contains(":") && (try tab_region(sheet,arg)) is .Ok(area) {
+        watch_region(mut sheet,area)
+        return Operand { range:true, area }
+    }
+    operand(mut sheet,arg,depth)?
+}
+
 priv fn lookup_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
     if op=="INDEX" {
         count_args(args,2,3)?
-        let src = operand(mut sheet,args[0],depth)?
+        let src = lookup_source(mut sheet,args[0],depth)?
         let row = int_at(mut sheet,args,1,0,depth)?
         let col = int_at(mut sheet,args,2,0,depth)?
         if args.len()==2 && src.area.height()==1 {
@@ -139,7 +167,7 @@ priv fn lookup_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -
             let index = if vertical { sheet.active / 16384 % TAB_ROWS } else { sheet.active % 16384 }
             return number((index + 1).to_f64())
         }
-        let area = if size { operand(mut sheet,args[0],depth)?.area } else { resolve_region(mut sheet, args[0], depth)? }
+        let area = if size { lookup_source(mut sheet,args[0],depth)?.area } else { resolve_region(mut sheet, args[0], depth)? }
         if size { return number((if vertical { area.height() } else { area.width() }).to_f64()) }
         return number((if vertical { area.top%TAB_ROWS+1 } else { area.left+1 }).to_f64())
     }
@@ -148,7 +176,7 @@ priv fn lookup_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -
     let old = op=="LOOKUP"
     count_args(args,if position || old { 2 } else { 3 },if op=="XLOOKUP" { 6 } else if op=="MATCH" || old { 3 } else { 4 })?
     let key = scalar(mut sheet,args[0],depth)?
-    let keys = operand(mut sheet,args[1],depth)?
+    let keys = lookup_source(mut sheet,args[1],depth)?
     let w = keys.area.width()
     let h = keys.area.height()
     let values = keys.clone()
@@ -183,7 +211,7 @@ priv fn lookup_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -
             else { search = -1 }
         } else {
             if !position {
-                values = operand(mut sheet,args[2],depth)?
+                values = lookup_source(mut sheet,args[2],depth)?
                 if (vertical && values.area.height()!=h) || (!vertical && values.area.width()!=w) { fail Fault { code: "#VALUE!" } }
             }
             let i: u64 = if position { 2 } else { 4 }
@@ -196,8 +224,13 @@ priv fn lookup_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -
     let count = if vertical { h } else { w }
     let index = count
     let best = Value {}
-    for j in 0..count {
-        let i = if search<0 { count-j-1 } else { j }
+    // If the empty suffix can match, evaluate its first (or last for
+    // reverse searches) representative at the original sheet position.
+    let used = if vertical { populated_rows(sheet,keys) } else { count }
+    let steps = std.num.min(count,used+1)
+    for j in 0..steps {
+        let i = if search<0 { steps-j-1 } else { j }
+        if i==used && search<0 { i = count-1 }
         let candidate = item(mut sheet,keys,if vertical { i*w } else { i },depth)
         if !candidate.error.is_empty() { continue }
         let c = compare(candidate,key)

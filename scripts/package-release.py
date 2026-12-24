@@ -47,8 +47,13 @@ PROJECT = COMMON + SITE_FILES + [
     "scripts/check-statistics.py",
     *("benchmarks/" + name for name in (
         "README.md", ".gitignore", "package.json", "package-lock.json",
-        "run.cjs", "calc.py", "report.cjs", "template.html", "report.html",
-        "results/engines.json", "results/browser.json"
+        "run.cjs", "calc.py", "report.cjs", "docs.cjs", "template.html", "report.html",
+        "results/engines.json", "results/browser.json", "results/verified.json",
+        "workbook.cjs", "Khartoum-Benchmarks.xlsx", "Khartoum-Benchmarks.khartoum",
+        "real/README.md", "real/prepare.py", "real/office.py", "real/common.cjs", "real/node.cjs",
+        "real/open.cjs", "real/summary.cjs", "real/qualify.cjs", "real/round.sh", "real/combine.cjs",
+        "real/aggregate.cjs", "real/check.cjs", "real/retention.cjs", "real/check-retention.cjs",
+        "results/retention.json", "real/audit-workbook.py"
     )),
     "dusk/aurora.png", "khartoum/khartoum", "vault/vault", "vault/package.lock", "khartoum/package.lock",
     "vault/smoke.py", "vault/demo.sh", "vault/test.sh", "vault/build-browser.sh",

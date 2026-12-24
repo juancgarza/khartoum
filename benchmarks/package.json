@@ -4,7 +4,10 @@
   "private": true,
   "description": "Local comparison harness, separate from the Khartoum application runtime",
   "scripts": {
-    "bench": "node run.cjs"
+    "bench": "node run.cjs",
+    "test": "node real/check.cjs && node real/check-retention.cjs && node report.cjs && node docs.cjs",
+    "docs": "node docs.cjs --write",
+    "workbook": "node workbook.cjs"
   },
   "devDependencies": {
     "hyperformula": "3.5.0"

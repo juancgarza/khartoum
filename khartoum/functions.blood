@@ -112,7 +112,7 @@ priv fn logic_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) ->
         let found = false
         for arg in args {
             let src = operand(mut sheet, arg, depth)?
-            for i in 0..src.area.size() {
+            for i in 0..scan_size(sheet,src) {
                 let v = fetch(mut sheet, src, i, depth)?
                 if src.range && (blank(v) || v.string) { continue }
                 let positive = truth(v)?

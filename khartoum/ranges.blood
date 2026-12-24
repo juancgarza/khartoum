@@ -41,6 +41,20 @@ priv struct Operand {
     value: Value = Value {},
 }
 
+// Watch the original rectangle even when an aggregate can account for
+// its empty tail in constant time. A later edit may extend the used rows.
+priv fn populated_rows(sheet: Sheet, src: Operand) -> u64 {
+    if !src.range || src.value.matrix>0 { return src.area.height() }
+    let top = src.area.top%TAB_ROWS
+    let end = if sheet.tabs.is_empty() { sheet.rows } else { sheet.tab_rows[src.area.top/TAB_ROWS] }
+    if end<=top { return 0 }
+    std.num.min(src.area.height(),end-top)
+}
+
+priv fn scan_size(sheet: Sheet, src: Operand) -> u64 {
+    populated_rows(sheet,src)*src.area.width()
+}
+
 
 priv fn watch_region(mut sheet: Sheet, area: Region) {
     watch(mut sheet, area.key(0), area.key(area.size() - 1))
@@ -51,7 +65,7 @@ priv fn operand(mut sheet: Sheet, arg: str, depth: u64) -> Operand fails { Fault
         let slot = bound_name(sheet,uppercase(arg))
         if slot > 0 && sheet.bindings[slot-1].body.is_empty() { return sheet.bindings[slot-1].source.clone() }
     }
-    if ref_call(arg) {
+    if ref_call(arg) || computed_end(sheet,arg) {
         let addr = resolve_region(mut sheet, arg, depth)?
         if addr.size() > 1048576 { fail Fault { code: "#SIZE!" } }
         watch_region(mut sheet, addr)

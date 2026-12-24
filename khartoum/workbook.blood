@@ -8,6 +8,13 @@ priv struct Definition { name: str, tab: u64, formula: str }
 priv struct Query { id: u64, formula: str }
 priv struct Matrix { width: u64, data: Vec<Value> }
 
+// A high-water mark for range iteration. Replays can leave it high but
+// never low. Both cached inputs and spill children occupy real rows.
+priv fn mark_row(mut s: Sheet, id: u64) {
+    let tab = id/TAB_SIZE
+    s.tab_rows[tab] = std.num.max(s.tab_rows[tab], id%TAB_SIZE/16384+1)
+}
+
 priv fn current_tab(s: Sheet) -> u64 {
     if s.active == BAND_BASE { 0 } else { s.active / TAB_SIZE }
 }
@@ -135,11 +142,13 @@ priv fn calculate_book(text: str, now: f64) -> str fails { Fault } {
         if field == "T" {
             if sheet.tabs.len() >= 128 || raw.is_empty() { fail invalid }
             sheet.tabs.push(uppercase(raw))
+            sheet.tab_rows.push(0)
         } else if field=="P" {
             sheet.trace = true
         } else if field.starts_with("C") {
             let id = std.num.parse_u64(field[1..]) ?? { fail invalid }
             if id/TAB_SIZE>=sheet.tabs.len() || sheet.cells.contains(id) || sheet.cache.contains(id) { fail invalid }
+            mark_row(mut sheet,id)
             sheet.cache.insert(id,cached_scalar(raw)?)
         } else if field.starts_with("Q") {
             let id = std.num.parse_u64(field[1..]) ?? { fail invalid }
@@ -153,6 +162,7 @@ priv fn calculate_book(text: str, now: f64) -> str fails { Fault } {
         } else {
             let id = std.num.parse_u64(field) ?? { fail invalid }
             if id / TAB_SIZE >= sheet.tabs.len() || sheet.cells.contains(id) || sheet.cache.contains(id) { fail invalid }
+            mark_row(mut sheet,id)
             sheet.cells.insert(id, move raw)
             ids.push(id)
         }

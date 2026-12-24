@@ -12,6 +12,7 @@ pub struct Sheet {
     priv new_spill: bool = false,
     priv active: u64 = 2199023255552,
     priv tabs: Vec<str> = [],
+    priv tab_rows: Vec<u64> = [],
     priv names: Vec<Definition> = [],
     priv arrays: Vec<Matrix> = [],
     priv allocated: u64 = 0,
