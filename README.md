@@ -8,7 +8,7 @@
 | [Watch the film and explore 400 workbooks](https://khartoum.jcgarzar.workers.dev/benchmarks/) | Compare Khartoum, LibreOffice Calc and HyperFormula. Download the data or follow a case from the film. |
 | [Khartoum.html](khartoum/Khartoum.html) | The offline workbook. Save the file and open it in a modern browser. Includes formulas, macros and embedded SQLite. |
 | [React and Vite](khartoum/web/README.md) | Install with `npm ci` in `khartoum/web`. Run `npm run dev` or deploy `dist/` after `npm run build`. |
-| [Cloudflare](khartoum/web/README.md#cloudflare) | Upload `Khartoum-cloudflare-pages.zip` to Pages or run `npm run deploy:cloudflare` for Workers Static Assets. Each browser keeps its own workbook. |
+| [Cloudflare](khartoum/web/README.md#cloudflare) | From the full Git checkout, run `sh launch/benchmark/release.sh both publish` to deploy the worksheet, films and results. The Pages ZIP and `npm run deploy:cloudflare` publish the worksheet alone. |
 | `./launch.sh --react --demo` | The React interface connected to local Vault. The Linux archive includes the build. |
 | `./launch.sh --demo` | The connected app with a sample database, three buckets, a versioned budget, saved queries and Redis events. |
 | `./launch.sh` | A separate persistent store for your own work. |
@@ -70,4 +70,4 @@ The terminal and the browser share a formula engine written in Blood. The browse
 
 Khartoum opened 400 XLSX files from SpreadsheetBench Verified in offline Chromium. The median open time was 105 ms. It matched every saved result in 118 of 126 comparable files. The [interactive report](benchmarks/report.html) includes all 400 import checks, 85 shared load tests and 45 edits. The [Excel workbook](benchmarks/Khartoum-Benchmarks.xlsx) recalculates the summaries from the original timings.
 
-See the [measurement protocol and results](benchmarks/README.md) for LibreOffice Calc, HyperFormula and Khartoum. The [benchmark film](launch/output/Benchmarks/Khartoum-Benchmarks.mp4) uses the same measurements. [Rebuild the film](launch/benchmark/README.md).
+See the [measurement protocol and results](benchmarks/README.md) for LibreOffice Calc, HyperFormula and Khartoum. The [benchmark film](launch/output/Benchmarks/Khartoum-Benchmarks.mp4) uses the same measurements. Watch the [portrait cut](launch/output/Benchmarks/Khartoum-Benchmarks-Vertical.mp4) or [rebuild the film](launch/benchmark/README.md).

@@ -2,7 +2,7 @@
 
 [Watch and inspect the results](https://khartoum.jcgarzar.workers.dev/benchmarks/) · [36-second short film](../output/Benchmarks/Khartoum-Benchmarks-Short.mp4) · [Short captions](../output/Benchmarks/Khartoum-Benchmarks-Short.vtt) · [Soundtrack](../output/Benchmarks/Khartoum-Nocturne.mp3)
 
-A 48-second film built around real Excel forum workbooks. A school timetable changes 121 results when one input changes. A show organizer calculates aggregate awards across multiple classes in an actual horse show. The [wide cut](../output/Benchmarks/Khartoum-Benchmarks.mp4) runs at 30 fps with the same [English captions](../output/Benchmarks/Khartoum-Benchmarks.vtt). The [wide cover](../output/Benchmarks/Khartoum-Benchmarks-cover.png) and [portrait cover](../output/Benchmarks/Khartoum-Benchmarks-Vertical-cover.png) are made from the closing shot.
+A 48-second film built around real Excel forum workbooks. A school timetable changes 121 results when one input changes. A show organizer calculates aggregate awards across multiple classes in an actual horse show. The [wide cut](../output/Benchmarks/Khartoum-Benchmarks.mp4) and [portrait cut](../output/Benchmarks/Khartoum-Benchmarks-Vertical.mp4) each run at 30 fps with the same [English captions](../output/Benchmarks/Khartoum-Benchmarks.vtt). The [wide cover](../output/Benchmarks/Khartoum-Benchmarks-cover.png) and [portrait cover](../output/Benchmarks/Khartoum-Benchmarks-Vertical-cover.png) are made from the closing shot.
 
 [Kit Langton’s launch](https://x.com/kitlangton/status/2135472599459320165) inspired the shift from a miniature scene to luminous type and animated benchmarks. The instrument, mechanical key, knight, water, charts, application captures and instrumental score were made for Khartoum.
 

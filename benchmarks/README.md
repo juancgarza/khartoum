@@ -2,7 +2,7 @@
 
 [Watch and explore on Cloudflare](https://khartoum.jcgarzar.workers.dev/benchmarks/)
 
-[Interactive charts](report.html) · [Workbook](Khartoum-Benchmarks.khartoum) · [Excel export](Khartoum-Benchmarks.xlsx) · [48-second film](../launch/output/Benchmarks/Khartoum-Benchmarks.mp4)
+[Interactive charts](report.html) · [Workbook](Khartoum-Benchmarks.khartoum) · [Excel export](Khartoum-Benchmarks.xlsx) · [48-second film](../launch/output/Benchmarks/Khartoum-Benchmarks.mp4) · [Portrait](../launch/output/Benchmarks/Khartoum-Benchmarks-Vertical.mp4)
 
 ## 400 workbooks from real Excel questions
 
