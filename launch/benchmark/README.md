@@ -2,11 +2,13 @@
 
 [Watch and inspect the results](https://khartoum.jcgarzar.workers.dev/benchmarks/) · [36-second short film](../output/Benchmarks/Khartoum-Benchmarks-Short.mp4) · [Short captions](../output/Benchmarks/Khartoum-Benchmarks-Short.vtt) · [Soundtrack](../output/Benchmarks/Khartoum-Nocturne.mp3)
 
-A 48-second film built around real Excel forum workbooks. A school timetable changes 121 results when one input changes. A show organizer calculates aggregate awards across multiple classes in an actual horse show. The full-length renders use two aspect ratios. They run at 30 fps with the same [English captions](../output/Benchmarks/Khartoum-Benchmarks.vtt). The [wide cover](../output/Benchmarks/Khartoum-Benchmarks-cover.png) and [portrait cover](../output/Benchmarks/Khartoum-Benchmarks-Vertical-cover.png) are made from the closing shot.
+A 48-second film built around real Excel forum workbooks. A school timetable changes 121 results when one input changes. A show organizer calculates aggregate awards across multiple classes in an actual horse show. The [wide cut](../output/Benchmarks/Khartoum-Benchmarks.mp4) runs at 30 fps with the same [English captions](../output/Benchmarks/Khartoum-Benchmarks.vtt). The [wide cover](../output/Benchmarks/Khartoum-Benchmarks-cover.png) and [portrait cover](../output/Benchmarks/Khartoum-Benchmarks-Vertical-cover.png) are made from the closing shot.
 
 [Kit Langton’s launch](https://x.com/kitlangton/status/2135472599459320165) inspired the shift from a miniature scene to luminous type and animated benchmarks. The instrument, mechanical key, knight, water, charts, application captures and instrumental score were made for Khartoum.
 
 ## Reading the film
+
+The [X draft](../output/Benchmarks/Launch-post.txt) highlights one load test. Its [optional first reply](../output/Benchmarks/Launch-reply.txt) links to the [horse show](https://khartoum.jcgarzar.workers.dev/benchmarks/#case-35742) and a [school timetable edit](https://khartoum.jcgarzar.workers.dev/benchmarks/#case-50916) where Calc was faster. Share any case with `#case-` followed by the case ID. For files excluded from timing, the link opens the import and save record.
 
 The [SRT file](../output/Benchmarks/Khartoum-Benchmarks.srt) is ready for video editors and caption uploads. Both aspect ratios share the same timing. The offline player embeds the WebVTT version.
 

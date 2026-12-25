@@ -11,6 +11,16 @@ const temp=resolve(process.argv[2]);
 process.chdir(temp);
 const release=join(temp,'dist-cloudflare');
 const names=await readdir(join(release,'benchmarks'));
+const results=JSON.parse(await readFile(join(release,'benchmarks','verified.json'),'utf8'));
+function times(id,operation){
+  const row=results.cases.find(c=>c.id===id);
+  return ['khartoum','calc','hyperformula'].map(engine=>{
+    const values=row.times[engine][operation].slice().sort((a,b)=>a-b);
+    const middle=Math.floor(values.length/2);
+    const median=values.length%2?values[middle]:(values[middle-1]+values[middle])/2;
+    return median.toFixed(median<1?3:2)+' ms';
+  });
+}
 const browser=await chromium.launch({executablePath:process.env.CHROME});
 try{
   await withCloudflare('Workers',temp,async url=>{
@@ -25,6 +35,10 @@ try{
     for(const file of names.filter(f=>f!=='index.html')){
       const response=await fetch(start+file);
       assert.equal(response.status,200,file);
+      if(file.endsWith('.khartoum')){
+        assert.match(response.headers.get('content-type')||'',/^application\/octet-stream/);
+        assert.match(response.headers.get('content-disposition')||'',/^attachment/);
+      }
       assert.equal(Buffer.compare(Buffer.from(await response.arrayBuffer()),await readFile(join(release,'benchmarks',file))),0,file);
     }
     for(const width of [1032,360]){
@@ -36,6 +50,17 @@ try{
       await page.goto(start);
       await page.waitForFunction(()=>document.querySelectorAll('.row').length===9&&document.querySelector('video')?.readyState>=1);
       await page.evaluate(()=>document.fonts.ready);
+      const card=await page.evaluate(async()=>{
+        const tag=name=>document.querySelector('meta[name="twitter:'+name+'"]').content;
+        const image=new Image();
+        image.src='cover.jpg';
+        await image.decode();
+        return [tag('card'),tag('image'),tag('image:alt'),image.naturalWidth,image.naturalHeight];
+      });
+      assert.equal(card[0],'summary_large_image');
+      assert.equal(card[1],'https://khartoum.jcgarzar.workers.dev/benchmarks/cover.jpg');
+      assert.match(card[2],/chess knight/);
+      assert.deepEqual(card.slice(3),[1280,720]);
       if(process.env.KH_SITE_PROOF)await page.screenshot({path:process.env.KH_SITE_PROOF+'-'+width+'.png',fullPage:true});
       const offset=await page.evaluate(()=>{
         const v=document.querySelector('video');
@@ -72,6 +97,25 @@ try{
       assert.equal(await page.locator('#file option').count(),401);
       await page.locator('#file').selectOption('35739');
       assert.match(await page.locator('#note').textContent(),/TIME/);
+      const horses=page.locator('.lede a[href="#case-35742"]');
+      await horses.click();
+      await page.waitForFunction(()=>document.querySelector('#case').value==='35742');
+      assert.deepEqual(await page.locator('#time-load strong').allTextContents(),times('35742','load'));
+      assert.equal((await playback()).paused,true);
+      await page.locator('#case').selectOption('50916');
+      await horses.click();
+      assert.equal(await page.locator('#case').inputValue(),'35742');
+      await page.locator('.lede a[href="#case-50916"]').click();
+      await page.waitForFunction(()=>document.querySelector('#case').value==='50916');
+      assert.deepEqual(await page.locator('#time-edit strong').allTextContents(),times('50916','edit'));
+      await page.goto(start+'#case-35739');
+      await page.waitForFunction(()=>document.querySelector('#work').value==='imports');
+      assert.equal(await page.locator('#file').inputValue(),'35739');
+      await page.goto(start+'#case-35742');
+      await page.reload();
+      assert.equal(await page.locator('#case').inputValue(),'35742');
+      assert.equal((await playback()).paused,true);
+      assert(await page.locator('#time-load').evaluate(el=>el.getBoundingClientRect().top<innerHeight));
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       await page.getByRole('link',{name:/Open worksheet/}).click();
       await page.waitForFunction(()=>window.khartoumReady);

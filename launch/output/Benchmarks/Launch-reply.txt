@@ -1,0 +1,11 @@
+horse show, 2,155 formulas. median load + calc over 27 runs
+
+Khartoum 64.51 ms
+HyperFormula 168.48 ms
+LibreOffice Calc 285.98 ms
+
+Calc includes local UNO calls.
+https://khartoum.jcgarzar.workers.dev/benchmarks/#case-35742
+
+one school timetable edit? Calc smoked me. 3.93 ms vs 28.71 ms
+https://khartoum.jcgarzar.workers.dev/benchmarks/#case-50916

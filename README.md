@@ -70,4 +70,4 @@ The terminal and the browser share a formula engine written in Blood. The browse
 
 Khartoum opened 400 XLSX files from SpreadsheetBench Verified in offline Chromium. The median open time was 105 ms. It matched every saved result in 118 of 126 comparable files. The [interactive report](benchmarks/report.html) includes all 400 import checks, 85 shared load tests and 45 edits. The [Excel workbook](benchmarks/Khartoum-Benchmarks.xlsx) recalculates the summaries from the original timings.
 
-See the [measurement protocol and results](benchmarks/README.md) for LibreOffice Calc, HyperFormula and Khartoum.
+See the [measurement protocol and results](benchmarks/README.md) for LibreOffice Calc, HyperFormula and Khartoum. The [benchmark film](launch/output/Benchmarks/Khartoum-Benchmarks.mp4) uses the same measurements. [Rebuild the film](launch/benchmark/README.md).

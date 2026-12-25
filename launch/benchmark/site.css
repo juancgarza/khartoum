@@ -28,6 +28,7 @@ video{border:1px solid #2d2325;border-radius:8px;background:#060303}
 h1{font:clamp(33px,5.2vw,50px)/1.12 Anton;margin:36px 0 12px;letter-spacing:-.015em}
 .lede{margin:0 0 22px;color:#c1b8b8;max-width:75ch;font-size:15px;line-height:1.6}
 .lede b{color:var(--foreground)}
+#settings{scroll-margin-top:18px}
 nav select{padding:8px 10px;cursor:pointer;font-size:14px}
 #source{color:#e5dcdd;margin:16px 0;font:13px/1.5 Mono}
 section{padding:16px 0}

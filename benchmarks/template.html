@@ -52,7 +52,7 @@ h3 b{font-weight:620}
 </style>
 <body>
 <!--FILM-->
-<nav aria-label="Benchmark settings">
+<nav id="settings" aria-label="Benchmark settings">
 <select id="work" aria-label="Workload">
   <option value="verified">SpreadsheetBench</option>
   <option value="imports">XLSX imports</option>
@@ -244,7 +244,9 @@ if(video){
     // Fetch just the selected format once, only when seeking needs it.
     if(video.dataset.offset!==undefined&&/^https?:/.test(video.currentSrc)&&
         (!video.seekable.length||video.seekable.end(video.seekable.length-1)<time)){
-      if(!buffered)buffered=fetch(video.currentSrc,{mode:'same-origin'}).then(r=>{
+      // Bypass the media element's partially filled cache entry. A paused
+      // preload may otherwise hold the full-file fetch open indefinitely.
+      if(!buffered)buffered=fetch(video.currentSrc,{mode:'same-origin',cache:'no-store'}).then(r=>{
         if(!r.ok)throw Error('Video unavailable');
         return r.blob();
       }).then(blob=>URL.createObjectURL(blob));
@@ -279,6 +281,24 @@ if(video){
   }));
 }
 document.querySelectorAll('select').forEach(s=>s.addEventListener('change',redraw));
+// A shared case opens its measurements without starting playback. Workbooks
+// excluded from timing still have a public import and save record.
+function openCaseLink(){
+  const item=ledger.find(c=>location.hash==='#case-'+c.id);
+  if(!item)return;
+  $('metric').value='median';
+  $('work').value=item.timed?'verified':'imports';
+  $(item.timed?'case':'file').value=item.id;
+  $('work').dispatchEvent(new Event('change'));
+  $('settings').scrollIntoView({block:'start'});
+}
+addEventListener('hashchange',openCaseLink);
+// Following the same link after manually selecting another case produces
+// no hashchange, so handle that click explicitly.
+for(const link of document.querySelectorAll('a[href^="#case-"]')){
+  link.addEventListener('click',()=>{if(link.hash===location.hash)openCaseLink()});
+}
+openCaseLink();
 </script>
 </body>
 </html>
