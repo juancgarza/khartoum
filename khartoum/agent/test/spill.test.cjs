@@ -101,3 +101,24 @@ test('Space suggestions stay on one tab, respect hidden and annotated cells and 
   assert.equal(inspect(sample({rows:[['=SEQUENCE(5,4)'],['note']]}),address,args).space,'Sales!F1:I5');
   assert(!('space' in inspect(sample({rows:[['=SEQUENCE(2)']],merges:[]}),address,args)));
 });
+
+test('A three-column result off the grid keeps its shape without enumerating or suggesting cells',()=>{
+  const data=sample({rows:[['=Other!H:J'],[],['','=SUMPRODUCT(Other!A:A=Other!A1)*Other!H:J','','=B3']],merges:[]});
+  const s=open(data,{formulas:true,tools:[tool,'read_range']});
+  assert.equal(s.call('read_range',{range:'Sales!B3'}).cells[0].value,'#SPILL!');
+  const edge=s.call(tool,{address:'Sales!B3',suggestSpace:true});
+  assert.equal(edge.state,'edge');assert.equal(edge.total,0);assert.equal(edge.space,null);
+  assert.deepEqual([edge.overflowRows,edge.overflowColumns],[2,0]);
+  assert.match(edge.note,/2 rows past the worksheet edge/);assert.match(edge.note,/250,000-cell/);
+  assert.deepEqual([edge.rows,edge.columns,edge.cells],[1048576,3,3145728]);
+  assert(!('range' in edge));
+  const capacity=s.call(tool,{address:'Sales!A1'});
+  assert.equal(capacity.state,'capacity');assert.equal(capacity.range,'Sales!A1:C1048576');
+  assert.equal(s.call(tool,{address:'Sales!D3'}).state,'unknown');
+  const inquiry=open(data,{formulas:true,tools:[tool,'trace_issues','investigate','check_links']})
+    .call('investigate',{address:'Sales!B3'});
+  const spill=inquiry.trail.find(step=>step.action==='spill').result;
+  assert.equal(inquiry.lead,'spill');
+  assert.deepEqual([spill.origin,spill.overflowRows,spill.overflowColumns],['Sales!B3',2,0]);
+  assert.equal(spill.note,edge.note);
+});

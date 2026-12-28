@@ -370,3 +370,20 @@ test "FREQUENCY resolves both inputs before scanning cells and distinguishes a u
     assert group_grid(mut s,"FREQUENCY((A1:A2,A4),B3)")?=="0\n3"
     assert group_grid(mut s,"FREQUENCY(OFFSET(A1,{0;3},0),B1:B3)")?=="1\n0\n1"
 }
+
+test "COUNT skips a lone blank returned by UNIQUE until it lands in a cell" {
+    let s=Sheet.new()
+    s.set("C1","=UNIQUE(A1:A17)")?
+    s.set("D1","=COUNT(UNIQUE(A1:A17,C1))")?
+    assert s.get("C1")?=="0"
+    assert s.get("D1")?=="0"
+    assert s.eval("=COUNT(C1)")=="1"
+    assert s.eval("=COUNT(UNIQUE(A3:XFD3,TRUE))")=="0"
+    assert s.eval("=COUNT(UNIQUE(A:A))")=="0"
+    s.set("A2","red")?
+    assert s.get("D1")?=="1"
+    s.set("A2","0")?
+    assert s.get("D1")?=="2"
+    s.set("A2","")?
+    assert s.get("D1")?=="0"
+}

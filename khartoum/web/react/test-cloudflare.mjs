@@ -27,10 +27,13 @@ export async function withCloudflare(target,temp,check){
     await once(child,"spawn");
     for(let n=0;n<100;n++){
       if(child.exitCode!==null)throw Error("Wrangler exited during startup");
-      const result=await fetch(url+"missing",{signal:AbortSignal.timeout(2000)}).catch(()=>null);
+      // Wrangler can finish sending headers before its first response
+      // body. Retry an interrupted startup read, including that body.
+      const result=await fetch(url+"missing",{signal:AbortSignal.timeout(5000)})
+        .then(async r=>({status:r.status,body:await r.text()})).catch(()=>null);
       if(result){
         assert.equal(result.status,404);
-        assert.match(await result.text(),/Page not found/);
+        assert.match(result.body,/Page not found/);
         break;
       }
       if(n===99)throw Error("Wrangler startup timed out");

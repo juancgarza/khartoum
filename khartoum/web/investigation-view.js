@@ -76,7 +76,7 @@ function investigationDetail(step,jump){
   if(action==='excel')line('A stored error can match a recalculated error. '+r.held+' pending · '+r.unavailable+' unavailable.');
   if(action==='links')line('Only direct links in visible formulas were checked. No source files were opened.');
   if(action==='dates')line('Compared '+r.trials+' settings on copies. Verify the original date convention before changing it.');
-  if(action==='spill')line(spillHelp[r.state]);
+  if(action==='spill')line(r.note||spillHelp[r.state]);
   if(action==='errors'||action==='differences'||r.paths){
     line(r.paths?'An arrow records a read. It does not establish the cause.':
       r.issues?'The trace shows up to four groups, starting with the largest.':'This trace covers visible results in the chosen sheets.');

@@ -5,7 +5,7 @@ namespace khartoum
 priv fn calendar_locale(tag: str,default_lang: str) -> str {
     let code = uppercase(tag)
     let language = code.split("-")[0].clone()
-    if matches(" EN ES FR DE IT PT KO JA ZH ",language) && language.len()==2 { return change_case(language,"LOWER") }
+    if matches(" EN ES FR DE IT PT KO JA ZH SV ",language) && language.len()==2 { return change_case(language,"LOWER") }
     // Excel also accepts the hexadecimal Windows locale identifier. Regional
     // variants in these languages share their primary language ID.
     let id: u64 = 0
@@ -26,6 +26,7 @@ priv fn calendar_locale(tag: str,default_lang: str) -> str {
     if id==18 { return "ko" }
     if id==17 { return "ja" }
     if id==4 { return "zh" }
+    if id==29 { return "sv" }
     default_lang.clone()
 }
 
@@ -49,6 +50,7 @@ priv fn calendar_word(language: str,month: bool,index: u64,count: u64) -> str {
         else if language=="de" { "Januar Februar März April Mai Juni Juli August September Oktober November Dezember" }
         else if language=="it" { "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre" }
         else if language=="pt" { "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro" }
+        else if language=="sv" { "januari februari mars april maj juni juli augusti september oktober november december" }
         else { MONTH_NAMES }
     } else {
         if language=="es" { "lunes martes miércoles jueves viernes sábado domingo" }
@@ -56,6 +58,7 @@ priv fn calendar_word(language: str,month: bool,index: u64,count: u64) -> str {
         else if language=="de" { "Montag Dienstag Mittwoch Donnerstag Freitag Samstag Sonntag" }
         else if language=="it" { "lunedì martedì mercoledì giovedì venerdì sabato domenica" }
         else if language=="pt" { "segunda-feira terça-feira quarta-feira quinta-feira sexta-feira sábado domingo" }
+        else if language=="sv" { "måndag tisdag onsdag torsdag fredag lördag söndag" }
         else { "Monday Tuesday Wednesday Thursday Friday Saturday Sunday" }
     }
     let tokens = names.split(" ")

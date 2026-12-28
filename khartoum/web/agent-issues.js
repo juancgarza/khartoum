@@ -18,19 +18,39 @@ function issueTemplate(i,kind,cell,x,y){
   if(cell.origin!=null)return i+'\n'+kind+'\noutput '+cell.origin;
   return i+'\n'+kind+'\n'+(cell.mode||'cell')+'\n'+formulaR1C1(cell.source,x,y);
 }
+// A calendar can affect TEXT even if every source date is a number.
+// Inspect only a literal format on a built-in call. The policy receives
+// one flag. Quoted words and escaped characters are not fields.
+function issueCalendarText(source,positions){
+  let offset=1,point=0;
+  for(const frame of functionFrames(source,',')){
+    if(frame.name!=='TEXT'||frame.commas.length!==1||frame.close==null)continue;
+    // Formula tokens use code points after '='. Frames use UTF-16.
+    point+=Array.from(source.slice(offset,frame.start)).length;
+    offset=frame.start;
+    if(!positions.has(point))continue;
+    const arg=source.slice(frame.commas[0]+1,frame.close).trim();
+    if(!/^"(?:[^"]|"")*"$/.test(arg))continue;
+    const mask=arg.slice(1,-1).replaceAll('""','"').replace(/"[^"]*"|[\\_*].|\[[^\]]*\]/gu,'');
+    if(/[ymdhsåt]|aaa/i.test(mask))return true;
+  }
+  return false;
+}
 // Expose only standard function names and fixed categories. A formula
 // mentioning a source or clock need not have taken that branch.
 function issueHints(source){
   if(!source.startsWith('='))return {};
-  const hints={},calls=new Set();
+  const hints={},calls=new Set(),textCalls=new Set();
   localLinkFormula(source,()=>{hints.external=true});
-  for(const {token} of tokensOf(source)){
+  for(const {token,start} of tokensOf(source)){
     if(!token.call||token.sheet||token.local)continue;
     const fn=token.Ident.toUpperCase();
     if(calls.size<3&&bloodFunctions.has(fn))calls.add(fn);
     if(fn==='TODAY'||fn==='NOW')hints.clock=true;
     if(fn==='DATEVALUE'||fn==='TIMEVALUE')hints.calendar=true;
+    if(fn==='TEXT')textCalls.add(start);
   }
+  if(!hints.calendar&&textCalls.size&&issueCalendarText(source,textCalls))hints.calendar=true;
   if(calls.size)hints.fn=[...calls].join(' · ');
   return hints;
 }

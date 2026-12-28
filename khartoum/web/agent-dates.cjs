@@ -26,7 +26,7 @@ async({p,run,openFile,press,menu,click,assert})=>{
   const shot=async name=>{if(process.env.SHOTS&&process.env.AUDIT_OUT)await p.screenshot({path:process.env.AUDIT_OUT+'/agent-dates-'+name+'.png'})};
   await create('Day first',[['03/08/2025',8,'enero'],['02/07/2025',7,'enero']]);
   const before=await bookState(),data=await compare(),r=data.dateReview;
-  assert.equal(r.reason,'suggested');assert.equal(r.alternatives.length,17);
+  assert.equal(r.reason,'suggested');assert.equal(r.alternatives.length,19);
   assert.deepEqual(r.suggestion,{calendar:'es',dateOrder:'DMY',checked:4,matched:4,improved:4,regressed:0});
   assert.deepEqual(r.bestGains.map(item=>item.address),['Bookings!B2','Bookings!C2']);
   assert.doesNotMatch(JSON.stringify(data),/sealed|saved-only|DATEVALUE|Bookings![DC]4|Cut|enero|January/);
@@ -77,6 +77,36 @@ async({p,run,openFile,press,menu,click,assert})=>{
   await create('Two calendars',[['01/02/24',1,'enero'],['02/03/24',2,'janvier']]);
   const tie=(await compare()).dateReview;
   assert.equal(tie.reason,'tie');assert.equal(tie.suggestion,null);
+  const swedish=await run(()=>{
+    const make=()=>({name:'Bok',index:1,calendarLanguage:'sv',sheets:[
+      sheet('First',[['99']]),sheet('Second',[['7','=INDIRECT("!R1C1",0)','=TEXT(44926,"ÅÅÅÅ-MM-DD")'],
+        ['=INDIRECT("!A1")','=TEXT(44926.625,"dddd d mmmm tt:mm")']])]});
+    loadBook(make());
+    const data=excelBytes(),reopen=()=>fromExcel(data,'Bok',true);
+    loadBook(reopen());
+    const current=agentSession().call('check_excel',{requireMatch:true});
+    const saved=[book.calendarLanguage,current.checked,current.matched,model.results[1].cells.get(2).text];
+    const english=reopen();
+    delete english.calendarLanguage;
+    loadBook(english);
+    const api=agentSession({formulas:true});
+    const trial=api.call('check_excel',{suggestDates:true});
+    const inquiry=api.call('investigate',{testDates:true});
+    const dateStep=inquiry.trail.find(s=>s.action==='dates');
+    if(inquiry.lead!=='dates'||dateStep?.result.suggestion?.calendar!=='sv')throw Error('Missing Swedish trial');
+    if(api.call('investigate').trail.some(s=>s.action==='dates'))throw Error('Date trial without permission');
+    return [saved,trial.matched,trial.dateReview.suggestion,model.calendarLanguage];
+  });
+  assert.deepEqual(swedish,[['sv',4,4,'2022-12-31'],2,
+    {calendar:'sv',dateOrder:'MDY',checked:4,matched:4,improved:2,regressed:0},'en']);
+  const hints=await run(()=>[
+    '=TEXT(44926,"ÅÅÅÅ-MM-DD")','=TEXT(IF(A1,1,2),"ddd")',
+    '=IF("🗓"=A1,TEXT(1,"0.0"),TEXT(A1,"mmmm"))',
+    '=TEXT(1,"0.00")','=TEXT(1,"0"" months""")','=TEXT(1,"0\\d")',
+    '=TEXT(1,"[Red]0.00")','=TEXT(1,A1)','=A1&"TEXT(1,""yyyy"")"',
+    "='Tab'!TEXT(A1,\"dddd\")"
+  ].map(s=>!!issueHints(s).calendar));
+  assert.deepEqual(hints,[true,true,true,false,false,false,false,false,false,false]);
   const held=await run(()=>{
     loadBook({name:'Manual',index:0,calculation:{...calculationDefaults,mode:'manual',onSave:false},sheets:[sheet('Sale',[['7','=A1*2']])]});
     loadBook(fromExcel(excelBytes(),'Reopened',true));writeCells(()=>set(0,0,'8'));

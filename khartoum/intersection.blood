@@ -56,7 +56,7 @@ priv fn intersection(mut sheet: Sheet,s: str,mut at: u64,depth: u64) -> Value fa
     }
     // A computed array has no sheet address. Use its top-left element and
     // leave trailing arithmetic to the surrounding expression.
-    let value = atom(mut sheet,s,mut at,depth)?
+    let value = atom(mut sheet,s,mut at,depth,false)?
     if !value.error.is_empty() { fail Fault { code: value.error } }
     value.matrix = 0
     value.singleton = false

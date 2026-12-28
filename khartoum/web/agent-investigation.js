@@ -77,8 +77,9 @@ function* investigationSteps(scope,{address,sheet,budget=8,testDates=false},allo
       }else if(action==='spill'){
         const args={address:spill,limit:4};
         validateToolInput(allowed,tool,args);
-        const {origin,state,range,columns,rows,total,items}=agentSpill(scope,args);
-        step.result={origin,state,...(range?{range}:{}),...(rows?{rows,columns}:{}),total,items};
+        const {origin,state,range,columns,rows,total,items,overflowRows,overflowColumns,note}=agentSpill(scope,args);
+        step.result={origin,state,...(range?{range}:{}),...(rows?{rows,columns}:{}),total,items,
+          ...(state==='edge'?{overflowRows,overflowColumns,note}:{})};
         facts.confirmed=['blocked','edge','capacity'].includes(state);
         if(!facts.confirmed)incomplete=true;
       }else if(action==='links'){

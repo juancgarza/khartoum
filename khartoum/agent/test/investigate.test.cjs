@@ -47,7 +47,7 @@ test('Dates require saved mismatches, evidence from a formula, and an explicit t
   const trial=report.call(tool,{testDates:true});
   assert.equal(trial.lead,'dates');
   assert.deepEqual(receipt(trial),['errors','links','excel','differences','saved_path','dates']);
-  assert.deepEqual(answer(trial,'dates'),{reason:'suggested',trials:18,
+  assert.deepEqual(answer(trial,'dates'),{reason:'suggested',trials:20,
     suggestion:{calendar:'es',dateOrder:'DMY',checked:28,matched:28,improved:26,regressed:0}});
   assert.deepEqual(report.call(tool),start);
   assert(!answer(example('Marquee').call(tool,{testDates:true}),'dates'));

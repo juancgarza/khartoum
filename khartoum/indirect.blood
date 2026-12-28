@@ -87,6 +87,16 @@ priv fn indirect_address(mut sheet: Sheet,text: str,a1: bool,depth: u64) -> Regi
     // Never interpret arbitrary text as an executable formula.
     let d = definition_of(sheet,case_key(text))
     if !d.formula.is_empty() { return defined_region(mut sheet,d,depth)? }
+    // TEXT can generate a leading ! with an empty sheet name. Excel
+    // resolves it on the calling sheet, including in R1C1 mode.
+    if text.starts_with("!") {
+        if text.len()==1 || text[1..].contains("!") { fail Fault {code:"#REF!"} }
+        return indirect_reference(mut sheet,text[1..],a1,depth)?
+    }
+    indirect_reference(mut sheet,text,a1,depth)?
+}
+
+priv fn indirect_reference(mut sheet: Sheet,text: str,a1: bool,depth: u64) -> Region fails { Fault } {
     if a1 {
         if text.ends_with("#") { return spill_region(mut sheet,text[..text.len()-1],depth)? }
         if (try tab_region(sheet,text)) is .Ok(area) { return area }

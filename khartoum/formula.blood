@@ -155,7 +155,7 @@ priv fn arguments(s: str, mut at: u64) -> Vec<str> fails { Fault } {
 priv fn scalar(mut sheet: Sheet, s: str, depth: u64) -> Value fails { Fault } {
     if s.is_empty() { return Value {} }
     let at: u64 = 0
-    let value = expr(mut sheet, s, mut at, 0, depth)?
+    let value = expr(mut sheet, s, mut at, 0, depth,false)?
     skip(s, mut at)
     if at != s.len() { fail Fault { code: "#PARSE!" } }
     if value.matrix==0 && !value.error.is_empty() { fail Fault {code:value.error} }
@@ -180,14 +180,14 @@ priv fn read_cell(mut sheet: Sheet, id: u64, depth: u64) -> Value fails { Fault 
     value
 }
 
-priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails { Fault } {
+priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64,spill: bool) -> Value fails { Fault } {
     if depth > 128 { fail Fault { code: "#DEPTH!" } }
     if take(s,mut at,64) { return intersection(mut sheet,s,mut at,depth+1)? }
-    if take(s, mut at, 45) { let v = expr(mut sheet,s,mut at,9,depth+1)?
-        return array_binary(mut sheet,number(-1.0),v,42,false,false,depth)? }
+    if take(s, mut at, 45) { let v = expr(mut sheet,s,mut at,9,depth+1,spill)?
+        return array_binary(mut sheet,number(-1.0),v,42,false,false,depth,spill)? }
     // A leading plus can prefix a text reference. Unlike adding zero,
     // it preserves the referenced type, including text that looks numeric.
-    if take(s, mut at, 43) { return expr(mut sheet,s,mut at,9,depth+1)? }
+    if take(s, mut at, 43) { return expr(mut sheet,s,mut at,9,depth+1,spill)? }
     if take(s,mut at,35) {
         for code in ["REF!", "N/A", "VALUE!", "DIV/0!", "NUM!", "NAME?", "NULL!", "FIELD!", "SPILL!", "CALC!", "BLOCKED!", "CONNECT!", "UNKNOWN!", "GETTING_DATA", "BUSY!"] {
             if s[at..].starts_with(code) {
@@ -204,7 +204,7 @@ priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails {
         let area = one_address(mut sheet,s[at..end],depth+1)?
         at = end
         if area.size()==1 { return read_cell(mut sheet,area.key(0),depth)? }
-        return array_region(mut sheet,area,depth)?
+        return formula_region(mut sheet,area,depth,spill)?
     }
     // Recognize the trim operator before a dot can be parsed as an
     // entity field or decimal point. A normal expression continues below.
@@ -215,7 +215,7 @@ priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails {
             if mode>0 && (try trim_source_area(sheet,s[at..last],mode)) is .Ok(area) {
                 at=last
                 let part=trim_area(mut sheet,area,mode,depth+1)?
-                return array_region(mut sheet,part,depth)?
+                return formula_region(mut sheet,part,depth,spill)?
             }
         }
     }
@@ -226,11 +226,11 @@ priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails {
         if last>at && computed_end(sheet,s[at..last]) {
             let area = resolve_region(mut sheet,s[at..last],depth+1)?
             at = last
-            return array_region(mut sheet,area,depth)?
+            return formula_region(mut sheet,area,depth,spill)?
         }
     }
     if take(s, mut at, 40) {
-        let n = expr(mut sheet, s, mut at, 0, depth + 1)?
+        let n = expr(mut sheet, s, mut at, 0, depth + 1,spill)?
         if !take(s, mut at, 41) { fail Fault { code: "#PARSE!" } }
         return n
     }
@@ -257,7 +257,7 @@ priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails {
             if case_key(s[begin..at]).ends_with("[#ENTITIES]") { return table_entities(mut sheet,name,depth)? }
             let area = structured_region(sheet,s[begin..at])?
             if area.size()==1 { return read_cell(mut sheet,area.key(0),depth)? }
-            return array_region(mut sheet,area,depth)?
+            return formula_region(mut sheet,area,depth,spill)?
         }
         if take(s, mut at, 40) {
             let args = arguments(s, mut at)?
@@ -277,7 +277,7 @@ priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails {
                 skip(s,mut at)
                 at = ref_piece_end(s,at)?
                 let range = resolve_region(mut sheet,s[begin..at].trim(),depth+1)?
-                return array_region(mut sheet,range,depth)?
+                return formula_region(mut sheet,range,depth,spill)?
             }
             if name == "LAMBDA" && take(s,mut at,40) {
                 let inputs = arguments(s,mut at)?
@@ -291,16 +291,16 @@ priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails {
             if at<s.len() && s.byte(at)==40 {
                 at = ref_piece_end(s,at)?
                 let area = resolve_region(mut sheet,s[begin..at].trim(),depth+1)?
-                return array_region(mut sheet,area,depth)?
+                return formula_region(mut sheet,area,depth,spill)?
             }
             let last = operand_name(sheet,s,mut at)
             if matches(REFERENCE_CALLS,last) && take(s,mut at,40) {
                 let _ = arguments(s,mut at)?
                 let range = resolve_region(mut sheet,s[begin..at].trim(),depth+1)?
-                return array_region(mut sheet,range,depth)?
+                return formula_region(mut sheet,range,depth,spill)?
             }
             let area = tab_region(sheet,s[begin..at].trim())?
-            return array_region(mut sheet,area,depth)?
+            return formula_region(mut sheet,area,depth,spill)?
         }
         if take(s,mut at,35) {
             let id = tab_region(sheet,s[begin..at-1].trim())?.key(0)
@@ -344,7 +344,7 @@ priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails {
         if stop>=s.len() || !digit(s.byte(stop)) { fail Fault {code:"#REF!"} }
         while stop<s.len() && digit(s.byte(stop)) { stop += 1 }
         at = stop
-        return array_region(mut sheet,tab_region(sheet,s[begin..at])?,depth)?
+        return formula_region(mut sheet,tab_region(sheet,s[begin..at])?,depth,spill)?
     }
     checked_number(number_literal(s,mut at)?)?
 }
@@ -430,11 +430,11 @@ priv fn expression_error(code: str) -> Value fails { Fault } {
     Value {error:code.clone()}
 }
 
-priv fn expr(mut sheet: Sheet, s: str, mut at: u64, floor: u64, depth: u64) -> Value fails { Fault } {
+priv fn expr(mut sheet: Sheet, s: str, mut at: u64, floor: u64, depth: u64,spill: bool) -> Value fails { Fault } {
     let start = at
     let audit = recording_steps(sheet)
     let lhs = try {
-        if audit { audited_atom(mut sheet,s,mut at,depth)? } else { atom(mut sheet,s,mut at,depth)? }
+        if audit { audited_atom(mut sheet,s,mut at,depth,spill)? } else { atom(mut sheet,s,mut at,depth,spill)? }
     } catch { Fault {code} => {
         if at==start { fail Fault {code} }
         // An unterminated reference can fail partway through the atom.
@@ -461,7 +461,7 @@ priv fn expr(mut sheet: Sheet, s: str, mut at: u64, floor: u64, depth: u64) -> V
         }
         if op == 37 {
             if audit && sheet.audit.detail { audit_operator(mut sheet,s[start..at],"%",depth) }
-            lhs = try { array_binary(mut sheet,lhs,number(100.0),47,false,false,depth)? }
+            lhs = try { array_binary(mut sheet,lhs,number(100.0),47,false,false,depth,spill)? }
                 catch { Fault {code} => expression_error(code)? }
             at += 1
             if audit { record_step(mut sheet,s[start..at].trim(),depth,lhs,false) }
@@ -474,14 +474,14 @@ priv fn expr(mut sheet: Sheet, s: str, mut at: u64, floor: u64, depth: u64) -> V
         let equal = (op == 60 || op == 62) && at < s.len() && s.byte(at) == 61
         let different = op == 60 && at < s.len() && s.byte(at) == 62
         if equal || different { at += 1 }
-        let rhs = expr(mut sheet, s, mut at, rank, depth + 1)?
+        let rhs = expr(mut sheet, s, mut at, rank, depth + 1,spill)?
         if audit && sheet.audit.detail {
             let n: u64 = if equal || different { 2 } else { 1 }
             audit_operator(mut sheet,s[start..split],s[split..split+n],depth)
         }
         lhs = try {
-            if audit { audited_binary(mut sheet,s[start..at].trim(),lhs,rhs,op,equal,different,depth)? }
-            else { array_binary(mut sheet,lhs,rhs,op,equal,different,depth)? }
+            if audit { audited_binary(mut sheet,s[start..at].trim(),lhs,rhs,op,equal,different,depth,spill)? }
+            else { array_binary(mut sheet,lhs,rhs,op,equal,different,depth,spill)? }
         } catch { Fault {code} => expression_error(code)? }
     }
     lhs

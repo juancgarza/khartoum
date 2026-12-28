@@ -39,6 +39,15 @@ function spillInspection(scope,address){
   const range=([l,t,r,d])=>agentAddress(i,l,t)+(r!==l||t!==d?':'+ref(r,d):'');
   const summary={origin,state,note:spillHelp[state]};
   if(area)Object.assign(summary,{columns,rows,cells,...(state!=='edge'?{range:range(area)}:{})});
+  if(state==='edge'){
+    summary.overflowRows=Math.max(0,y+rows-maxRows);
+    summary.overflowColumns=Math.max(0,x+columns-maxCols);
+    const units=(n,unit)=>n?n.toLocaleString('en-US')+' '+unit+(n===1?'':'s'):null;
+    const past=[units(summary.overflowRows,'row'),units(summary.overflowColumns,'column')].filter(Boolean).join(' and ');
+    summary.note='The result extends '+past+' past the worksheet edge. '+
+      (cells>250000?'Use a smaller range or a summary. Moving it alone would still exceed the 250,000-cell spill limit.':
+        'Start closer to A1 or use a smaller range.');
+  }
   const items=[],occupied=new Set(),structures=new Set();
   if(state!=='blocked')return {shape,summary,items,occupied};
   const [l,t,r,d]=area;

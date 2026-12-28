@@ -25,8 +25,12 @@ function picturePackage(files,types){
     const row={key,alt:computed.text,source:online?source:'',sizing,height,width,origin:formula?online?1:4:5};
     store(c,row);
   }
-  function error(c,text,blocked){
-    store(c,{error:richErrorTypes.get(text),blocked});
+  function error(c,text,blocked,x,y){
+    // Excel clips the displayed spill outline to the grid. An oversized
+    // result at the edge is distinct from a cell occupying its destination.
+    const edge=blocked&&(x+blocked[0]>maxCols||y+blocked[1]>maxRows);
+    const extent=edge?[Math.min(maxCols-x,blocked[0]),Math.min(maxRows-y,blocked[1])]:blocked;
+    store(c,{error:richErrorTypes.get(text),blocked:extent,edge});
   }
   function store(c,row){
     const signature=JSON.stringify(row);
@@ -115,10 +119,10 @@ function writePictureParts(files,types,rels,pictures){
     fields.push(['Text','s',escapeExcelText(alt)]);
     return fields;
   }
-  function errorFields({error,blocked}){
+  function errorFields({error,blocked,edge}){
     const fields=[['errorType','i',error]];
     if(error===8){
-      if(blocked)fields.push(['subType','i',1],['colOffset','i',blocked[0]-1],['rwOffset','i',blocked[1]-1]);
+      if(blocked)fields.push(['subType','i',edge?3:1],['colOffset','i',blocked[0]-1],['rwOffset','i',blocked[1]-1]);
       else fields.push(['propagated','b',1]);
     }
     return fields;

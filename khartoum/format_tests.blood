@@ -114,3 +114,17 @@ test "TEXT recognizes weekday aliases outside quoted literals" {
     assert s.eval(r#"=TEXT(44926,"aaa aaaa ååå")"#)=="Sat Saturday Sat"
     assert s.eval(r#"=TEXT(44926,"""aaaa"" ddd")"#)=="aaaa Sat"
 }
+
+test "Swedish years and hours follow the calendar or the explicit format locale" {
+    let s=Sheet.new()
+    assert s.eval("=TEXT(44926,\"[$$-sv-SE]ÅÅÅÅ-MM-DD\")")=="2022-12-31"
+    assert s.eval("=TEXT(44926,\"[$$-041d]dddd d mmmm åå\")")=="lördag 31 december 22"
+    s.calendar_language="sv"
+    assert s.eval(r#"=TEXT(44926.625,"åÅåÅ-mm-dd ""T"" tt:mm:ss")"#)=="2022-12-31 T 15:00:00"
+    assert s.eval(r#"=TEXT(44926.625,"ddd dd mmm yyyy hh:mm")"#)=="lör 31 dec 2022 15:00"
+    assert s.eval(r#"=TEXT(44926,"\Å\T åå")"#)=="ÅT 22"
+    assert s.eval(r#"=TEXT(1.125,"[t]:mm")"#)=="27:00"
+    assert s.eval("=TEXT(44926,\"[$$-en-US]ÅÅÅÅ-MM-DD\")")=="Saturday-12-31"
+    let result=calculate_book("T\tBok\nL\tsv\n0\t=TEXT(44926,\"ÅÅÅÅ-MM-DD\")",0.0)?
+    assert result.contains("0\t2\t1\t1\t2022-12-31\n")
+}

@@ -47,7 +47,7 @@ priv fn format_calendar(value: f64,fields: Vec<MaskField>,language: str,offset: 
     let i: u64 = 0
     while i<fields.len() {
         let code = fields[i].code.clone()
-        let count = if code=="D" { chars_count(fields[i].text) } else { fields[i].text.len() }
+        let count = if code=="D" || code=="Y" { chars_count(fields[i].text) } else { fields[i].text.len() }
         if code=="AM/PM" { out.push(if hours<12 { "AM" } else { "PM" }) }
         else if code=="A/P" {
             let pos: u64 = if hours<12 { 0 } else { 2 }

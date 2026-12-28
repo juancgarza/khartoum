@@ -133,7 +133,7 @@ priv fn text_mask(n: f64,mask: str,language: str,offset: i64) -> str fails { Fau
 priv fn render_number(n: f64,part: FormatPart,offset: i64) -> str fails { Fault } {
     let value = if part.magnitude { -n } else { n }
     if uppercase(part.mask)=="GENERAL" || part.mask=="@" { return general_text(value)? }
-    let fields = mask_fields(part.mask)?
+    let fields = calendar_fields(part.mask,part.language)?
     for item in fields {
         if is_calendar_field(item.code) { return format_calendar(value,fields,part.language,offset)? }
     }

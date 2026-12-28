@@ -193,7 +193,6 @@ const formulaRegions=[
   ['it-IT','Italia · €'],['pt-BR','Brasil · R$'],['ko-KR','South Korea · ₩'],
   ['ja-JP','Japan · ¥'],['zh-CN','China · ¥'],['zh-TW','Taiwan · NT$']
 ];
-const calendarChoices=[['en','English'],['es','Español'],['fr','Français'],['de','Deutsch'],['it','Italiano'],['pt','Português'],['ko','Korean'],['ja','Japanese'],['zh','Chinese']];
 function dateOrderPanel(review=false,suggestion){
   const order=selectInput('Text date order',[['MDY','Month first · 03/08 means March 8'],['DMY','Day first · 03/08 means 3 August']],suggestion?.dateOrder||book.dateOrder||'MDY');
   const language=selectInput('Calendar language',calendarChoices,suggestion?.calendar||book.calendarLanguage||'en');
@@ -221,7 +220,7 @@ function dateOrderPanel(review=false,suggestion){
   p.content.append(labelled('Workbook date system',[system]),systemHint,
     labelled('Interpret text dates in this workbook',[order]),
     element('small','','This affects text inputs and formulas that read dates. Numeric dates and ISO dates keep their values.'),
-    labelled('Month and weekday names in TEXT formulas',[language]),
+    labelled('Calendar names and date codes in TEXT formulas',[language]),
     labelled('Currency, FIXED separators and summary labels',[region]),
     element('small','','The four East Asian regions enable ASC and DBCS width conversion and double-byte positions in LENB, MIDB and related functions.'),
     element('small','','Save as a Khartoum workbook to keep language and region choices. Excel uses its own regional settings.'));

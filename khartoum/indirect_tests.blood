@@ -102,3 +102,17 @@ test "empty fields inside FILTER are visible to ISBLANK before publication" {
     let s=Sheet.from_tsv("X\t1\nY\t2\nX")?
     assert group_grid(mut s,"LET(v,FILTER(A1:B3,A1:A3=\"X\"),IF(ISBLANK(v),\"-\",v))")?=="X|1\nX|-"
 }
+
+test "INDIRECT resolves an empty sheet qualifier on the caller's tab" {
+    let inputs="T\tFirst\nT\tSecond\n16385\t99\n17179885569\t13\n17179885570\t27\n"
+    let r=calculate_book("${inputs}17179869184\t=INDIRECT(TEXT(203,\"!r0c00\"),)\n17179869185\t=INDIRECT(\"!B2\")\n17179869186\t=SUM(INDIRECT(\"!R[1]C[-1]:RC[-1]\",0))\n17179869187\t=SUM(INDIRECT(\"!B02:C02\"))",0.0)?
+    assert r.contains("17179869184\t1\t1\t1\t27\n")
+    assert r.contains("17179869185\t1\t1\t1\t13\n")
+    assert r.contains("17179869186\t1\t1\t1\t26\n")
+    assert r.contains("17179869187\t1\t1\t1\t40\n")
+    let s=Sheet.from_tsv("11")?
+    for addr in ["!","!!A1","!First!A1","![1]First!A1","!A1+2","!R1C1:R0C1"] {
+        assert s.eval("=INDIRECT(\"$addr\")")=="#REF!"
+        assert s.eval("=INDIRECT(\"$addr\",0)")=="#REF!"
+    }
+}

@@ -251,11 +251,12 @@ priv fn evaluate(mut sheet: Sheet, id: u64, depth: u64) -> Value {
         else { sheet.array_targets.get(id) ?? ArrayTarget {width:0,height:1} }
     sheet.implicit = target.height==0
     let result = Value {}
+    let spill=target.width==0 && !sheet.implicit && (!sheet.tabs.is_empty() || sheet.grid.enabled)
     if raw.starts_with("@") {
         let formula = visicalc_expression(raw)
-        result = calculate(mut sheet, formula, 0, depth)
+        result = calculate_expression(mut sheet,formula,0,depth,spill)
     } else if raw.starts_with("=") || raw.starts_with("+") {
-        result = calculate(mut sheet, raw, 1, depth)
+        result = calculate_expression(mut sheet,raw,1,depth,spill)
     } else if !sheet.pictures.is_empty() && sheet.pictures.contains(id) {
         let key = sheet.pictures.get(id) ?? ""
         let text = if raw.starts_with("'") { raw[1..].clone() } else { raw.clone() }
@@ -305,9 +306,13 @@ priv fn evaluate(mut sheet: Sheet, id: u64, depth: u64) -> Value {
 }
 
 priv fn calculate(mut sheet: Sheet, raw: str, start: u64, depth: u64) -> Value {
+    calculate_expression(mut sheet,raw,start,depth,false)
+}
+
+priv fn calculate_expression(mut sheet: Sheet,raw: str,start: u64,depth: u64,spill: bool) -> Value {
     let at = start
     try {
-        let n = expr(mut sheet, raw, mut at, 0, depth + 1)?
+        let n = expr(mut sheet, raw, mut at, 0, depth + 1,spill)?
         skip(raw, mut at)
         if at == raw.len() { if n.matrix == 0 && blank(n) { number(0.0) } else { n } } else { Value { error: "#PARSE!" } }
     } catch { Fault { code } => Value { error: code } }

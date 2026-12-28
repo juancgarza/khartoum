@@ -48,7 +48,7 @@ function agentSavedComparison(scope,calc,{sheet,limit=12}={}){
 function* agentDateTrials(scope,args){
   const current=yield* agentDateComparison(scope,args),trials=[];
   let control;
-  const languages=[current.calendar,...agentCalendarLanguages.filter(v=>v!==current.calendar)];
+  const languages=[current.calendar,...calendarLanguages.filter(v=>v!==current.calendar)];
   const orders=[current.dateOrder,current.dateOrder==='MDY'?'DMY':'MDY'];
   for(const calendar of languages)for(const dateOrder of orders){
     const row=yield* agentDateComparison(scope,{...args,calendar,dateOrder});

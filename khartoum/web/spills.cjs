@@ -1,5 +1,5 @@
 'use strict';
-const fs=require('node:fs');
+const fs=require('node:fs'),{unzipSync,strFromU8}=require('fflate');
 require('./harness.cjs')('Spill outlines, blocked cells, merged ranges, compressed sequences, undo and Excel exchange',
 async({p,run,assert,press,go,menu,openFile,exportFile})=>{
   const requests=[];
@@ -60,6 +60,25 @@ async({p,run,assert,press,go,menu,openFile,exportFile})=>{
   await go('List!A1');await inspect();
   assert.match(await win.innerText(),/3 obstructions/);
   await close();await go('Scale!A1');assert.deepEqual(await scale(),['500000500000','899099','125000250000','#SPILL!','#SPILL!',6]);
+  // A wide whole-column product cannot fit in B3. Excel writes #VALUE!
+  // in the scalar fallback and stores the actual error as rich metadata.
+  await run(()=>loadBook({name:'Edge',index:0,sheets:[
+    sheet('Report',[[],[],['','=SUMPRODUCT(Data!A:A=Data!A1)*Data!H:J','','=B3']]),
+    sheet('Data',[['1','','','','','','','2','','3']])
+  ]}));
+  const extent=()=>run(()=>[valueAt(1,2),spillExtent(0,1,2)?.state,spillExtent(0,1,2)?.columns,
+    spillExtent(0,1,2)?.rows,spillExtent(0,3,2)?.state,model.results[0].cells.size]);
+  const expected=['#SPILL!','edge',3,1048576,'unknown',2];
+  assert.deepEqual(await extent(),expected);
+  await go('Report!B3');await inspect();assert.match(await win.innerText(),/worksheet edge/);await close();
+  const edgeFile=await exportFile('Excel workbook (.xlsx)');
+  const rich=strFromU8(unzipSync(edgeFile)['xl/richData/rdrichvalue.xml']);
+  assert.match(rich,/<v>8<\/v><v>3<\/v><v>2<\/v><v>1048573<\/v>/);
+  assert.match(rich,/<v>8<\/v><v>1<\/v><\/rv>/);
+  if(process.env.AUDIT_OUT)fs.writeFileSync(process.env.AUDIT_OUT+'/Edge.xlsx',edgeFile);
+  await openFile('BigBlock.xlsx',edgeFile);await p.waitForFunction(()=>book.name==='BigBlock');
+  assert.deepEqual(await extent(),expected);
+  assert.equal(await run(()=>importChecks.get(book)?.changes||0),0);
   // A hidden range may not be exposed by selecting the anchor.
   await run(()=>loadBook({name:'Limited',index:0,sheets:[{...sheet('Plan',[['=SEQUENCE(3,2)'],['','HIDDEN']]),hiddenRows:[1]}]}));
   await go('A1');await inspect();assert.match(await win.innerText(),/unavailable/);

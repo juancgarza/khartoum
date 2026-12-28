@@ -79,7 +79,7 @@ function readExcelRegion(wb,next){
   const region=attr(node,'region'),order=attr(node,'dateOrder'),language=attr(node,'calendarLanguage');
   if(formulaRegions.some(([id])=>id===region))next.region=region;
   if(['MDY','DMY'].includes(order))next.dateOrder=order;
-  if(['en','es','fr','de','it','pt','ko','ja','zh'].includes(language))next.calendarLanguage=language;
+  if(calendarLanguages.includes(language))next.calendarLanguage=language;
 }
 
 const excelVersionNS='http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion';

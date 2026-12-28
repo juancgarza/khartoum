@@ -220,7 +220,7 @@ function excelCacheCell(ctx,row,key,valuesOnly){
     child(c,'f').setAttribute('ca',model.pendingCalculation?.has(i*tabStride+key)?'1':'0');
   if(computed.rich?.picture?.key)return ctx.pictures.record(c,computed,formula,valuesOnly);
   const {type,text}=computed;
-  if(type===16&&richErrorTypes.has(text))return ctx.pictures.error(c,text,computed.blocked);
+  if(type===16&&richErrorTypes.has(text))return ctx.pictures.error(c,text,computed.blocked,x,y);
   if(type===2&&!formula){
     c.setAttribute('t','inlineStr');
     const span=xmlChild(c,'is');

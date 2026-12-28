@@ -5,7 +5,7 @@ class WorkbookToolError extends Error {}
 function agentRequire(ok,message){
   if(!ok)throw new WorkbookToolError(message);
 }
-const agentCalendarLanguages=['en','es','fr','de','it','pt','ko','ja','zh'];
+const agentDateSettings=2*calendarLanguages.length;
 const agentContracts=(()=>{
   const text=(maxLength,description)=>({type:'string',minLength:1,maxLength,description});
   const count=(minimum,maximum,description)=>({type:'integer',minimum,maximum,description});
@@ -146,7 +146,7 @@ const agentContracts=(()=>{
       {address,offset,limit},['address']),
     investigate:tool('Investigate visible workbook errors, direct links and saved Excel differences. Blood chooses the next check. Requires formula access and trace_issues. Additional checks use only granted inspect_spill, check_links and check_excel tools. Returns leads and steps without values or expressions. No edits.',
       {address,sheet,budget:count(1,8,'Maximum number of steps, including unavailable checks. Defaults to 8.'),
-        testDates:{type:'boolean',description:'If dates may explain saved differences, allow up to 18 calendar comparisons on copies. Defaults to off.'}}),
+        testDates:{type:'boolean',description:`If dates may explain saved differences, allow up to ${agentDateSettings} calendar comparisons on copies. Defaults to off.`}}),
     inspect_spill:tool('Inspect an array, a spill or a #SPILL! address. Locate the intended range, occupied cells, tables, merges and other arrays. Requires formula access. Returns addresses and types without values or expressions. No edits.',{address,limit,offset,suggestSpace:{type:'boolean',description:'Look for nearby empty space for a blocked or off-grid spill on this sheet. A suggestion still needs a worksheet preview.'}},['address']),
     trace_issues:tool('Group visible errors or differences from saved Excel formula results by starting pattern, with paths through recorded reads. Requires formula access. A path is a lead, never proof of cause. Counts cover only the requested scope. No cell values or expressions are returned.',
       {basis:choice(['errors','saved'],'Current calculation errors by default. Use saved for differences from original Excel results.'),
@@ -172,9 +172,9 @@ const agentContracts=(()=>{
       {sheet}),
     check_excel:tool('Compare current Blood results with saved Excel values on visible cells. Optionally test a date interpretation without changing the workbook.',
       {sheet,dateOrder:choice(['MDY','DMY'],'Temporary month-first or day-first date order.'),
-        calendar:choice(agentCalendarLanguages,'Temporary calendar language.'),
+        calendar:choice(calendarLanguages,'Temporary calendar language.'),
         requireMatch:{type:'boolean',description:'Count each visible comparable saved result as a pass or failure under the current settings. Optional suggestions cannot change this verdict.'},
-        suggestDates:{type:'boolean',description:'Compare 18 date settings. Check the suggested setting against how dates were written. Use instead of dateOrder and calendar.'},limit}),
+        suggestDates:{type:'boolean',description:`Compare ${agentDateSettings} date settings. Check the suggested setting against how dates were written. Use instead of dateOrder and calendar.`},limit}),
     preview_column:tool('Preview adding one calculated column to a visible Excel table. Requires formula access and empty space on the right. Choose left and either right or value. For round, use left and digits only. The generated formula fills all rows. Returns a proposal for review. No edits are made.',
       {table:text(255,'Name of a visible worksheet table.'),name:text(255,'New, unique heading for the calculated column.'),
         operation:choice(['sum','difference','product','ratio','percent_change','margin','increase_by','decrease_by','days_between','round'],

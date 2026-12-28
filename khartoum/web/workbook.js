@@ -1,4 +1,7 @@
 "use strict";
+const calendarChoices=[['en','English'],['es','Español'],['fr','Français'],['de','Deutsch'],['it','Italiano'],['pt','Português'],['ko','Korean'],['ja','Japanese'],['zh','Chinese'],['sv','Svenska']];
+const calendarLanguages=calendarChoices.map(([key])=>key);
+
 // The editable source is retained separately so a spill never overwrites formula text.
 let model;
 function validateName(name) {
@@ -256,7 +259,7 @@ function validateWorkbook(next) {
   if(next.formulaLanguage!=null&&!formulaLanguages.some(([code])=>code===next.formulaLanguage))throw Error('Invalid formula language.');
   if(next.formulaSyntax!=null&&!formulaSyntaxes.some(([code])=>code===next.formulaSyntax))throw Error('Invalid formula separators.');
   if(next.region!=null&&!formulaRegions.some(([code])=>code===next.region))throw Error('Invalid formula region.');
-  if(next.calendarLanguage!=null&&!['en','es','fr','de','it','pt','ko','ja','zh'].includes(next.calendarLanguage))throw Error('Invalid calendar language.');
+  if(next.calendarLanguage!=null&&!calendarLanguages.includes(next.calendarLanguage))throw Error('Invalid calendar language.');
   if(next.dateOrder!=null&&!['MDY','DMY'].includes(next.dateOrder))throw Error('Invalid date order.');
   const tabs=new Set();
   for(const s of next.sheets)if(s?.tables!=null&&!Array.isArray(s.tables))throw Error('Invalid worksheet tables.');

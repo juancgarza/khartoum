@@ -7,6 +7,10 @@ priv struct MaskField { code: str, text: str }
 priv fn mask_slot(code: str) -> bool { code=="0" || code=="#" || code=="?" }
 
 priv fn mask_fields(mask: str) -> Vec<MaskField> fails { Fault } {
+    calendar_fields(mask,"en")?
+}
+
+priv fn calendar_fields(mask: str,language: str) -> Vec<MaskField> fails { Fault } {
     let fields: Vec<MaskField> = []
     let fmt = uppercase(mask)
     let at: u64 = 0
@@ -34,7 +38,7 @@ priv fn mask_fields(mask: str) -> Vec<MaskField> fails { Fault } {
         if c==91 {
             let end = fmt.find_from("]",at) ?? { fail Fault { code: "#VALUE!" } }
             let tag = fmt[at..end].clone()
-            code = if tag=="H" || tag=="HH" { "[H]" }
+            code = if tag=="H" || tag=="HH" || (language=="sv" && (tag=="T" || tag=="TT")) { "[H]" }
                 else if tag=="M" || tag=="MM" { "[M]" }
                 else if tag=="S" || tag=="SS" { "[S]" }
                 else { fail Fault { code: "#VALUE!" } }
@@ -50,6 +54,16 @@ priv fn mask_fields(mask: str) -> Vec<MaskField> fails { Fault } {
         } else if c==65 && fmt[start..].starts_with("A/P") {
             code = "A/P"
             at += 2
+        } else if language=="sv" && (code=="Å" || code=="å" || c==84) {
+            // Swedish uses Å for years and T for hours. A locale on
+            // this section overrides the workbook's calendar language.
+            if c==84 {
+                while at<fmt.len() && fmt.byte(at)==84 { at+=1 }
+                code="H"
+            } else {
+                while at<fmt.len() && (fmt[at..].starts_with("Å") || fmt[at..].starts_with("å")) { at+=2 }
+                code="Y"
+            }
         } else if c==65 || code=="Å" || code=="å" {
             // AAA/AAAA are weekday aliases in Excel format codes.
             // Count scalars here so a multibyte alias takes one place.

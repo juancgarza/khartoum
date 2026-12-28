@@ -90,7 +90,13 @@ priv fn sort_request(mut sheet: Sheet,plan: SortPlan,values: Vec<Value>,mut cach
             }
         }
     }
-    if single { return reorder(mut sheet,plan.source,columns,sorted,false,depth)? }
+    if single {
+        // A blank returned alone by UNIQUE can be consumed by COUNT
+        // before placement turns it into zero. In a larger result the
+        // blank becomes a numeric array element during construction.
+        let scalar=sorted.len()==1 && (if columns { h } else { w })==1
+        return reorder(mut sheet,plan.source,columns,sorted,plan.unique && scalar,depth)?
+    }
     // An array of by-column/once options or SORTBY directions lifts the
     // call once per coordinate. Excel shows the leading item of each
     // nested array. There is no need to materialize the remaining rows.

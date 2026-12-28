@@ -213,7 +213,7 @@ priv fn calculate_book(text: str, now: f64) -> str fails { Fault } {
             if raw.len()!=5 || !matches(REGIONS,raw) { fail invalid }
             sheet.formula_locale = raw.clone()
         } else if field=="L" {
-            if !matches(" en es fr de it pt ko ja zh ",raw) || raw.len()!=2 { fail invalid }
+            if !matches(" en es fr de it pt ko ja zh sv ",raw) || raw.len()!=2 { fail invalid }
             sheet.calendar_language = raw.clone()
         } else if field=="A" {
             if sheet.audit.graph || sheet.audit.owner!=BAND_BASE { fail invalid }

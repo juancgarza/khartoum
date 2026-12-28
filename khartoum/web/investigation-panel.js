@@ -97,7 +97,8 @@ function agentInvestigationPanel(ctx){
       input:issueCount(errors?.issues||0,'error')+' in '+issueCount(errors?.groups||0,'group')+'. A shared input is worth checking against an independent source.',
       saved_input:issueCount(differences?.issues||0,'result')+' differ from the saved file. Check the input against an independent source. Saved results can be stale.',
       links:'Verify the source workbooks before relying on these results. No external data was fetched.',
-      spill:'Check the blocked area before moving the formula. Existing entries can stay where they are.',
+      spill:array?.note||(array?.state==='capacity'?spillHelp.capacity:
+        'Check the blocked area before moving the formula. Existing entries can stay where they are.'),
       dates:'Check how dates were written in the original workbook. The settings have not changed.',
       loop:'Use the starting formulas to inspect the circular reference.',
       errors:'Follow the paths below to see which formulas to check first.',
@@ -114,7 +115,15 @@ function agentInvestigationPanel(ctx){
       guard();jumpAuditCell(scope.point(array.origin).id);dialog.close();inspectSpill();
     },'primary','ListTree'));
     if(r.lead==='links')actions.append(run('Review workbook links…',()=>mode('sources'),'primary','ArrowRightLeft'));
-    if(r.lead==='dates'||r.lead==='saved'&&saved)actions.append(run('Compare date settings…',()=>mode('dates'),'primary','ListChecks'));
+    if(r.lead==='dates'||r.lead==='saved'&&saved){
+      // A single-sheet suggestion needs a comparison across the whole
+      // workbook before it can become a workbook-wide setting.
+      const suggestion=r.status==='complete'&&!r.sheet&&investigationRead(r,'dates')?.suggestion;
+      if(suggestion)actions.append(run('Review suggestion…',()=>{
+        guard();dialog.close();dateOrderPanel(true,suggestion);
+      },'primary','FileClock'));
+      actions.append(run('Compare date settings…',()=>mode('dates'),suggestion?'outline':'primary','ListChecks'));
+    }
     if(canTry(differences))actions.append(trial('saved',canTry(errors)?'Test against saved results…':'Test possible values…'));
     if(canTry(errors))actions.append(trial('errors',canTry(differences)?'Test errors only…':'Test possible values…'));
     if(errors?.issues||investigationRead(r,'differences')?.issues)actions.append(trace);

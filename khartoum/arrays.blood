@@ -84,6 +84,31 @@ priv fn matrix_rows(mut sheet: Sheet,w: u64,h: u64,data: Vec<Value>) -> Value fa
     value
 }
 
+// A direct grid result can outgrow the sheet before its component
+// arrays can be allocated. Parentheses, unary operators and elementwise
+// operations preserve or broadcast the requested shape. Stop projecting
+// at function arguments, array literals, @ and fixed-size CSE targets:
+// these contexts can consume a large input and still return one cell.
+priv fn oversized_spill(id: u64,w: u64,h: u64) -> Value {
+    let edge = id%16384+w>16384 || id%TAB_SIZE/16384+h>TAB_ROWS
+    Value {error:if edge { "#SPILL!" } else { "#SIZE!" },blocked_extent:(h-1)*16384+w}
+}
+
+priv fn expression_extent(sheet: Sheet,v: Value) -> u64 {
+    if v.blocked_extent>0 { return v.blocked_extent }
+    if v.matrix==0 { return 1 }
+    let i=v.matrix-1
+    (sheet.arrays[i].height-1)*16384+sheet.arrays[i].width
+}
+
+priv fn formula_region(mut sheet: Sheet,area: Region,depth: u64,spill: bool) -> Value fails { Fault } {
+    if spill && area.size()>250000 {
+        watch_region(mut sheet,area)
+        return oversized_spill(sheet.active,area.width(),area.height())
+    }
+    array_region(mut sheet,area,depth)?
+}
+
 priv fn place_spill(mut sheet: Sheet,id: u64,root: Value) -> Value {
     let index = root.matrix-1
     let w = sheet.arrays[index].width
@@ -94,7 +119,7 @@ priv fn place_spill(mut sheet: Sheet,id: u64,root: Value) -> Value {
     if id%16384+w>16384 || id%TAB_SIZE/16384+rows>TAB_ROWS { return blocked }
     if n>250000 {
         if sheet.arrays[index].sequence { return blocked }
-        return Value { error: "#SIZE!" }
+        return oversized_spill(id,w,rows)
     }
     if n>1 && !sheet.merges.is_empty() && merge_obstructs(sheet,id,id+blocked.blocked_extent-1) { return blocked }
     if !sheet.tables.is_empty() && table_overlaps(sheet,Region {
@@ -198,7 +223,14 @@ priv fn spill_region(mut sheet: Sheet,ref: str,depth: u64) -> Region fails { Fau
     area
 }
 
-priv fn array_binary(mut sheet: Sheet,lhs: Value,rhs: Value,op: u8,equal: bool,different: bool,depth: u64) -> Value fails { Fault } {
+priv fn array_binary(mut sheet: Sheet,lhs: Value,rhs: Value,op: u8,equal: bool,different: bool,depth: u64,spill: bool) -> Value fails { Fault } {
+    if spill && (lhs.blocked_extent>0 || rhs.blocked_extent>0 || lhs.matrix>0 || rhs.matrix>0) {
+        let a=expression_extent(sheet,lhs)
+        let b=expression_extent(sheet,rhs)
+        let w=std.num.max((a-1)%16384,(b-1)%16384)+1
+        let h=std.num.max((a-1)/16384,(b-1)/16384)+1
+        if w*h>250000 { return oversized_spill(sheet.active,w,h) }
+    }
     if lhs.matrix == 0 && rhs.matrix == 0 { return binary(lhs,rhs,op,equal,different,date_input(sheet))? }
     let a = as_operand(sheet,lhs)
     let b = as_operand(sheet,rhs)
@@ -238,7 +270,7 @@ priv fn array_literal(mut sheet: Sheet,s: str,mut at: u64,depth: u64) -> Value f
     let cols: u64 = 0
     let w: u64 = 0
     while at < s.len() {
-        let val = try { expr(mut sheet,s,mut at,0,depth+1)? }
+        let val = try { expr(mut sheet,s,mut at,0,depth+1,false)? }
             catch { Fault { code } => {
                 if !matches(" #N/A #VALUE! #REF! #DIV/0! #NUM! #NULL! #NAME? ",code) { fail Fault { code } }
                 Value { error: code }

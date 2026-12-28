@@ -50,6 +50,15 @@ async({p,run,assert,go,menu,press,openFile})=>{
   await desk.getByText(/26 results would match/).waitFor({timeout:60000});
   assert.equal(await desk.locator('.iv-step').count(),6);
   assert.match(await desk.innerText(),/DMY · ES · 28 of 28 agree/);
+  await click('Review suggestion…');
+  const locale=p.getByRole('dialog',{name:'Date & region'});
+  assert.equal(await locale.getByLabel('Calendar language').inputValue(),'es');
+  assert.equal(await locale.getByLabel('Text date order').inputValue(),'DMY');
+  await press('Escape');assert.deepEqual(await current(),before);
+  await begin();await field('Investigation scope').selectOption({label:'Gira'});
+  await desk.getByRole('checkbox',{name:/Try date settings/}).check();
+  await submit();await button('Compare date settings…').waitFor();
+  assert.equal(await button('Review suggestion…').count(),0);
   await close();assert.deepEqual(await current(),before);
   await open('Intermission');await go('Statement!E5');const original=await current();
   await begin();await field('Investigation scope').selectOption({label:'Statement'});await submit();
