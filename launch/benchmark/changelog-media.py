@@ -23,7 +23,8 @@ def kit():
         "khartoum/web/fonts/Anton-OFL.txt", "khartoum/web/fonts/OpenMono-OFL.txt",
     ])
     for name, data in notices.items():
-        dest = "UNICODE-LICENSE.txt" if name.endswith("blood-unicode.txt") else Path(name).name
+        dest = {"blood-unicode.txt": "UNICODE-LICENSE.txt", "bloodshot-mit.txt": "LICENSE"}.get(
+            Path(name).name, Path(name).name)
         entries["Notices/" + dest] = data
     entries["Readme.txt"] = """ONE HORSEPOWER   /   KHARTOUM
 

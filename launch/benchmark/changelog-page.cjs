@@ -15,8 +15,8 @@ const escape=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>',
 const slug=s=>s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
 const medium=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
 
-function link(text,target){
-  let href=target,download='';
+function destination(target){
+  let href=target;
   if(href.startsWith(site))href=href.slice(site.length-1);
   else if(!href.startsWith('https://')){
     assert(/^[\w./-]+(?:#[\w.-]+)?$/.test(href)&&!href.startsWith('/')&&!href.includes('..'),href);
@@ -24,11 +24,20 @@ function link(text,target){
     const stat=fs.lstatSync(path.join(root,name));
     assert(stat.isFile()||stat.isDirectory(),name);
     if(name===film+'.xlsx'){
-      href='One-Horsepower.xlsx';download=' download';
+      href='One-Horsepower.xlsx';
     }else if(name==='benchmarks/compatibility.html')href='/compatibility/';
     else href=repo+(stat.isDirectory()?'tree':'blob')+'/main/'+href;
   }
+  return href;
+}
+function link(text,target){
+  const href=destination(target),download=href==='One-Horsepower.xlsx'?' download':'';
   return '<a href="'+escape(href)+'"'+download+'>'+escape(text)+'</a>';
+}
+function portableNotes(source){
+  // A reader saving just the Markdown file has no adjacent repository tree.
+  return source.replace(/\]\(([^\s)]+)\)/g,(_,target)=>
+    ']('+new URL(destination(target),site+'changelog/').href+')');
 }
 function inline(source){
   const tokens=/`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(([^\s)]+)\)/g;
@@ -124,7 +133,7 @@ function publish(out,write,headers){
   fs.mkdirSync(path.join(out,'dist-cloudflare','changelog'));
   const source=md();
   write('changelog/index.html',render(source));
-  write('changelog/CHANGELOG.md',source);
+  write('changelog/CHANGELOG.md',portableNotes(source));
   for(const name of ['horse.mp4','horse.webm','horse.jpg','One-Horsepower.zip']){
     write('changelog/'+name,fs.readFileSync(path.join(cache,name)));
   }
@@ -136,4 +145,4 @@ function publish(out,write,headers){
     headers.push('/changelog/'+file,'  Content-Type: '+type,'  Content-Disposition: attachment; filename="'+file+'"');
   }
 }
-module.exports={publish,render};
+module.exports={publish,render,portableNotes};

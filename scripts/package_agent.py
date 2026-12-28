@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 import zlib
 
-from release_files import ROOT, contents, manifest, web_archive
+from release_files import ROOT, prepare_guides, contents, manifest, web_archive
 
 AGENT = "Khartoum-Agent"
 STARTER = AGENT + "-Starter.zip"
@@ -287,7 +287,7 @@ No model, server or npm install is required for the example recipes.
 """}
     if starter:
         entries["Start here.txt"] = STARTER_GUIDE
-    paths = [*AGENT_BUILD, "khartoum/docs/agent.md", "khartoum/Khartoum.html",
+    paths = [*AGENT_BUILD, "khartoum/docs/agent.md", "khartoum/investigation.blood", "khartoum/Khartoum.html",
              *("khartoum/examples/" + f for f in AGENT_SAMPLES),
              *NOTICES]
     for name, data in contents(paths).items():
@@ -299,6 +299,9 @@ No model, server or npm install is required for the example recipes.
             dest = name.removeprefix("khartoum/")
         if dest.startswith("docs/"):
             data = data.split(b"<!-- source checkout -->", 1)[0].rstrip() + b"\n"
+            # Only the agent guide is in this ZIP. The broader Excel guides live in the repo.
+            for guide in (b"excel.md", b"compatibility.md"):
+                data = data.replace(b"](" + guide, b"](https://github.com/juancgarza/khartoum/blob/main/khartoum/docs/" + guide)
         if dest in entries:
             raise ValueError(dest)
         entries[dest] = data
@@ -336,6 +339,7 @@ No model, server or npm install is required for the example recipes.
 
 
 def write_agent(path, entries):
+    prepare_guides(entries)
     entries["SHA256SUMS"] = manifest(entries)
     web_archive(path, {f"{AGENT}/{name}": data for name, data in entries.items()})
 

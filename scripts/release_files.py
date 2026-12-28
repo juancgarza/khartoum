@@ -1,6 +1,8 @@
 """Shared file checks for the Linux, offline and standalone local agent releases."""
 import hashlib
 from pathlib import Path
+import posixpath
+import re
 import struct
 import zipfile
 
@@ -36,6 +38,30 @@ def contents(items):
         if (b"app.standardartifacts.com/" + b"boards/") in data or str(ROOT).encode() in data:
             raise ValueError(f"Local reference in {name}")
     return entries
+
+
+def prepare_guides(entries, *, blood_license="blood-license.txt"):
+    """Resolve upstream notices, then check that local guide links can be followed."""
+    notice = "licenses/blood-dependencies.md"
+    if notice in entries:
+        entries[notice] = (entries[notice].replace(b"](../vault/blood-license.txt)", b"](LICENSE)")
+                           .replace(b"](LICENSE)", b"](" + blood_license.encode() + b")")
+                           .replace(b"](UNICODE-LICENSE.txt)", b"](blood-unicode.txt)"))
+    files = set(entries)
+    for name in entries:
+        files.update(p.as_posix() for p in Path(name).parents)
+    for doc, data in entries.items():
+        if not doc.endswith(".md"):
+            continue
+        # A number format such as [Red](0.00) inside a code block isn't a link.
+        text = re.sub(r"^```[^\n]*\n.*?^```[ \t]*$", "", data.decode(), flags=re.M | re.S)
+        for link in re.findall(r"\]\(([^)\s]+)\)", text):
+            target = link.split("#", 1)[0]
+            if not target or re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+                continue
+            dest = posixpath.normpath(posixpath.join(posixpath.dirname(doc), target))
+            if dest not in files:
+                raise ValueError(f"Missing archive link from {doc} to {link}")
 
 
 def manifest(entries):

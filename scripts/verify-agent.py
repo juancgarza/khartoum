@@ -55,6 +55,7 @@ def unpack(path, base, starter=False):
         assert files["Khartoum-Changes.html"].count(b'<script id="kh-program" data-changes-tour>') == 1
     assert b"@modelcontextprotocol/server" in files["Third-party notices.txt"]
     assert b"<!-- source checkout -->" not in files["docs/agent.md"]
+    assert files["investigation.blood"] == (SOURCE / "khartoum/investigation.blood").read_bytes()
 
 
 def check(root, browser, starter=False):
