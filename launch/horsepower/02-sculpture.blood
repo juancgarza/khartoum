@@ -1,0 +1,194 @@
+
+// Carved cross sections. Each ring's dorsal and ventral profiles are
+// independent. Cubic interpolation also gives a smooth normal at each ring.
+@derive(Copy)
+priv struct Section { x:f32, y:f32, h:f32, w:f32 }
+priv fn cut(x:f32, low:f32, high:f32, width:f32) -> Section {
+    Section { x, y:(low+high)*0.5, h:(high-low)*0.5, w:width }
+}
+priv fn interpolate(profile: [Section], k:u64, t:f32) -> Section {
+    let i = if k > 0 { k-1 } else { 0u64 }
+    let j = if k+2 < profile.len { k+2 } else { k+1 }
+    let a = profile[i]
+    let b = profile[k]
+    let c = profile[k+1]
+    let d = profile[j]
+    Section {
+        x:mix(b.x,c.x,t), y:spline(a.y,b.y,c.y,d.y,t)
+        h:spline(a.h,b.h,c.h,d.h,t), w:spline(a.w,b.w,c.w,d.w,t)
+    }
+}
+priv fn vertex(s:Section, c:f32, d:f32) -> bloodshot.V3 { v(s.x,s.y+s.h*c,s.w*d) }
+priv fn station(profile:[Section], j:u64, count:u64, steps:u64) -> Section {
+    if j == count { return profile[profile.len-1] }
+    interpolate(profile,j/steps,(j%steps).to_f32()/steps.to_f32())
+}
+priv fn carve(profile:[Section], steps:u64, around:u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let rings = (profile.len-1)*steps
+    for j in 0..(rings+1) {
+        let prev = station(profile, if j>0 { j-1 } else { j },rings,steps)
+        let curr = station(profile,j,rings,steps)
+        let next = station(profile, if j<rings { j+1 } else { j },rings,steps)
+        for i in 0..around {
+            let ang = i.to_f32()*TAU/around.to_f32()
+            let c = cs(ang)
+            let d = sn(ang)
+            let side = v(0.0,-curr.h*d,curr.w*c)
+            let axis = vertex(next,c,d).sub(vertex(prev,c,d))
+            let n = side.cross(axis).unit()
+            m.vertex(vertex(curr,c,d), n, j.to_f32()/rings.to_f32(), i.to_f32()/around.to_f32())
+            if j != 0 {
+                let a = (j-1)*around+i
+                let b = (j-1)*around+(i+1)%around
+                m.triangle(a,b,a+around)
+                m.triangle(b,b+around,a+around)
+            }
+        }
+    }
+    move m
+}
+
+priv fn horse_curve() -> Vec<Section> {
+    [
+        cut(-0.928, 0.012,0.036,0.012), cut(-0.914,-0.060,0.125,0.083)
+        cut(-0.870,-0.137,0.198,0.157), cut(-0.753,-0.226,0.266,0.218)
+        cut(-0.624,-0.249,0.288,0.239), cut(-0.460,-0.212,0.262,0.221)
+        cut(-0.296,-0.232,0.237,0.239), cut(-0.092,-0.285,0.224,0.290)
+        cut( 0.138,-0.316,0.250,0.298), cut( 0.309,-0.332,0.291,0.274)
+        cut( 0.474,-0.318,0.325,0.241), cut( 0.635,-0.270,0.288,0.234)
+        cut( 0.753,-0.201,0.227,0.220), cut( 0.829,-0.106,0.144,0.165)
+        cut( 0.862,-0.033,0.077,0.092), cut( 0.875, 0.019,0.028,0.006)
+    ]
+}
+priv fn barrel() -> bloodshot.Mesh3D { carve(horse_curve(),4,48) }
+priv fn crest() -> bloodshot.Mesh3D {
+    carve([
+        cut(-0.200,-0.072,0.019,0.056), cut(-0.101,-0.221,0.182,0.204)
+        cut( 0.045,-0.244,0.211,0.215), cut( 0.183,-0.248,0.220,0.197)
+        cut( 0.305,-0.191,0.204,0.175), cut( 0.456,-0.164,0.207,0.151)
+        cut( 0.601,-0.125,0.190,0.130), cut( 0.714,-0.102,0.154,0.114)
+        cut( 0.810,-0.085,0.111,0.098), cut( 0.877,-0.039,0.038,0.048)
+        cut( 0.892,-0.004,0.004,0.006)
+    ],5,40)
+}
+priv fn face_mesh() -> bloodshot.Mesh3D {
+    carve([
+        cut(-0.097,-0.049,-0.037,0.011), cut(-0.081,-0.134,0.033,0.060)
+        cut(-0.029,-0.211,0.077,0.093), cut(0.046,-0.242,0.099,0.126)
+        cut(0.121,-0.237,0.115,0.142), cut(0.191,-0.201,0.122,0.127)
+        cut(0.258,-0.158,0.109,0.106), cut(0.329,-0.126,0.082,0.081)
+        cut(0.431,-0.104,0.059,0.076), cut(0.500,-0.111,0.054,0.083)
+        cut(0.563,-0.101,0.060,0.093), cut(0.604,-0.084,0.045,0.079)
+        cut(0.642,-0.063,0.017,0.053), cut(0.657,-0.031,-0.017,0.012)
+    ],5,48)
+}
+priv fn ear_mesh() -> bloodshot.Mesh3D {
+    carve([cut(-0.035,-0.014,0.012,0.017),cut(0.0,-0.028,0.033,0.036),
+        cut(0.052,-0.024,0.040,0.041),cut(0.099,-0.015,0.032,0.027),
+        cut(0.160,0.014,0.021,0.003)],4,20)
+}
+priv fn ribbon() -> bloodshot.Mesh3D {
+    carve([cut(-0.023,-0.18,0.22,0.33),cut(0.043,-0.54,0.47,0.8),
+        cut(0.18,-0.11,1.42,1.0),cut(0.35,0.04,1.80,0.81),
+        cut(0.60,-0.59,0.76,0.55),cut(0.85,-0.42,0.10,0.37),
+        cut(1.0,0.76,0.79,0.016)],4,12)
+}
+priv fn thigh() -> bloodshot.Mesh3D {
+    carve([cut(-0.47,-0.036,-0.013,0.009),cut(-0.39,-0.266,0.297,0.239),
+        cut(-0.08,-0.448,0.455,0.337),cut(0.18,-0.407,0.443,0.302),
+        cut(0.53,-0.246,0.366,0.244),cut(0.79,-0.170,0.251,0.185),
+        cut(0.99,-0.125,0.138,0.137),cut(1.111,-0.013,0.018,0.017)],4,28)
+}
+priv fn shank() -> bloodshot.Mesh3D {
+    carve([cut(-0.096,-0.02,0.02,0.02),cut(0.0,-0.147,0.166,0.150),
+        cut(0.22,-0.164,0.190,0.142),cut(0.53,-0.100,0.126,0.105),
+        cut(0.84,-0.076,0.083,0.084),cut(0.976,-0.099,0.103,0.091),
+        cut(1.044,-0.019,0.021,0.018)],4,24)
+}
+priv fn cannon() -> bloodshot.Mesh3D {
+    carve([cut(-0.041,-0.02,0.02,0.02),cut(0.016,-0.107,0.113,0.114),
+        cut(0.198,-0.083,0.090,0.084),cut(0.620,-0.074,0.079,0.071),
+        cut(0.848,-0.098,0.102,0.088),cut(0.988,-0.129,0.132,0.115),
+        cut(1.071,-0.03,0.036,0.032)],3,20)
+}
+priv fn profile(r:f32, y:f32) -> bloodshot.Profile3D { bloodshot.profile3d(r,y) }
+priv fn shoe() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([profile(0.0,0.0),profile(0.066,0.0),profile(0.078,0.006),
+        profile(0.079,0.015),profile(0.056,0.082),profile(0.052,0.086),profile(0.0,0.086)],32)
+}
+priv struct Stock {
+    body:bloodshot.MeshId, neck:bloodshot.MeshId, head:bloodshot.MeshId
+    ear:bloodshot.MeshId, fall:bloodshot.MeshId, muscle:bloodshot.MeshId
+    shaft:bloodshot.MeshId, ankle:bloodshot.MeshId, hoof:bloodshot.MeshId
+    bead:bloodshot.MeshId, ring:bloodshot.MeshId, barrel:bloodshot.MeshId
+    box:bloodshot.MeshId, rect:bloodshot.MeshId, disc:bloodshot.MeshId
+    cloth:bloodshot.MeshId, braid:bloodshot.MeshId, piping:bloodshot.MeshId
+    girth:bloodshot.MeshId, seat:bloodshot.MeshId, stripe:bloodshot.MeshId, dial:bloodshot.MeshId, screen:bloodshot.MeshId
+}
+priv fn cast(mut g:bloodshot.Geometry3D) -> Stock {
+    Stock {
+        screen:g.add(backdrop()),dial:g.add(bloodshot.Mesh3D.ring(0.993,1.0,0.008,0.001,256)),body:g.add(barrel()), neck:g.add(crest()), head:g.add(face_mesh())
+        ear:g.add(ear_mesh()), fall:g.add(ribbon()), muscle:g.add(thigh())
+        shaft:g.add(shank()), ankle:g.add(cannon()), hoof:g.add(shoe())
+        bead:g.add(bloodshot.Mesh3D.sphere(1.0,1)), ring:g.add(bloodshot.Mesh3D.ring(0.86,1.0,0.14,0.028,40))
+        barrel:g.add(bloodshot.Mesh3D.lathe([profile(0.0,-0.5),profile(0.98,-0.5),profile(1.0,-0.47),
+          profile(1.0,0.47),profile(0.98,0.5),profile(0.0,0.5)],28))
+        cloth:g.add(silk(-0.361,0.263,1.95,0.019)), braid:g.add(silk(-0.348,0.249,1.903,0.021))
+        piping:g.add(silk(-0.333,0.234,1.858,0.023)),girth:g.add(silk(0.202,0.269,3.141593,0.012))
+        seat:g.add(carve([cut(-0.32,0.234,0.252,0.019),cut(-0.29,0.222,0.314,0.088)
+            cut(-0.22,0.211,0.293,0.174),cut(-0.071,0.216,0.278,0.186),
+            cut(0.057,0.209,0.295,0.166),cut(0.170,0.228,0.329,0.113),cut(0.211,0.246,0.273,0.019)],3,24))
+        stripe:g.add(carve([cut(0.095,0.104,0.109,0.004),cut(0.152,0.110,0.123,0.029),
+            cut(0.208,0.109,0.126,0.023),cut(0.268,0.094,0.111,0.014),
+            cut(0.336,0.075,0.084,0.011),cut(0.406,0.059,0.063,0.004)],5,12))
+        box:g.add(bloodshot.Mesh3D.slab(v(1.0,1.0,1.0),0.0)), rect:g.add(bloodshot.Mesh3D.panel())
+        disc:g.add(bloodshot.Mesh3D.lathe([profile(0.0,-0.5),profile(0.91,-0.5),profile(0.96,-0.46),
+          profile(1.0,-0.33),profile(1.0,0.33),profile(0.96,0.46),profile(0.91,0.50),profile(0.0,0.50)],64))
+    }
+}
+
+// Saddlery lies on the same cubic rib cage as the body. Layer the broad
+// outer blanket, narrow brass braid and leather top at millimetre offsets.
+priv fn rib(p:[Section],x:f32) -> Section {
+    for i in 1..p.len {
+        if p[i].x >= x { return interpolate(p,i-1,ramp(x,p[i-1].x,p[i].x)) }
+    }
+    p[p.len-1]
+}
+priv fn silk(left:f32,right:f32,limit:f32,thick:f32) -> bloodshot.Mesh3D {
+    let p = horse_curve()
+    let m = bloodshot.Mesh3D {}
+    for j in 0..19 {
+        let x = mix(left,right,j.to_f32()/18.0)
+        let r = rib(p,x)
+        for i in 0..49 {
+            let a = (i.to_f32()/24.0-1.0)*limit
+            let c = cs(a)
+            let d = sn(a)
+            let t = vertex(rib(p,x+0.001),c,d).sub(vertex(rib(p,x-0.001),c,d))
+            let normal = v(0.0,-d*r.h,c*r.w).cross(t).unit()
+            m.vertex(vertex(r,c,d).add(normal.mul(thick)),normal,x,a)
+            if j>0 && i>0 {
+                let l = (j-1)*49+i-1
+                m.triangle(l,l+1,l+49)
+                m.triangle(l+1,l+50,l+49)
+            }
+        }
+    }
+    move m
+}
+
+// The dial bitmap occupies the middle eighth. Clamp its ink-black border
+// at either end so even a grazing angle sees a continuous infinity wall.
+priv fn backdrop() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for i in 0..4 {
+        let x = (i%2).to_f32()-0.5
+        let y = (i/2).to_f32()-0.5
+        m.vertex(v(x*8.0,y*2.0,0.0),v(0.0,0.0,1.0),0.5+x*8.0,0.5+y*2.0)
+    }
+    m.triangle(0,1,2)
+    m.triangle(2,1,3)
+    move m
+}

@@ -1,0 +1,100 @@
+
+// The four event clocks come exclusively from columns C:F. During stance
+// d(hoof.x)/d(phase) = -4.4, keeping the toe fixed to the moving floor.
+// During flight interpolate position, height and toe pitch simultaneously.
+priv fn arc(keys:[bloodshot.V3], u:f32) -> bloodshot.V3 {
+    let scaled = u*(keys.len-1).to_f32()
+    let k = scaled.to_u64()
+    if k+1 >= keys.len { return keys[keys.len-1] }
+    let t = scaled-k.to_f32()
+    let a = if k == 0 { keys[0].mul(2.0).sub(keys[1]) } else { keys[k-1] }
+    let b = keys[k]
+    let c = keys[k+1]
+    let d = if k+2 < keys.len { keys[k+2] } else { c.mul(2.0).sub(b) }
+    v(spline(a.x,b.x,c.x,d.x,t),spline(a.y,b.y,c.y,d.y,t),spline(a.z,b.z,c.z,d.z,t))
+}
+priv fn flight(p:f32, front:bool) -> bloodshot.V3 {
+    let reach:f32 = if front { 0.478 } else { 0.386 }
+    if p <= 0.2 { return v(reach-4.4*p,0.0,0.0) }
+    let u = (p-0.2)*1.25
+    if front {
+        arc([
+            v(-0.402,0.0,0.0),v(-0.791,0.179,-0.94),v(-0.906,0.363,-1.36),
+            v(-0.725,0.452,-1.53),v(-0.345,0.501,-1.53),v(0.122,0.507,-1.25),
+            v(0.569,0.446,-0.74),v(0.853,0.284,-0.29),v(0.761,0.087,0.12),v(0.478,0.0,0.0)
+        ],u)
+    } else {
+        arc([
+            v(-0.494,0.0,0.0),v(-0.820,0.139,-0.78),v(-1.027,0.265,-1.04),
+            v(-1.073,0.335,-1.16),v(-0.883,0.313,-1.25),v(-0.433,0.308,-1.35),
+            v(0.016,0.270,-1.09),v(0.450,0.187,-0.53),v(0.607,0.078,0.08),v(0.386,0.0,0.0)
+        ],u)
+    }
+}
+priv fn chassis(q:Step) -> bloodshot.Transform3D {
+    let phi = q.lh*TAU
+    let y = 1.244+0.064*cs(2.0*(phi+0.72)) + 0.024*cs(phi+0.68)
+    let a = 0.089*sn(phi+0.18) - 0.023*cs(phi*2.0)
+    rz(v(-0.023*cs(2.0*phi),y,0.0),a)
+}
+priv fn neck_pose(q:Step) -> bloodshot.Transform3D {
+    let phi = q.lh*TAU
+    let a = 0.733 + 0.088*sn(phi+0.41) + 0.037*sn(2.0*phi)
+    rz(chassis(q).point(v(0.513,0.086,0.0)),a)
+}
+priv fn head_pose(q:Step) -> bloodshot.Transform3D {
+    let phi = q.lh*TAU
+    let a = -0.753 + 0.097*sn(phi-1.20) - 0.053*sn(2.0*phi+0.36)
+    rz(neck_pose(q).point(v(0.777,0.03,0.0)),a)
+}
+priv struct Chain {
+    root:bloodshot.V3, flex:bloodshot.V3, knee:bloodshot.V3, ankle:bloodshot.V3
+    sole:bloodshot.Transform3D
+}
+// Solve the flexed carpus (+) and hock (-) in the sagittal plane. The
+// proximal joint leads the foot. A soft reach limit avoids a knee snap.
+priv fn chain(q:Step, side:f32, front:bool) -> Chain {
+    let p = if front { if side>0.0 { q.lf } else { q.rf } }
+            else { if side>0.0 { q.lh } else { q.rh } }
+    let f = flight(p,front)
+    let z = side*(if front { 0.168 } else { 0.163 })
+    let x:f32 = if front { 0.639 } else { -0.608 }
+    let root = chassis(q).point(v(x, if front { -0.043 } else { 0.011 }, z))
+    let lift = 0.072*std.f32.abs(sn(f.z))
+    let sole = rz(v(x+f.x, f.y+lift, z), f.z)
+    let flexion = sn(ramp(p,0.0,0.2)*3.141593)
+    let ankle = sole.point(v(-0.072-0.031*flexion,0.166-0.032*flexion,0.0))
+    let ray = ankle.sub(root)
+    let length = ray.length()
+    let angle = std.f32.atan2(ray.x,-ray.y)
+    let dir:f32 = if front { 1.0 } else { -1.0 }
+    let top:f32 = if front { 0.351 } else { 0.446 }
+    let mid:f32 = if front { 0.437 } else { 0.402 }
+    let low:f32 = if front { 0.341 } else { 0.356 }
+    // Stifle rotation trails rear toe-off as the pelvis pushes forward.
+    // The forearm straightens across footfall, then folds in recovery.
+    let hock = 0.225 + 0.653*cs(TAU*(p+0.125)) - 0.018*sn(p*2.0*TAU)
+    let bent = angle*0.50 - 0.516 - 0.238*sn(TAU*(p-0.11))
+    let ca = ui.clamp01((length*length+top*top-(mid+low)*(mid+low))/(2.0*length*top))
+    let straight = angle-std.f32.atan2(std.f32.sqrt(1.0-ca*ca),ca)
+    let elbow = mix(straight,bent,ramp(p,0.185,0.330)*ramp(p,0.954,0.809))
+    let reach = ramp(length,top+mid+low-0.165,top+mid+low+0.02)
+    let flex_a = if front { mix(elbow,angle*0.74-0.195,reach) }
+                 else { mix(hock,angle*0.73+0.160,reach) }
+    let flex = root.add(v(sn(flex_a)*top,-cs(flex_a)*top,0.0))
+    let b = ankle.sub(flex)
+    let dist = b.length()
+    let u = b.unit()
+    let offset = (dist*dist+mid*mid-low*low)/(2.0*dist)
+    let h = mid*mid-offset*offset
+    let soft = 0.5*(h+std.f32.sqrt(h*h+0.000030))
+    let bend = std.f32.sqrt(soft)*dir
+    let knee = flex.add(u.mul(offset)).add(v(-u.y,u.x,0.0).mul(bend))
+    Chain { root,flex,knee,ankle,sole }
+}
+priv fn link(a:bloodshot.V3, b:bloodshot.V3, width:f32, depth:f32) -> bloodshot.Transform3D {
+    let d = b.sub(a)
+    let u = d.unit()
+    let y = v(-u.y,u.x,0.0).unit()
+    bloodshot.Transform3D { origin:a, x:d, y:y.mul(width), z:u.cross(y).mul(depth) }
+}

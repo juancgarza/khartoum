@@ -1,0 +1,175 @@
+<!-- Local projection window for the exported Khartoum workbook. -->
+<style>
+#hp-monitor,#hp-open{--rule:#383337;--accent:#ff4045;--hpfont:OpenMono,"SFMono-Regular",monospace;position:fixed;z-index:12;color:#faf5ed;font-family:var(--hpfont);background:#110f11;border:1px solid var(--rule);border-radius:8px;box-shadow:0 14px 38px #0007;overflow:hidden;box-sizing:border-box}
+#hp-monitor{right:22px;top:clamp(170px,25vh,238px);width:clamp(408px,calc(100vw - 920px),686px);font-size:13px}
+#hp-monitor *{box-sizing:border-box}
+#hp-monitor [hidden],#hp-open[hidden],#hp-monitor[hidden]{display:none!important}
+#hp-monitor button,#hp-open{display:inline-flex;justify-content:center;align-items:center;background:#211f21;color:#fcf5ed;border:1px solid #3f383b;padding:8px 11px;line-height:1.15;border-radius:5px;cursor:pointer;font:inherit}
+#hp-monitor button:hover,#hp-open:hover{border-color:#f47a75;color:#fff}
+#hp-monitor button:focus-visible,#hp-open:focus-visible{outline:2px solid #f47a75;outline-offset:2px}
+#hp-monitor button[aria-pressed="true"]{background:#e82534;border-color:#ff4149;color:white}
+#hp-monitor .hp-bar,#hp-monitor .hp-controls{display:flex;align-items:center;gap:8px;padding:12px 14px}
+#hp-monitor .hp-bar{border-bottom:1px solid var(--rule);font-size:12px;letter-spacing:.045em;background:#181519}
+#hp-monitor .hp-bar strong{margin-right:auto}
+#hp-monitor .hp-bar .hp-light{height:7px;width:7px;background:var(--accent);border-radius:50%;box-shadow:0 0 9px #ff3849b0}
+#hp-monitor #hp-close{background:none;font-size:19px;color:#bab2b2;line-height:16px;padding:2px;border:0;min-height:20px}
+#hp-monitor canvas{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#0b080a}
+#hp-monitor #hp-feet{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+#hp-monitor #hp-feet div{position:relative;padding:10px 6px;text-align:center;color:#cabeb9;font-size:12px}
+#hp-monitor #hp-feet div+div{border-left:1px solid var(--rule)}
+#hp-monitor #hp-feet b{display:block;font-weight:500;color:#fff;font-size:16px;line-height:1.7;font-variant-numeric:tabular-nums}
+#hp-monitor #hp-feet i{position:absolute;bottom:0;left:0;height:2px;background:#ff3d46;width:100%;transform-origin:left;transform:scaleX(0)}
+#hp-monitor #hp-rate{margin-right:auto;line-height:1.4;white-space:nowrap;color:#fcf6ea;font-weight:bold}
+#hp-monitor #hp-rate span{color:#ff5155}
+#hp-monitor #hp-toggle{padding:8px 10px;margin-left:4px}
+#hp-monitor #hp-rate small{display:block;color:#bcafab;font-weight:400;font-size:10px;line-height:1.3}
+#hp-monitor #hp-seek{appearance:none;touch-action:pan-y;cursor:pointer;width:28%;height:22px;min-height:0;padding:0;margin:0 6px;border:none;background:linear-gradient(to right,var(--accent) var(--p,0%),#4b4448 var(--p,0%)) no-repeat center/100% 3px}
+#hp-monitor #hp-seek::-webkit-slider-thumb{appearance:none;width:9px;height:13px;background:#fff9ef;border-radius:2px;box-shadow:0 1px 3px #0006}
+#hp-monitor #hp-seek::-moz-range-thumb{width:9px;height:13px;background:#fff9ef;border:0;border-radius:2px}
+#hp-monitor #hp-seek:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
+#hp-monitor #hp-time{color:#c5b6b1;font-size:11px;letter-spacing:.04em}
+#hp-open{right:20px;bottom:60px;gap:8px;font:12px var(--hpfont);padding:12px 14px;color:white}
+#hp-open:before{content:"▶";color:#ff3c45}
+@media(max-width:1335px){#hp-monitor{right:14px;width:398px;top:auto;bottom:56px;font-size:12px}}
+@media(max-height:740px) and (min-width:801px){#hp-monitor{top:auto;bottom:52px;width:min(470px,calc((100vh - 242px)*1.55))}}
+@media(max-width:800px){
+  #hp-monitor{left:auto;right:8px;bottom:52px;width:min(calc(100vw - 16px),370px);max-height:62vh;overflow:auto}
+  #hp-monitor canvas{max-height:30vh;object-fit:contain}
+  #hp-monitor .hp-bar,#hp-monitor .hp-controls{padding:8px;gap:5px;font-size:11px}
+  #hp-monitor #hp-seek{width:22%}
+  #hp-monitor .hp-bar strong{font-size:10px}
+  #hp-monitor button{padding:7px 9px}
+  #hp-monitor #hp-feet div{padding:5px 2px;font-size:10px}
+  #hp-monitor #hp-feet b{font-size:13px}
+}
+@media(max-width:365px){
+  #hp-monitor .hp-controls{gap:4px}
+  #hp-monitor #hp-rate small{font-size:8px}
+  #hp-monitor #hp-seek{width:16%}
+  #hp-monitor button,#hp-monitor #hp-toggle{padding:6px 7px}
+}
+@media print{#hp-open,#hp-monitor{display:none!important}}
+</style>
+<aside id="hp-monitor" hidden aria-label="One Horsepower animation viewer">
+  <div class="hp-bar"><span class="hp-light"></span><strong>ONE HORSEPOWER</strong>
+    <input type="range" min="0" max="1079" step="1" value="0" id="hp-seek" aria-label="Seek to worksheet frame" title="Scrub the sheet. Use the arrow keys to step through frames.">
+    <span id="hp-time">F 0000</span>
+    <button type="button" id="hp-close" aria-label="Minimize horse preview" title="Minimize">−</button>
+  </div>
+  <canvas id="hp-canvas" width="960" height="540" role="img" aria-label="A red mechanical horse runs at the speed in cell B2."></canvas>
+  <div id="hp-feet">
+    <div>Hind L<b>0.000</b><i></i></div><div>Hind R<b>0.000</b><i></i></div>
+    <div>Fore L<b>0.000</b><i></i></div><div>Fore R<b>0.000</b><i></i></div>
+  </div>
+  <div class="hp-controls">
+    <span id="hp-rate"><span>B2</span> <b>2</b> m/s<small>Presets adjust B5</small></span>
+    <button type="button" data-hp="-1" aria-label="Set B2 to minus 1, reverse">−1</button>
+    <button type="button" data-hp="0" aria-label="Set B2 to zero, stop">0</button>
+    <button type="button" data-hp="2" aria-label="Set B2 to 2, slow motion">2</button>
+    <button type="button" data-hp="8" aria-label="Set B2 to 8, race">8</button>
+    <button id="hp-toggle" type="button" title="Pause preview">Pause</button>
+  </div>
+</aside>
+<button type="button" hidden id="hp-open">One Horsepower</button>
+<script>
+(()=>{
+  const el=id=>document.getElementById('hp-'+id);
+  const host=el('monitor'),ctx=el('canvas').getContext('2d',{alpha:false});
+  const speeds=[...host.querySelectorAll('[data-hp]')];
+  const readouts=[...el('feet').querySelectorAll('b')];
+  const lines=[...el('feet').querySelectorAll('i')];
+  // One 4.4 m stride in 66 physical Bloodshot exposures at 2 m/s, 30 fps.
+  const exposures=/*POSES*/[];
+  const sprites=exposures.map(url=>{const img=new Image();img.src=url;return img});
+  const reference=/*CLOCKS*/[];
+  const seek=el('seek');
+  const wrap=x=>x-Math.floor(x);
+  // Pick the nearest physical pose using all four clocks, including across
+  // the 0/1 boundary. Adjusting another hoof can also change the nearest pose.
+  function choose(vals){
+    let nearest=0,best=Infinity;
+    for(let i=0;i<reference.length;i++){
+      let error=0;
+      for(let j=0;j<4;j++){
+        const d=wrap(vals[j]-reference[i][j]+0.5)-0.5;
+        error+=d*d;
+      }
+      if(error<best){best=error;nearest=i}
+    }
+    return nearest;
+  }
+  let running=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let idx=0,cursor=0,stamp=0,previousRate=null,lastSprite=-1,frame=-1,painted=false,lastValues=[];
+  const pauseText=()=>{el('toggle').textContent=running?'Pause':'Play';el('toggle').title=running?'Pause preview':'Play preview'};
+  host.addEventListener('keydown',e=>e.stopPropagation());
+  seek.oninput=()=>{
+    cursor=Number(seek.value);
+    running=false;pauseText();stamp=0;frame=-1;
+  };
+  el('toggle').onclick=()=>{running=!running;pauseText();stamp=0};
+  el('close').onclick=()=>{host.hidden=true;el('open').hidden=false};
+  el('open').onclick=()=>{host.hidden=false;el('open').hidden=true;stamp=0};
+  const cell=(r,c)=>{
+    const text=model.getCell(0,r,c)?.text;
+    return text==null||String(text).trim()===''?NaN:Number(text);
+  };
+  const phases=r=>[3,4,5,6].map(c=>cell(r,c));
+  speeds.forEach(btn=>btn.onclick=()=>{
+    if(book.index!==0 || book.sheets[0].name!=='Gallop')return;
+    const speed=Number(btn.dataset.hp);
+    const travel=cell(7+idx,2),hz=cell(3,2);
+    // Change the intercept and slope together so Stop really holds the
+    // current pose. Direct typing in B2 always leaves the other cells alone.
+    const offset=travel-idx*speed/hz;
+    const simple=Number.isFinite(Number(raw(1,4)));
+    select(1,1);
+    writeCells(()=>{
+      if(simple&&speed!==cell(2,2)&&Number.isFinite(offset))
+        set(1,4,String(Number(offset.toFixed(10))));
+      set(1,1,btn.dataset.hp);
+    });
+    stamp=0;
+    running=true;pauseText();
+  });
+  function tick(now){
+    requestAnimationFrame(tick);
+    if(host.hidden || document.hidden || !window.khartoumReady)return;
+    if(typeof model==='undefined' || !model || book.index!==0 || book.sheets[0]?.name!=='Gallop'){
+      el('time').textContent='OPEN GALLOP';stamp=0;frame=-1;return;
+    }
+    const hz=cell(3,2),speed=cell(2,2),stride=cell(4,2);
+    if(!Number.isFinite(speed)||!(hz>0&&hz<=240)||!(stride>0)){el('time').textContent='CHECK B2:B4';stamp=0;frame=-1;return}
+    const changed=speed!==previousRate;
+    if(stamp && running && !changed)cursor+=Math.min(0.14,(now-stamp)/1000)*hz;
+    stamp=now;
+    idx=Math.floor(cursor)%1080;
+    const vals=phases(7+idx);
+    if(!vals.every(Number.isFinite)){el('time').textContent='CHECK C:F';stamp=0;frame=-1;return}
+    if(frame===idx&&!changed&&painted&&vals.every((p,j)=>p===lastValues[j]))return;
+    lastValues=vals;
+    previousRate=speed;
+    const sprite=choose(vals);
+    let image=sprites[sprite];
+    if(!image?.naturalWidth)image=sprites.find(i=>i.naturalWidth);
+    if(image&&lastSprite!==sprite)ctx.drawImage(image,0,0,960,540);
+    painted=!!image&&image===sprites[sprite];
+    lastSprite=painted?sprite:-1;
+    seek.value=String(idx);seek.style.setProperty('--p',(idx/1079*100)+'%');
+    seek.setAttribute('aria-valuetext','Frame '+idx+', row '+(idx+7));
+    el('time').title='Row '+(idx+7)+' in Gallop';
+    el('time').textContent='F '+String(idx).padStart(4,'0');
+    readouts.forEach((out,j)=>{
+      const v=wrap(vals[j]);
+      out.textContent=v.toFixed(3);lines[j].style.transform='scaleX('+v+')';
+    });
+    el('rate').querySelector('b').textContent=String(Math.round(speed*1000)/1000);
+    speeds.forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.hp)===speed)));
+    frame=idx;
+  }
+  function begin(){
+    if(!window.khartoumReady){requestAnimationFrame(begin);return}
+    host.hidden=false;pauseText();requestAnimationFrame(tick);
+  }
+  begin();
+})();
+</script>

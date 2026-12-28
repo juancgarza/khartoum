@@ -1,0 +1,11 @@
+my spreadsheet has exactly one horsepower.
+
+his name is Khartoum.
+
+one row per frame. one column per hoof. cell B2 controls his speed.
+
+i probably should’ve stopped at 2.
+
+made with Khartoum + Bloodshot, both in @blood_lang 🩸
+
+https://github.com/juancgarza/khartoum

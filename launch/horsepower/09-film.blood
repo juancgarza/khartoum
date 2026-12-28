@@ -1,0 +1,146 @@
+
+priv struct Rig { k:Stock, map:bloodshot.Map3D, rows:Vec<Step>, pane:Option<Pane>, fonts:Fonts, projection:bool, poster:bool, upright:bool, phone:Option<Reels> }
+impl bloodshot.Painter for Rig {
+    fn draw(r:Rig, sample:bloodshot.Sample, mut stage:bloodshot.Stage, mut view:ui.View<bloodshot.PreviewMsg>) {
+        view.stack("Horsepower",ui.Box { w:ui.Sizing.Fill,h:ui.Sizing.Fill }) { mut view =>
+            let n = sample.frame
+            let f = n.to_f32()
+            let desktop = n>=174 && n<234
+            let table = n>=234 && n<288
+            let edit = (n>=398 && n<486) || (n>=672 && n<729)
+            let main_cut = !r.projection && !r.poster
+            if r.phone is .Some(reels) {
+                vertical(mut view,mut stage,r.fonts,r.rows,reels,n)
+            } else if main_cut && (desktop || table || edit || n>=939) {
+                stage.bleed_begin(view)
+                if desktop {
+                    desk(mut view,mut stage,n)
+                } else if table {
+                    ledger(mut view,mut stage,r.fonts,r.rows,n)
+                } else if edit {
+                    edit_cell(mut view,mut stage,r.fonts,f)
+                } else if n<1001 {
+                    spill(mut view,mut stage,r.fonts,f)
+                } else {
+                    imprint(mut view,mut stage,r.fonts,f)
+                }
+                stage.bleed_end(view)
+            } else {
+                let close = if r.poster { f } else if main_cut && f>=729.0 && f<939.0 { f+0.64 } else { f+0.36 }
+                let a = frame_at(r.rows,f)
+                let b = frame_at(r.rows,close)
+                let running = main_cut && f>=729.0 && f<939.0
+                let gap = 1.578+r.rows[855].x-a.x
+                let eye = if r.poster && r.upright { portrait_high() } else if r.poster { portrait() } else if running { chase_camera(a,f,gap) } else { camera(a,f) }
+                let end = if r.poster { eye } else if running { chase_camera(b,close,gap+a.x-b.x) } else { camera(b,close) }
+                let dawn = if running { ramp(f,856.0,871.0) } else { 0.0 }
+                let sky = v(0.007,0.004,0.008).add(v(0.041,0.066,0.157).mul(dawn))
+                // On the wide gallops, a four-ray pilot is enough to identify
+                // quiet pixels. Refine the enamel, tack and thin strands further.
+                let wide = main_cut && ((n>=82 && n<174) || (n>=486 && n<672))
+                stage.scene3d.begin_shutter(eye,end,bloodshot.Trace3D {
+                    spp:16u32,bounces:3u32,denoise_passes:3u32,coverage_filter:0.52
+                    min_spp:if wide { 4u32 } else { 8u32 }
+                    sample_key:.Some(165u64),environment:sky,exposure:1.06
+                })
+                if running && r.pane is .Some(glass) {
+                    runway(mut stage.scene3d,r.k,glass,a,b,f,close,gap)
+                } else {
+                    set(mut stage.scene3d,r.k,r.map,a,b,if r.poster { 114.0 } else { f })
+                }
+                horse(mut stage.scene3d,r.k,a,b)
+                stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                    log_contrast:1.055,bloom_threshold:1.11,bloom_intensity:0.070,bloom_radius_px:21.0,vignette:0.34
+                })
+                if r.poster && r.upright {
+                    cover_phone(mut view,mut stage,r.fonts)
+                } else if r.poster {
+                    cover(mut view,mut stage,r.fonts)
+                } else if !r.projection && n>=288 && n<398 {
+                    metrics(mut view,mut stage,r.fonts,eye,a,n)
+                } else if !r.projection && n>=486 && n<672 {
+                    gauge(mut view,mut stage,r.fonts,f)
+                }
+            }
+        }
+    }
+}
+priv fn film(projection:bool,poster:bool,upright:bool,phone:Option<Reels>) -> bloodshot.Scene<Rig> needs { std.sys.Fs,bloodshot.Host,bloodshot.TextHost } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let fonts = Fonts { poster:face(16u8,BANNER)?,number:face(17u8,NUMERAL)?,small:face(18u8,LABEL)? }
+    let k = cast(mut g)
+    let map = dial_texture(mut g)?
+    let glass:Option<Pane> = if projection || poster || upright { .None } else { .Some(panel_glass(mut g)?) }
+    let rig = Rig { k,map,rows:take()?,pane:move glass,fonts:move fonts,projection,poster,upright,phone }
+    let images:Vec<bloodshot.ImageSpec> = []
+    if poster || upright { images.push(bloodshot.ImageSpec {slot:2u32,path:"mark.png"}) }
+    if !projection && !poster && !upright {
+        images.push(bloodshot.ImageSpec {slot:1u32,path:"desktop.png"})
+        images.push(bloodshot.ImageSpec {slot:2u32,path:"mark.png"})
+        for i in 174..234 {
+            images.push(bloodshot.ImageSpec {slot:3u32+(i-174).to_u32(),path:"screens/f$i.png"})
+        }
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("One")
+    seq.seek(at_frame(82))
+    let _ = seq.beat("Khartoum")
+    seq.seek(at_frame(174))
+    let _ = seq.beat("The sheet")
+    seq.seek(at_frame(288))
+    let _ = seq.beat("Four clocks")
+    seq.seek(at_frame(398))
+    let _ = seq.beat("B2")
+    seq.seek(at_frame(486))
+    let _ = seq.beat("Zero")
+    seq.seek(at_frame(551))
+    let _ = seq.beat("Backwards")
+    seq.seek(at_frame(722))
+    let _ = seq.beat("Eight")
+    seq.seek(at_frame(855))
+    let _ = seq.beat("Shatter")
+    seq.seek(at_frame(939))
+    let _ = seq.beat("Spill")
+    seq.seek(at_frame(1001))
+    let _ = seq.beat("Undo")
+    seq.seek(at_frame(COUNT))
+    let spec = bloodshot.CanvasSpec {fps:FPS,..bloodshot.CanvasSpec.hd1080p60()}
+    bloodshot.Scene<Rig> {
+        title:"One Horsepower",duration_ns:at_frame(COUNT),rig:move rig,geometry:move g
+        spec:if upright { spec.with_size_px(bloodshot.EvenPx(1080u32),bloodshot.EvenPx(1920u32)) } else { spec }
+        tl:seq.compile_timeline()?,audio:[]
+        images:move images
+        fonts:[bloodshot.FontSpec {slot:16u8,spec:BANNER},bloodshot.FontSpec {slot:17u8,spec:NUMERAL},
+            bloodshot.FontSpec {slot:18u8,spec:LABEL}]
+        cuts:[at_frame(33),at_frame(52),at_frame(82),at_frame(174),at_frame(234),at_frame(288),at_frame(398),
+            at_frame(486),at_frame(551),at_frame(672),at_frame(729),at_frame(774),at_frame(796),at_frame(826),
+            at_frame(844),at_frame(879),at_frame(908),at_frame(939),at_frame(1001)]
+    }
+}
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let projection = params.boolean(bloodshot.BoolParam {name:"projection",initial:false,
+                help:"Photograph the preview loop at frames 174 through 239 without the desktop"})?
+            let poster = params.boolean(bloodshot.BoolParam {name:"poster",initial:false,
+                help:"Compose the One Horsepower key art from a single exposure"})?
+            let phone = params.boolean(bloodshot.BoolParam {name:"vertical",initial:false,
+                help:"Re-compose a portrait cut from the original rushes and phone capture"})?
+            match params.finish()? {
+                .Some(opts) => if phone && !poster {
+                    let picture = bloodshot.VideoSource.open("rushes.mov")?
+                    defer picture.close()
+                    let screen = bloodshot.VideoSource.open("mobile.mov")?
+                    defer screen.close()
+                    let reels = Reels { main:picture.plate(),sheet:screen.plate() }
+                    bloodshot.run_scene_cli(film(false,false,true,.Some(reels))?,opts)
+                } else {
+                    bloodshot.run_scene_cli(film(projection,poster,phone,.None)?,opts)
+                }
+                .None => 0u8
+            }
+        } catch { e => { std.sys.Stdio.eprintln(e.detail); 1u8 } }
+    }
+}

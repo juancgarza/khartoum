@@ -1,0 +1,70 @@
+/// One Horsepower. A kinetic sculpture driven by the Gallop worksheet in Khartoum.
+/// All spatial units are metres. The horse travels along +X, the near side is +Z.
+namespace bloodshot.horsepower
+
+priv const FPS: bloodshot.Fps = bloodshot.Fps(30u32)
+priv const COUNT: u64 = 1080
+priv const TAU: f32 = 6.28318530718
+priv fn at_frame(f: u64) -> u64 { bloodshot.frame_to_ns(f, FPS) }
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn tr(p: bloodshot.V3) -> bloodshot.Transform3D { bloodshot.Transform3D.at(p) }
+priv fn rz(p: bloodshot.V3, angle: f32) -> bloodshot.Transform3D {
+    let ca = std.f32.cos(angle)
+    let sa = std.f32.sin(angle)
+    bloodshot.Transform3D { origin: p, x:v(ca,sa,0.0), y:v(-sa,ca,0.0) }
+}
+priv fn sn(a: f32) -> f32 { std.f32.sin(a) }
+priv fn cs(a: f32) -> f32 { std.f32.cos(a) }
+priv fn fract(a: f32) -> f32 { a - std.f32.floor(a) }
+priv fn mix(a: f32, b: f32, u: f32) -> f32 { a + (b-a)*u }
+priv fn ramp(x: f32, a: f32, b: f32) -> f32 { ui.clamp01((x-a)/(b-a)) }
+priv fn spline(a: f32, b: f32, c: f32, d: f32, u: f32) -> f32 {
+    b + u*0.5*(c-a + u*(2.0*a-5.0*b+4.0*c-d + u*(3.0*(b-c)+d-a)))
+}
+priv fn between(a: bloodshot.V3, b: bloodshot.V3, u: f32) -> bloodshot.V3 {
+    a.add(b.sub(a).mul(u))
+}
+
+@derive(Copy)
+priv struct Step {
+    x: f32, lh: f32, rh: f32, lf: f32, rf: f32, speed: f32
+}
+
+priv fn num(s: str) -> f32 fails { bloodshot.Error } {
+    let n = std.num.parse_f64(s) ?? fail bloodshot.err(.Io, "Bad Gallop number '$s'")
+    if !std.f64.is_finite(n) { fail bloodshot.err(.Io, "Non-finite Gallop value") }
+    n.to_f32()
+}
+
+priv fn take() -> Vec<Step> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let txt = std.sys.Fs.read_text("gallop.tsv") ?? fail bloodshot.err(.Io, "Run workbook.cjs and copy gallop.tsv to the studio")
+    let rows = txt.split("\n")
+    let track: Vec<Step> = []
+    for line in rows {
+        if line.len() == 0 { continue }
+        let cols = line.split("\t")
+        if cols.len() != 7 || num(cols[0])? != track.len().to_f32() {
+            fail bloodshot.err(.Io, "Invalid sequence in Gallop")
+        }
+        track.push(Step { x:num(cols[1])?, lh:num(cols[2])?, rh:num(cols[3])?,
+                          lf:num(cols[4])?, rf:num(cols[5])?, speed:num(cols[6])? })
+    }
+    if track.len() != COUNT { fail bloodshot.err(.Io, "Need 1080 rows from Gallop") }
+    move track
+}
+
+priv fn cycle(a: f32, b: f32, u: f32) -> f32 {
+    fract(a + u * (fract(b-a + 0.5)-0.5))
+}
+
+// The shutter interpolates only within a row interval. Interpolate around the
+// short arc of each hoof clock, including across the 1 -> 0 boundary.
+priv fn frame_at(rows: [Step], f: f32) -> Step {
+    let n = f.to_u64()
+    if n >= COUNT-1 { return rows[COUNT-1] }
+    let u = f-n.to_f32()
+    let a = rows[n]
+    let b = rows[n+1]
+    Step { x:mix(a.x,b.x,u), speed:a.speed, lh:cycle(a.lh,b.lh,u), rh:cycle(a.rh,b.rh,u),
+           lf:cycle(a.lf,b.lf,u), rf:cycle(a.rf,b.rf,u) }
+}

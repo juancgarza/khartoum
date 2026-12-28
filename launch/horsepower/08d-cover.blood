@@ -1,0 +1,35 @@
+
+// For a thumbnail, extend the lens to the left of the gallop. Keep the
+// figure, the number on his blanket and the clock clear of the lettering.
+priv fn portrait() -> bloodshot.Camera3D {
+    let focus = v(-0.13,1.10,0.0)
+    let aim = v(-1.279,1.147,0.0)
+    let cam = orbit(aim,0.128,0.055,6.90)
+    lens(cam,aim,focus,0.044,2.72,-2.1)
+}
+priv fn cover(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts) {
+    let left:f32 = 47.0
+    let width:f32 = 301.0
+    let line = left+width*0.5
+    let one = width*100.0/fonts.poster.advance("ONE",100.0)
+    let hp = width*100.0/fonts.poster.advance("HORSEPOWER",100.0)
+    stage.image(2u32,ui.Rect.new(left,70.0,27.0,33.0),1.0)
+    label(mut view,mut stage,fonts.number,"name","KHARTOUM",148.0,87.0,22.0,PAPER)
+    label(mut view,mut stage,fonts.poster,"one","ONE",line,222.0,one*1.029,PAPER)
+    label(mut view,mut stage,fonts.poster,"unit","HORSEPOWER",line,360.0,hp,BRIGHT)
+    box(mut view,"underline",left,413.0,width,1.5,BRIGHT)
+    label(mut view,mut stage,fonts.number,"medium","A SPREADSHEET IN BLOOD",line,447.0,20.0,PAPER)
+}
+
+priv fn portrait_high() -> bloodshot.Camera3D {
+    let aim = v(-0.16,2.50,0.0)
+    let eye = orbit(aim,0.147,0.034,7.64)
+    lens(eye,aim,v(-0.06,1.12,0.0),0.0260,3.04,0.0)
+}
+priv fn cover_phone(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts) {
+    stage.image(2u32,ui.Rect.new(192.0,61.0,26.0,32.0),1.0)
+    label(mut view,mut stage,fonts.number,"name","KHARTOUM",296.0,77.0,23.0,PAPER)
+    label(mut view,mut stage,fonts.poster,"one","ONE",270.0,198.0,185.0,PAPER)
+    label(mut view,mut stage,fonts.poster,"unit","HORSEPOWER",270.0,325.0,90.0,BRIGHT)
+    label(mut view,mut stage,fonts.number,"medium","A SPREADSHEET IN BLOOD",270.0,888.0,22.0,PAPER)
+}

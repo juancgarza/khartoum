@@ -1,0 +1,25 @@
+ONE HORSEPOWER  /  KHARTOUM
+36 seconds   ·   30 frames per second   ·   English
+
+Watch One-Horsepower-X.mp4 for the wide version with visible dialogue.
+One-Horsepower-Vertical.mp4 is a separate phone edit with the same sound.
+One-Horsepower.mp4 has optional English captions. The SRT and WebVTT
+files also describe important sounds. The two PNGs are cover images.
+
+To drive the horse, open One-Horsepower.html in a desktop browser.
+The workbook runs offline. Try 0, −1, 2 and 8, or type a number into B2.
+Pause and use the slider or the arrow keys on it to inspect one frame.
+To keep the horse in place at an edit, the speed buttons also adjust B5.
+Typing directly in B2 leaves that starting offset alone.
+
+The four phase columns come from the spreadsheet. The small player
+picks the closest of 66 poses rendered in Bloodshot. The MP4 shows
+the full 3D performance, including the fictional #SPILL! gag.
+The .xlsx and .khartoum files contain the formulas without the player.
+
+Film made with Bloodshot. Original synthetic narration, music and effects
+made with Sound. Launch-post.txt is a draft. The public app opens the
+standard Khartoum workbook. This film's workbook is included here.
+
+https://github.com/juancgarza/khartoum
+https://github.com/anomalyco/bloodshot

@@ -1,0 +1,162 @@
+
+// A real screenshot of cell B2 becomes a sheet of bonded glass.
+// Clip every site by the perpendicular bisectors of its neighbours. Each
+// shard keeps the UVs of its original patch and its own rigid motion.
+priv struct Pane {
+    pattern:bloodshot.Map3D, paper:bloodshot.Map3D, door:bloodshot.Map3D
+    ink:bloodshot.Map3D, night:bloodshot.Map3D
+    pieces:Vec<Shard>
+}
+@derive(Copy)
+priv struct Shard {
+    face:bloodshot.MeshId, pos:bloodshot.V3, velocity:bloodshot.V3
+    spin:bloodshot.V3, delay:f32
+}
+priv const WIDTH:f32 = 7.2
+priv const HEIGHT:f32 = 4.041
+priv const IMPACT:f32 = 855.0
+priv fn facing(p:bloodshot.V3, angle:f32, h:f32, w:f32) -> bloodshot.Transform3D {
+    tr(p).yaw(angle).scaled(w,h,1.0)
+}
+priv fn photo(mut g:bloodshot.Geometry3D, path:str, invert:bool) -> bloodshot.Map3D
+    needs { bloodshot.Host } fails { bloodshot.Error } {
+    let src = bloodshot.decode_image_rgba(path)?
+    if !invert { return g.image(src.width,src.height,src.rgba)? }
+    let pixels:Vec<u8> = []
+    for i in 0..(src.rgba.len()/4) {
+        let x = 1.0-src.rgba[i*4].to_f32()/255.0
+        let y = 1.0-src.rgba[i*4+1].to_f32()/255.0
+        let z = 1.0-src.rgba[i*4+2].to_f32()/255.0
+        let red = ui.clamp01(0.021+0.11*x+0.49*y+0.37*z)
+        let cream = ui.clamp01(x*0.90+y*0.10)
+        pixels.push((255.0*red).to_u8())
+        pixels.push((216.0*cream).to_u8())
+        pixels.push((188.0*cream).to_u8())
+        pixels.push(255u8)
+    }
+    g.image(src.width,src.height,pixels)?
+}
+priv fn half_plane(src:[bloodshot.V3],p:bloodshot.V3,q:bloodshot.V3) -> Vec<bloodshot.V3> {
+    let out:Vec<bloodshot.V3> = []
+    let n = q.sub(p)
+    let mid = between(p,q,0.5)
+    let a = src[src.len-1]
+    let d0 = a.sub(mid).dot(n)
+    for i in 0..src.len {
+        let b = src[i]
+        let d1 = b.sub(mid).dot(n)
+        if (d0>0.0) != (d1>0.0) {
+            out.push(between(a,b,d0/(d0-d1)))
+        }
+        if d1<=0.0 { out.push(b) }
+        d0=d1
+        a=b
+    }
+    move out
+}
+priv fn tile(poly:[bloodshot.V3],p:bloodshot.V3) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for k in 0..2 {
+        let direction:f32 = if k==0 { 1.0 } else { -1.0 }
+        let base = m.positions.len()
+        for i in 0..poly.len {
+            let b = poly[i]
+            let r = b.sub(p)
+            let xyz = v(0.011*direction,r.y,-r.x)
+            m.vertex(xyz,v(direction,0.0,0.0),0.5+b.x/WIDTH,0.5+b.y/HEIGHT)
+            if i>=2 {
+                if k==0 { m.triangle(base,base+i-1,base+i) }
+                else { m.triangle(base,base+i,base+i-1) }
+            }
+        }
+    }
+    for i in 0..poly.len {
+        let a = poly[i]
+        let b = poly[(i+1)%poly.len]
+        let normal = v(0.0,a.x-b.x,a.y-b.y).unit()
+        let base = m.positions.len()
+        // The cut edge samples the thin warm silvering at the middle of the plate.
+        for j in 0..4 {
+            let xy = (if j%2==0 { a } else { b }).sub(p)
+            m.vertex(v(if j<2 { -0.011 } else { 0.011 },xy.y,-xy.x),normal,0.494,0.488)
+        }
+        m.triangle(base,base+1,base+2)
+        m.triangle(base+1,base+3,base+2)
+    }
+    move m
+}
+priv fn panel_glass(mut g:bloodshot.Geometry3D) -> Pane needs { bloodshot.Host } fails { bloodshot.Error } {
+    let sites:Vec<bloodshot.V3> = []
+    let pieces:Vec<Shard> = []
+    for j in 0..178 {
+        let i = j.to_f32()+0.37
+        let rad:f32 = if j<94 { 0.49+0.49*dice(3.94*i) } else { 1.0 }
+        let x = (dice(i+0.406)-0.5)*WIDTH*rad
+        let y = (dice(i+88.62)-0.5)*HEIGHT*rad
+        sites.push(v(x,y,0.0))
+    }
+    let w = WIDTH*0.5
+    let h = HEIGHT*0.5
+    for j in 0..sites.len() {
+        let p = sites[j]
+        let poly:Vec<bloodshot.V3> = [v(-w,-h,0.0),v(w,-h,0.0),v(w,h,0.0),v(-w,h,0.0)]
+        for k in 0..sites.len() {
+            if j != k && poly.len()>2 { poly = half_plane(poly,p,sites[k]) }
+        }
+        if poly.len()<3 { continue }
+        let i = j.to_f32()+0.18
+        let r = p.add(v(0.0,0.426,0.0)).length()
+        let dir = v(0.0,p.y+0.426,-p.x).unit()
+        let force = (5.55+3.67*dice(i+4.1))/(1.0+0.45*r)
+        let velocity = dir.mul(force).add(v(6.82+(5.1*dice(i+123.4)-2.81)*ramp(r,3.0,0.23),
+            2.13+dice(i+2.63)*3.23,0.295*sn(i)))
+        let spin = v(dice(i+8.82)-0.5,dice(i+114.7)-0.5,dice(i+356.5)-0.5).mul(13.0)
+        let pos = v(0.0,h+p.y,-p.x)
+        let face = g.add(tile(poly,p))
+        pieces.push(Shard { face,pos,velocity,spin,delay:0.0124*r })
+    }
+    Pane { pattern:photo(mut g,"numbers.png",true)?,paper:photo(mut g,"table.png",false)?,
+           door:photo(mut g,"door.png",false)?,ink:photo(mut g,"table.png",true)?,night:almanac(mut g)?,pieces:move pieces }
+}
+
+priv fn thrown(piece:Shard,f:f32,gap:f32) -> bloodshot.Transform3D {
+    let dt = (f-IMPACT)/30.0-piece.delay
+    let p = piece.pos.add(v(gap,0.0,0.0))
+    if dt<=0.0 { return tr(p) }
+    let vy = piece.velocity.y
+    let descent = std.f32.sqrt(vy*vy+19.62*(p.y-0.023))
+    let contact = (vy+descent)/9.81
+    let y = p.y+vy*dt-4.905*dt*dt
+    let spin = dt
+    if dt>contact {
+        let post = dt-contact
+        y = 0.061 + std.num.max<f32>(0.0,0.37*descent*post-4.905*post*post)
+        spin = contact + post*0.56
+    }
+    let d = piece.velocity.mul(dt)
+    // The broad faces shed forward speed rapidly in the air.
+    let center = v(p.x+d.x/(1.0+0.591*dt),y,p.z+d.z)
+    rz(center,piece.spin.z*spin).yaw(piece.spin.y*spin).pitch(piece.spin.x*spin)
+}
+priv fn lightsheet(map:bloodshot.Map3D,tint:bloodshot.V3) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo:v(0.003,0.001,0.003),albedo_map:map,emissive_map:map,
+        emission:tint,roughness:0.415,base_ior:1.13 }
+}
+priv fn burst(mut s:bloodshot.Scene3D,k:Stock,pane:Pane,gap:f32,travel:f32,f:f32,close:f32) {
+    let edge = 1.570796
+    if f<844.0 {
+        let poster = lightsheet(pane.door,v(1.06,0.904,0.861).mul(0.16+0.84*ramp(f,807.0,827.0)))
+        s.moving_instance(k.rect,facing(v(gap,HEIGHT*0.5,0.0),-edge,HEIGHT,WIDTH),
+            facing(v(gap-travel,HEIGHT*0.5,0.0),-edge,HEIGHT,WIDTH),poster)
+        return
+    }
+    // The front light falls away from the shards as they clear the sign.
+    let shine = 1.0-0.875*ramp(f,852.0,860.0)
+    let material = bloodshot.Material3D { albedo:v(0.36,0.32,0.29).mul(0.32+0.68*shine),albedo_map:pane.door,
+        emissive_map:pane.door,emission:v(0.64,0.55,0.49).mul(shine),metallic:0.29,roughness:0.32,clearcoat:0.13 }
+    for shard in pane.pieces {
+        let a = thrown(shard,f,gap)
+        let b = thrown(shard,close,gap-travel)
+        s.moving_instance(shard.face,a,b,material)
+    }
+}

@@ -1,0 +1,130 @@
+
+// Type and live data. All projected coordinates are in 960 x 540 points.
+priv const PAPER:ui.Color = ui.Color.srgb(255u8,246u8,231u8,1.0)
+priv const RED:ui.Color = ui.Color.srgb(238u8,37u8,55u8,1.0)
+priv const BRIGHT:ui.Color = ui.Color.srgb(255u8,68u8,77u8,1.0)
+priv const OX:ui.Color = ui.Color.srgb(143u8,20u8,41u8,1.0)
+priv const BLACK:ui.Color = ui.Color.srgb(26u8,18u8,22u8,1.0)
+priv const ASH:ui.Color = ui.Color.srgb(166u8,141u8,128u8,1.0)
+priv const HONEY:ui.Color = ui.Color.srgb(255u8,196u8,112u8,1.0)
+priv const WHITE:ui.Color = ui.Color.srgb(255u8,252u8,248u8,1.0)
+priv struct Fonts { poster:bloodshot.FaceTable, number:bloodshot.FaceTable, small:bloodshot.FaceTable }
+priv const BANNER:str = "assets/fonts/anton.ttf"
+priv const NUMERAL:str = "assets/fonts/openmono-brand-700.ttf"
+priv const LABEL:str = "assets/fonts/ibm-plex-mono-400.ttf"
+priv fn face(slot:u8, path:str) -> bloodshot.FaceTable needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    if !bloodshot.register_font_file(path,slot) { fail bloodshot.err(.Io,"Font not found at $path") }
+    let .Some(metrics) = bloodshot.FaceTable.measure(slot) else { fail bloodshot.err(.Io,"Cannot measure $path") }
+    move metrics
+}
+priv fn tiny(x:u64) -> str {
+    if x<10 { "00$x" } else if x<100 { "0$x" } else { "$x" }
+}
+priv fn decimals(x:f32) -> str {
+    let n = (x*1000.0+0.5).to_u64()
+    let thousands = n/1000
+    let digits = tiny(n%1000)
+    "$thousands.$digits"
+}
+priv fn cell(q:Step,col:u64) -> f32 {
+    if col==0 { q.lh } else if col==1 { q.rh } else if col==2 { q.lf } else { q.rf }
+}
+priv fn heading(c:u64) -> str {
+    if c==0 { "Hind L" } else if c==1 { "Hind R" } else if c==2 { "Fore L" } else { "Fore R" }
+}
+priv fn letter(col:u64) -> str {
+    if col==0 { "A" } else if col==1 { "B" } else if col==2 { "C" }
+    else if col==3 { "D" } else if col==4 { "E" } else { "F" }
+}
+priv fn box(mut view:ui.View<bloodshot.PreviewMsg>,name:str,x:f32,y:f32,w:f32,h:f32,ink:ui.Color) {
+    let _ = bloodshot.draw_panel_spec(mut view,name,ui.Rect.new(x,y,w,h),bloodshot.PanelSpec {fill:ink})
+}
+priv fn border(mut view:ui.View<bloodshot.PreviewMsg>,name:str,x:f32,y:f32,w:f32,h:f32,ink:ui.Color,size:f32) {
+    let _ = bloodshot.draw_panel_spec(mut view,name,ui.Rect.new(x,y,w,h),bloodshot.PanelSpec {border:ink,border_w:size})
+}
+priv fn pin(mut sk:bloodshot.Sketch,x:f32,y:f32,r:f32,ink:ui.Color) {
+    sk.line(ui.canvas.Pt.new(x-0.015,y),ui.canvas.Pt.new(x+0.015,y),
+        ui.canvas.StrokeStyle {width:r*2.0,ink,caps:ui.CAP_ROUND})
+}
+priv fn base(mut view:ui.View<bloodshot.PreviewMsg>,ink:ui.Color) { box(mut view,"page",0.0,0.0,960.0,540.0,ink) }
+priv fn label(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,table:bloodshot.FaceTable,
+             key:str,s:str,x:f32,y:f32,size:f32,ink:ui.Color) {
+    let w = table.advance(s,size)
+    table.draw_text(mut view,mut stage,key,s,x-w*0.5,y-0.615385*size,size,ink,1.0,0)
+}
+priv fn stroke(mut sk:bloodshot.Sketch,ax:f32,ay:f32,bx:f32,by:f32,ink:ui.Color,w:f32) {
+    sk.line(ui.canvas.Pt.new(ax,ay),ui.canvas.Pt.new(bx,by),ui.canvas.StrokeStyle {width:w,ink})
+}
+priv fn sketch(mut view:ui.View<bloodshot.PreviewMsg>, mut stage:bloodshot.Stage, sk:bloodshot.Sketch) {
+    stage.record_dropped(sk.dropped.to_u64())
+    let group = bloodshot.place(mut view,"data links",0.0,0.0,960.0,540.0)
+    view.canvas("pins",ui.Size {w:960.0,h:540.0},{mut c,_ => let _ = bloodshot.paint_sketch(sk,mut c)})
+    view.end(move group)
+}
+
+// The browser plates come from the same offline sheet the audience can open.
+// Pan and zoom the desktop and its playhead in a single camera move.
+priv fn desk(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,n:u64) {
+    let f = n.to_f32()
+    let reveal = ease(ramp(f,174.0,202.0))
+    // Hold the real workbook long enough to read its controls. Only the
+    // playhead, four phase values and the image in the monitor keep moving.
+    let width = mix(518.0,1440.0,reveal)
+    let scale = 960.0/width
+    let cx = mix(1158.0,720.0,reveal)
+    let cy = mix(399.1875,405.0,reveal)
+    let x = 480.0-cx*scale
+    let y = 270.0-cy*scale
+    let crop = ui.Rect.new(0.0,0.0,960.0,540.0)
+    let frame = stage.place_bleed(mut view,"camera negative",x,y,1440.0*scale,810.0*scale)
+    stage.image_clipped(1u32,ui.Rect.new(x,y,1440.0*scale,810.0*scale),crop,1.0,false)
+    let monitor = ui.Rect.new(x+898.0*scale,y+202.0*scale,520.0*scale,468.0*scale)
+    stage.image_clipped(3u32+(n-174).to_u32(),monitor,crop,1.0,false)
+    view.end(move frame)
+}
+
+// Stay on a fixed frame as the table rolls beneath a red brass rule.
+// The record in the centre is sampled directly from the same take as the horse.
+priv fn ledger(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts,rows:[Step],n:u64) {
+    let f = n.to_f32()
+    let clock = ramp(f,234.0,287.0)
+    let u = clock*clock*(3.0-2.0*clock)
+    let h:f32 = 60.7142857
+    let w:f32 = 160.0
+    let edge:f32 = 0.0
+    let top:f32 = 115.0
+    base(mut view,PAPER)
+    stage.layer_begin(view,bloodshot.gpu.LayerTransform.about(247.0,170.0).scaled(1.0+0.053*(1.0-u)))
+    let key_y = top+2.50*h
+    for j in 0..7 {
+        let y = top+j.to_f32()*h
+        let number = n+j-2
+        let row = rows[number]
+        let selected = j==2
+        let ink = if selected { WHITE } else { BLACK }
+        if selected { box(mut view,"band",0.0,y,960.0,h,ui.Color.srgb(215u8,24u8,47u8,1.0)) }
+        box(mut view,"hr$j",0.0,y,960.0,0.75,ASH)
+        for c in 0..6 {
+            let val = if c==0 { "$number" } else if c==1 { decimals(row.x) } else { decimals(cell(row,c-2)) }
+            let x = edge+(c.to_f32()+0.5)*w
+            let face = if selected || c==0 { fonts.number } else { fonts.small }
+            let color = if !selected && c==0 { OX } else { ink }
+            label(mut view,mut stage,face,"r$j/c$c",val,x,y+0.50*h,if selected { 0.53*h } else { 0.44*h },color)
+        }
+    }
+    box(mut view,"letters",0.0,0.0,960.0,42.0,BLACK)
+    box(mut view,"headings",0.0,42.0,960.0,top-42.0,OX)
+    for j in 0..7 {
+        let x = edge+j.to_f32()*w
+        if j<6 {
+            let heading = if j==0 { "Frame" } else if j==1 { "Travel (m)" } else { heading(j-2) }
+            if j==0 { box(mut view,"selected head",x,42.0,w,top-42.0,RED) }
+            label(mut view,mut stage,fonts.number,"letter$j",letter(j),x+w*0.5,21.0,16.0,PAPER)
+            label(mut view,mut stage,fonts.number,"field$j",heading,x+w*0.5,78.0,if j==0 { 31.0 } else { 19.0 },WHITE)
+        }
+        if j<6 { box(mut view,"vr$j",x,0.0,0.83,540.0,BLACK.with_alpha(0.67)) }
+    }
+    border(mut view,"current",edge,key_y-h*0.5,w,h,OX,3.5)
+    box(mut view,"fill",edge+w-7.0,key_y+h*0.5-7.0,14.0,14.0,OX)
+    stage.layer_end(view)
+}

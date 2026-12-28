@@ -1,0 +1,256 @@
+
+// A separate portrait edit. Both reels are indexed by presentation timestamp.
+// The centre band in the triptych is always the uncropped physical exposure.
+@derive(Copy)
+priv struct Reels { main:bloodshot.VideoPlate, sheet:bloodshot.VideoPlate }
+
+priv fn band(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,plate:bloodshot.VideoPlate,
+             n:u64,key:str,rect:ui.Rect,y:f32,h:f32) {
+    let aperture = stage.place_bleed(mut view,key,rect.x,rect.y,rect.w,rect.h)
+    // Sample just beyond the boundary to absorb timestamp rounding in the two source reels.
+    stage.video_clipped(plate,at_frame(n)+1_500_000,rect,ui.Rect.new(0.0,y,540.0,h),1.0,false)
+    view.end(move aperture)
+}
+priv fn band_from(cx:f32,cy:f32,source_w:f32,y:f32,h:f32) -> ui.Rect {
+    let scale = 540.0/source_w
+    let x = std.num.min<f32>(0.0,std.num.max<f32>(540.0-960.0*scale,270.0-cx*scale))
+    let top = std.num.min<f32>(y,std.num.max<f32>(y+h-540.0*scale,y+0.5*h-cy*scale))
+    ui.Rect.new(x,top,960.0*scale,540.0*scale)
+}
+priv fn portrait_page(mut view:ui.View<bloodshot.PreviewMsg>,ink:ui.Color) {
+    box(mut view,"page",0.0,0.0,540.0,960.0,ink)
+}
+priv fn triptych(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,plate:bloodshot.VideoPlate,q:Step,n:u64) {
+    let f = n.to_f32()
+    let finder = camera(q,f).finder(16.0/9.0)
+    let face = head_pose(q).point(v(0.181,0.036,0.148))
+    let x:f32 = 675.0
+    let y:f32 = 147.0
+    if finder.project(face,16.0/9.0) is .Some(p) {
+        x = p.u*960.0-9.0
+        y = p.v*540.0+3.0
+    }
+    let lower = 447.0+70.0*sn(f/49.0)
+    portrait_page(mut view,RED)
+    band(mut view,mut stage,plate,n,"portrait",band_from(x,y,453.0,0.0,324.0),0.0,324.0)
+    band(mut view,mut stage,plate,n,"hero",ui.Rect.new(0.0,328.0,540.0,303.75),328.0,303.75)
+    band(mut view,mut stage,plate,n,"shoes",band_from(lower,432.0,490.0,636.0,324.0),636.0,324.0)
+}
+
+priv fn telephoto(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,plate:bloodshot.VideoPlate,rows:[Step],n:u64) {
+    let f = n.to_f32()
+    let q = rows[n]
+    let cx:f32 = 480.0
+    if n<33 {
+        cx = 484.0-16.0*ramp(f,0.0,33.0)
+    } else if n>=729 {
+        let aim = chase_camera(q,f,1.578+rows[855].x-q.x).finder(16.0/9.0)
+        let subject = head_pose(q).point(v(0.125,0.005,0.0))
+        if aim.project(subject,16.0/9.0) is .Some(head) {
+            let weight:f32 = if n<774 { 0.57 } else if n<826 { 0.72 }
+                else if n<844 { 0.33 } else if n<858 { 0.0 } else if n<879 { 0.76*ramp(f,858.0,866.0) }
+                else if n<908 { 0.83 } else { 0.88 }
+            cx = mix(480.0,head.u*960.0,weight)
+        }
+        if n>=844 && n<859 { cx = 424.0+56.0*ramp(f,852.0,858.0) }
+    }
+    band(mut view,mut stage,plate,n,"full height",band_from(cx,270.0,303.75,0.0,960.0),0.0,960.0)
+}
+
+priv fn handset(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,plate:bloodshot.VideoPlate,n:u64) {
+    let u = ease(ramp(n.to_f32(),174.0,202.0))
+    let into = ease(ramp(n.to_f32(),214.0,234.0))
+    let gain = 1.0+0.109*(1.0-u)+0.17*into
+    let top = -76.0*(1.0-u)-74.0*into
+    let rect = ui.Rect.new(283.0*(1.0-gain),top,540.0*gain,960.0*gain)
+    band(mut view,mut stage,plate,n-174,"phone",rect,0.0,960.0)
+}
+
+priv fn vertical_ledger(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts,rows:[Step],n:u64) {
+    portrait_page(mut view,PAPER)
+    box(mut view,"toolbar",0.0,0.0,540.0,138.0,BLACK)
+    label(mut view,mut stage,fonts.poster,"application","KHARTOUM",135.0,83.0,46.0,BRIGHT)
+    label(mut view,mut stage,fonts.small,"tab","Gallop",450.0,83.0,22.0,WHITE)
+    box(mut view,"head",0.0,138.0,540.0,103.0,OX)
+    for c in 0..5 {
+        let x = c.to_f32()*108.0+54.0
+        let name = if c==0 { "Frame" } else { heading(c-1) }
+        let sym = if c==0 { "A" } else { letter(c+1) }
+        label(mut view,mut stage,fonts.number,"col$c",sym,x,167.0,16.0,WHITE)
+        label(mut view,mut stage,fonts.number,"foot$c",name,x,207.0,21.0,PAPER)
+    }
+    for i in 0..11 {
+        let y = 241.0+i.to_f32()*65.36
+        let num = n+i-3
+        let row = rows[num]
+        let active = i==3
+        if active { box(mut view,"active",0.0,y,540.0,65.36,OX) }
+        box(mut view,"rule$i",0.0,y,540.0,0.92,ASH)
+        for c in 0..5 {
+            let x = c.to_f32()*108.0+54.0
+            let val = if c==0 { "$num" } else { decimals(cell(row,c-1)) }
+            let ink = if active { WHITE } else if c==0 { OX } else { BLACK }
+            label(mut view,mut stage,if active || c==0 { fonts.number } else { fonts.small },
+                "data$i/$c",val,x,y+32.68,if c==0 { 27.0 } else { 23.0 },ink)
+        }
+    }
+    for c in 1..5 { box(mut view,"boundary$c",c.to_f32()*108.0,138.0,0.83,822.0,BLACK.with_alpha(0.6)) }
+    border(mut view,"outline",1.0,437.08,106.0,65.36,BLACK,3.0)
+    box(mut view,"handle",100.0,494.44,14.0,14.0,BLACK)
+}
+
+priv fn clocks(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts,plate:bloodshot.VideoPlate,q:Step,n:u64) {
+    let night = ui.Color.srgb(9u8,4u8,9u8,1.0)
+    portrait_page(mut view,night)
+    label(mut view,mut stage,fonts.poster,"studio","BLOODSHOT",270.0,113.0,80.0,PAPER)
+    label(mut view,mut stage,fonts.number,"time","FRAME 0$n",270.0,179.0,22.0,HONEY)
+    // Crop the wide-strip typography and keep the four tracked leaders.
+    band(mut view,mut stage,plate,n,"pin plate",ui.Rect.new(0.0,183.125,540.0,303.75),225.875,182.0)
+    box(mut view,"brass rail",0.0,407.0,540.0,2.0,HONEY)
+    for c in 0..4 {
+        let x = c.to_f32()*135.0+67.5
+        let col = letter(c+2)
+        let t = cell(q,c)
+        let color = if c%2==0 { HONEY } else { BRIGHT }
+        label(mut view,mut stage,fonts.number,"col$c",col,x,444.0,26.0,color)
+        label(mut view,mut stage,fonts.small,"foot$c",heading(c),x,484.0,20.0,PAPER)
+        label(mut view,mut stage,fonts.number,"phase$c",decimals(t),x,535.0,30.0,WHITE)
+        box(mut view,"track$c",x-54.0,577.0,108.0,4.0,ASH.with_alpha(0.25))
+        box(mut view,"trail$c",x-54.0,577.0,108.0*t,4.0,color)
+    }
+    let c = (n-288)*4/110
+    let row = n+7
+    let active = letter(c+2)
+    let delay = if c==0 { "0" } else if c==1 { "0.13" } else if c==2 { "0.395" } else { "0.545" }
+    box(mut view,"formula bar",0.0,632.0,540.0,78.0,OX)
+    label(mut view,mut stage,fonts.number,"address","$active$row",61.0,671.0,23.0,WHITE)
+    let absolute = "$"
+    fonts.small.draw_text(mut view,mut stage,"formula","=MOD(B$row/${absolute}B${absolute}4-$delay,1)",144.0,658.0,21.0,PAPER,1.0,0)
+}
+
+priv fn fingertip(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts,f:f32,q:Step) {
+    let jump = f>=672.0
+    let key = if jump { 708.0 } else { 468.0 }
+    let click = if jump { 719.0 } else { 477.0 }
+    let fade = ramp(f,key,key+5.0)*ramp(f,click+5.0,click)
+    let writing = fade*fade*(3.0-2.0*fade)
+    let content = 1.0-writing
+    let u = if jump { ease(ramp(f,672.0,719.0)) } else { ease(ramp(f,398.0,455.0)) }
+    let val = if f>=click { if jump { "8" } else { "0" } } else if jump { "-1" } else { "2" }
+    let b5 = q.x-q.speed*f/30.0
+    let magnitude = decimals(b5.abs())
+    let intercept = if b5<0.0 { "-$magnitude" } else { magnitude }
+    portrait_page(mut view,PAPER)
+    stage.layer_begin(view,bloodshot.gpu.LayerTransform.about(341.0,389.0).scaled(1.0+u*0.075))
+    box(mut view,"ribbon",0.0,0.0,540.0,222.0,BLACK)
+    label(mut view,mut stage,fonts.poster,"app","KHARTOUM",140.0,73.0,45.0,BRIGHT)
+    label(mut view,mut stage,fonts.small,"tab","Gallop",445.0,73.0,22.0,WHITE)
+    box(mut view,"name box",0.0,125.0,161.0,97.0,RED)
+    label(mut view,mut stage,fonts.number,"address","B2",85.0,173.5,44.0,WHITE)
+    label(mut view,mut stage,fonts.small,"function","fx",214.0,173.5,31.0,BRIGHT)
+    label(mut view,mut stage,fonts.number,"input",val,294.0,173.5,43.0,WHITE.with_alpha(content))
+    box(mut view,"letters",0.0,222.0,540.0,60.0,OX)
+    label(mut view,mut stage,fonts.number,"letter1","A",145.0,252.0,25.0,WHITE)
+    label(mut view,mut stage,fonts.number,"letter2","B",396.0,252.0,25.0,WHITE)
+    for i in 0..3 {
+        let y = 282.0+i.to_f32()*124.0
+        let title = if i==0 { "KHARTOUM" } else if i==1 { "Speed (m/s)" } else { "Frames/sec" }
+        let setting = if i==0 { "1" } else if i==1 { val } else { "30" }
+        if i==0 { box(mut view,"header",0.0,y,540.0,124.0,BLACK) }
+        if i==1 { box(mut view,"argument",274.0,y,244.0,124.0,bloodshot.mix_color(RED,OX,writing)) }
+        let col = if i==0 { WHITE } else { BLACK }
+        let num = if i==1 { WHITE.with_alpha(content) } else { col }
+        label(mut view,mut stage,fonts.small,"label$i",title,149.0,y+62.0,29.0,col)
+        label(mut view,mut stage,fonts.number,"number$i",setting,396.0,y+62.0,if i==1 { 85.0 } else { 38.0 },num)
+        box(mut view,"row$i",0.0,y,540.0,1.2,BLACK)
+    }
+    for i in 0..2 { box(mut view,"rail$i",274.0+244.0*i.to_f32(),222.0,1.35,432.0,BLACK) }
+    box(mut view,"caret",462.0,426.0,3.0,84.0,PAPER.with_alpha(writing))
+    border(mut view,"focus",274.0,406.0,244.0,124.0,BLACK,4.0)
+    box(mut view,"square",507.0,519.0,22.0,22.0,BLACK)
+    // Keep the lower caption safe area clear and put B4 and B5 in the status strip.
+    box(mut view,"footer",0.0,654.0,540.0,306.0,BLACK)
+    box(mut view,"footer border",0.0,654.0,540.0,3.5,RED)
+    stage.layer_end(view)
+    stage.layer_begin(view,bloodshot.gpu.LayerTransform.about(270.0,887.0))
+    box(mut view,"settings",0.0,814.0,540.0,146.0,OX)
+    box(mut view,"split",269.5,814.0,1.0,146.0,BLACK)
+    label(mut view,mut stage,fonts.small,"stride","B4  Stride (m)",135.0,851.0,20.0,WHITE)
+    label(mut view,mut stage,fonts.small,"offset","B5  Offset (m)",405.0,851.0,20.0,WHITE)
+    label(mut view,mut stage,fonts.number,"distance","4.4",135.0,903.0,32.0,WHITE)
+    fonts.number.draw_text(mut view,mut stage,"intercept",intercept,349.0,883.0,32.0,WHITE,1.0,0)
+    stage.layer_end(view)
+}
+
+priv fn vertical_undo(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts,f:f32) {
+    portrait_page(mut view,PAPER)
+    let settle = std.f32.exp(-0.171*(f-939.0))*sn(0.51*(f-939.0))
+    let h = 214.0
+    for i in 0..5 { box(mut view,"row$i",0.0,77.0+h*i.to_f32(),540.0,1.0,ASH) }
+    for j in 0..2 { box(mut view,"col$j",24.0+j.to_f32()*492.0,0.0,1.0,960.0,ASH) }
+    border(mut view,"spill",24.0,291.0,492.0,h,RED,5.0)
+    box(mut view,"handle",507.0,496.0,19.0,19.0,RED)
+    box(mut view,"address",24.0,230.0,106.0,62.0,RED)
+    label(mut view,mut stage,fonts.number,"location","B2",77.0,261.0,29.0,WHITE)
+    stage.layer_begin(view,bloodshot.gpu.LayerTransform.about(270.0,398.0).scaled(1.0+0.05*settle))
+    label(mut view,mut stage,fonts.poster,"error","#SPILL!",270.0,398.0,155.0,BLACK)
+    stage.layer_end(view)
+    if f>=975.0 {
+        let u = ease(ramp(f,975.0,986.0))
+        let down = ramp(f,992.0,999.0)
+        let y = 631.0-27.0*u+5.0*down
+        for i in 0..2 {
+            let x:f32 = if i==0 { 202.0 } else { 351.0 }
+            let w:f32 = if i==0 { 148.0 } else { 78.0 }
+            let _ = bloodshot.draw_panel_spec(mut view,"key$i",ui.Rect.new(x-w*0.5,y-36.0,w,72.0),
+                bloodshot.PanelSpec { radius:8.0,fill:bloodshot.mix_color(BLACK,RED,down).with_alpha(u) })
+            label(mut view,mut stage,fonts.number,"keycap$i",if i==0 { "Ctrl" } else { "Z" },x,y,31.0,PAPER.with_alpha(u))
+        }
+        label(mut view,mut stage,fonts.small,"chord","+",294.0,y,27.0,OX.with_alpha(u))
+    }
+}
+priv fn vertical_mark(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts,f:f32) {
+    portrait_page(mut view,PAPER)
+    let u = ease(ramp(f,1001.0,1013.0))
+    stage.image(2u32,ui.Rect.new(225.0,188.0,90.0,110.0),1.0)
+    stage.layer_begin(view,bloodshot.gpu.LayerTransform.about(270.0,423.0).scaled(0.90+0.10*u))
+    label(mut view,mut stage,fonts.poster,"name","KHARTOUM",270.0,423.0,120.0,RED)
+    stage.layer_end(view)
+    let lift = ease(ramp(f,1006.0,1018.0))
+    label(mut view,mut stage,fonts.number,"line","A SPREADSHEET IN BLOOD",270.0,542.0,24.0,BLACK.with_alpha(lift))
+    let credit = ease(ramp(f,1009.0,1023.0))
+    label(mut view,mut stage,fonts.small,"link","github.com/juancgarza/khartoum",270.0,662.0,22.0,OX.with_alpha(credit))
+}
+priv fn vertical(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts,rows:[Step],film:Reels,n:u64) {
+    let f = n.to_f32()
+    stage.bleed_begin(view)
+    if (n>=33 && n<52) || (n>=774 && n<796) {
+        // A moving contact sheet. Keep the high-speed inserts inside
+        // their respective shots, with the centre exposure on the beat.
+        let first:u64 = if n<52 { 33 } else { 774 }
+        let last:u64 = if n<52 { 51 } else { 795 }
+        let early = if n<first+4 { first } else { n-4 }
+        let late = if n>last-4 { last } else { n+4 }
+        portrait_page(mut view,RED)
+        band(mut view,mut stage,film.main,early,"upper",band_from(425.0,270.0,830.0,0.0,316.0),0.0,316.0)
+        band(mut view,mut stage,film.main,n,"centre",band_from(480.0,270.0,830.0,322.0,316.0),322.0,316.0)
+        band(mut view,mut stage,film.main,late,"lower",band_from(535.0,270.0,830.0,644.0,316.0),644.0,316.0)
+    } else if n<82 || (n>=729 && n<939) {
+        telephoto(mut view,mut stage,film.main,rows,n)
+    } else if n<174 || (n>=486 && n<672) {
+        triptych(mut view,mut stage,film.main,rows[n],n)
+    } else if n<234 {
+        handset(mut view,mut stage,film.sheet,n)
+    } else if n<288 {
+        vertical_ledger(mut view,mut stage,fonts,rows,n)
+    } else if n<398 {
+        clocks(mut view,mut stage,fonts,film.main,rows[n],n)
+    } else if n<729 {
+        fingertip(mut view,mut stage,fonts,f,rows[n])
+    } else if n<1001 {
+        vertical_undo(mut view,mut stage,fonts,f)
+    } else {
+        vertical_mark(mut view,mut stage,fonts,f)
+    }
+    stage.bleed_end(view)
+}

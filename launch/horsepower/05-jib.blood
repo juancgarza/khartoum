@@ -1,0 +1,164 @@
+
+// An engraved, back-lit instrument face. Build in linear light once, with
+// a radial falloff, two fine guilloche rings and a striped engine-turned centre.
+priv fn channel(x:f32) -> u8 { (ui.clamp01(if x<=0.0031308 { 12.92*x } else { 1.055*std.f32.pow(x,0.416667)-0.055 })*255.0+0.5).to_u8() }
+priv fn dial_texture(mut g:bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let px:Vec<u8> = []
+    let n = 1152u32
+    for j in 0..n.to_u64() {
+        let y = (j.to_f32()+0.5)/576.0-1.0
+        for i in 0..n.to_u64() {
+            let x = (i.to_f32()+0.5)/576.0-1.0
+            let r = std.f32.sqrt(x*x+y*y)
+            let a = std.f32.atan2(y,x)
+            let ring = ui.clamp01((1.0-std.f32.abs(r-0.495)*65.0))
+            let edge = ramp(r,0.34,0.49)
+            let g1 = 0.5+0.5*cs(120.0*a+117.0*r)
+            let g2 = 0.5+0.5*cs(120.0*a-117.0*r)
+            let bloom = std.f32.exp(-6.0*(r-0.466)*(r-0.466))
+            let surface = 0.091+0.382*edge+0.145*y + 0.011*sn(689.0*r) + 0.069*g1*g2*edge
+            let inner = surface+0.8*ring
+            let glow = 0.069*bloom*(1.0-ramp(r,0.50,0.87)) + 0.00937
+            let light = if r<0.495 { inner } else { glow }
+            px.push(channel(light))
+            px.push(channel(0.00398+0.028*light+0.087*ring))
+            px.push(channel(0.00787+0.014*light+0.021*ring))
+            px.push(255u8)
+        }
+    }
+    g.image(n,n,px)?
+}
+priv fn ease(u:f32) -> f32 {
+    bloodshot.ease_at(bloodshot.Ease.Bezier { x1:0.41,y1:0.005,x2:0.208,y2:1.0 },ui.clamp01(u))
+}
+priv fn orbit(p:bloodshot.V3, yaw:f32, h:f32, radius:f32) -> bloodshot.V3 {
+    p.add(v(radius*sn(yaw),h,radius*cs(yaw)))
+}
+priv fn lens(eye:bloodshot.V3, aim:bloodshot.V3, focus:bloodshot.V3,
+             focal:f32, stop:f32, roll:f32) -> bloodshot.Camera3D {
+    let d = focus.sub(eye).dot(aim.sub(eye).unit())
+    bloodshot.Camera3D { roll_deg:roll,..bloodshot.Camera3D.photograph(eye,aim,d,0.024,focal,stop) }
+}
+priv fn camera(q:Step,f:f32) -> bloodshot.Camera3D {
+    if f<33.0 {
+        let u = ramp(f,0.0,33.0)
+        let h = head_pose(q)
+        let eye = h.point(v(0.232,0.041,0.148))
+        let look = between(eye,h.point(v(0.238,-0.013,0.074)),0.33+u*0.65)
+        let cam = orbit(eye,0.674-0.572*u,0.024+0.076*u,0.79+0.83*u)
+        return lens(cam,look,eye,0.047,2.24,-5.0+6.3*u)
+    }
+    if f<52.0 {
+        let u = ramp(f,33.0,52.0)
+        let feet = between(chain(q,1.0,true).sole.origin,chain(q,-1.0,true).sole.origin,0.5)
+        let p = v(feet.x*0.91+0.101,0.253+feet.y*0.59,0.022)
+        return lens(orbit(p,-0.329+0.551*u,-0.176,1.61),p,p.add(v(0.0,0.0,0.088)),0.040,2.05,3.1-5.4*u)
+    }
+    if f<82.0 {
+        let u = ramp(f,52.0,82.0)
+        let badge = chassis(q).point(v(-0.049,0.048,0.331))
+        let cam = orbit(badge,-0.404+0.66*u,0.156-0.109*u,0.75+0.269*u+0.54*u*u*u)
+        return lens(cam,badge,badge,0.049,2.02,-3.8+4.2*u)
+    }
+    let p = v(-0.08,1.125,0.0)
+    if f<240.0 {
+        let u = ramp(f,82.0,174.0)
+        let w = 1.0-u
+        let cam = orbit(p,-0.542*w*w+0.18*u-0.064,-0.57+0.969*u,4.84+0.73*(1.0-w*w*w))
+        return lens(cam,p,p.add(v(0.0,0.0,0.096)),0.044,1.68,4.21*w*w-0.36)
+    }
+    if f<486.0 {
+        let aim = v(-0.08,0.65,0.0)
+        return lens(orbit(aim,0.087,0.215,7.94),aim,p,0.052,4.4,0.0)
+    }
+    if f<551.0 {
+        let u = ramp(f,486.0,551.0)
+        let angle = 1.705*ease(u)-0.466
+        let cam = orbit(p,angle,0.74*cs(u*TAU)+0.06,5.50-0.71*sn(3.14*u))
+        return lens(cam,p,p.add(v(0.07,0.0,0.054)),0.043,1.34,-4.1*sn(u*TAU))
+    }
+    let u = ramp(f,551.0,673.0)
+    let aim = p.add(v(-0.61+1.33*u,0.041,0.0))
+    return lens(orbit(aim,0.23-0.32*u,0.236+0.462*u,5.84+1.016*u),aim,p,0.045,1.65,0.0)
+}
+priv fn set(mut s:bloodshot.Scene3D, k:Stock, map:bloodshot.Map3D, a:Step, b:Step, f:f32) {
+    grit(mut s,k,a,b,f)
+    let up = v(0.0,1.0,0.0)
+    let aim = v(0.0,1.10,0.0)
+    s.area_light(k.rect,v(2.1,4.7,2.8),aim,up,4.32,0.93,v(178.0,170.0,154.0))
+    s.area_light(k.rect,v(-1.1,3.1,-2.5),aim,up,4.92,1.16,v(286.0,186.0,113.0))
+    s.area_light(k.rect,v(-3.3,2.2,0.9),aim,up,0.57,3.80,v(141.0,18.0,11.0))
+    s.area_light(k.rect,v(3.1,1.8,-1.5),aim,up,0.35,2.55,v(108.0,55.0,46.0))
+    s.area_light(k.rect,v(-2.7,1.36,3.0),aim,up,0.52,2.75,v(28.0,29.0,48.0))
+    let floor = bloodshot.Material3D { albedo:v(0.019,0.014,0.021),metallic:0.48,roughness:0.205 }
+    if f < 240.0 || f >= 486.0 {
+    let origin = v(-0.175,0.987,-3.64)
+    let dial = tr(origin).pitch(1.570796)
+    s.instance(k.screen,tr(origin.add(v(0.0,0.0,-0.05))).scaled(8.38,8.38,1.0),bloodshot.Material3D {
+        emissive_map:bloodshot.Map3D {wrap_u:.Clamp,wrap_v:.Clamp,..map},emission:v(0.747,0.94,1.0),albedo:v(0.0,0.0,0.0),base_ior:1.01
+    })
+    s.instance(k.dial,dial.scaled(2.141,2.141,2.141),gleam(v(1.31,0.70,0.33)))
+    s.instance(k.dial,dial.scaled(2.431,2.431,2.431),gold())
+    for j in 0..72 {
+        let theta = j.to_f32()*TAU/72.0+a.x*0.11899972
+        let mark = v(2.252*cs(theta),2.252*sn(theta),0.0)
+        let length:f32 = if j%6==0 { 0.215 } else { 0.072 }
+        s.instance(k.box,rz(origin.add(mark),theta).scaled(length,0.018,0.017),gleam(v(0.95,0.52,0.28)))
+    }
+    s.instance(k.box,tr(v(0.0,-0.046,0.0)).scaled(62.0,0.09,62.0),floor)
+    }
+    for j in 0..8 {
+        let z = (j.to_f32()-3.50)*1.05
+        s.instance(k.box,tr(v(0.0,0.001,z)).scaled(30.0,0.002,0.009),gleam(v(0.378,0.075,0.048)))
+    }
+    for j in 0..13 {
+        let x = (j.to_f32()-6.0)*2.2 - 2.2*fract(a.x/2.2)
+        s.moving_instance(k.box,tr(v(x,0.001,0.0)).scaled(0.010,0.002,24.0),
+            tr(v(x+a.x-b.x,0.001,0.0)).scaled(0.010,0.002,24.0),gleam(v(0.322,0.072,0.050)))
+    }
+}
+
+priv fn dice(i:f32) -> f32 { fract(sn(i*117.437+0.8731)*3981.033) }
+priv fn grit(mut s:bloodshot.Scene3D,k:Stock,a:Step,b:Step,f:f32) {
+    if f>=240.0 && f<486.0 { return }
+    // Dust motes are anchored in world space. A frozen exposure lets the
+    // camera move between them. A few fine grains flare above each foot.
+    for j in 0..117 {
+        let i = j.to_f32()
+        let z = -3.03+dice(i+56.0)*5.06
+        let flow = a.x*0.048
+        let x = 9.1*(fract(dice(i+89.0)-flow*0.099)-0.5)
+        let y = fract(dice(i+192.0)+flow*0.071)*3.35
+        let r = 0.0011+0.0048*dice(i+401.0)
+        let tint = 0.095+0.922*dice(i+77.0)
+        let pos = rz(v(x,y,z),i*0.721+flow*1.46).scaled(r,r*1.94,r)
+        s.instance(k.box,pos,gleam(v(tint,tint*0.486,tint*0.221)))
+    }
+    for leg in 0..4 {
+        let p = if leg == 0 { a.lh } else if leg==1 { a.rh } else if leg==2 { a.lf } else { a.rf }
+        if p > 0.76 { continue }
+        let z:f32 = if leg%2==0 { 0.172 } else { -0.172 }
+        let contact:f32 = if leg<2 { -0.222 } else { 1.117 }
+        let heat = if f>=729.0 { 1.37 } else { 0.81 }
+        let count:u64 = if f>=729.0 { 35 } else { 13 }
+        for j in 0..count {
+            let i = j.to_f32()+leg.to_f32()*84.0
+            let age = (p-dice(i)*0.065)*0.687
+            if age<0.0 { continue }
+            let vx = (dice(i+15.0)-0.77)*3.87
+            let vz = (dice(i+39.0)-0.5)*3.3
+            let vy = (0.98+1.56*dice(i+717.0))*heat
+            let x = contact-p*4.4+age*vx
+            let y = vy*age-4.905*age*age
+            if y <= 0.002 { continue }
+            let r = (0.004+0.008*dice(i+49.0))*ramp(y,0.0,0.021)
+            let start = v(x,y,z+age*vz)
+            let dt = (b.x-a.x)*0.687/4.4
+            let end = start.add(v(a.x-b.x+vx*dt,(vy-9.81*age)*dt,vz*dt))
+            let hot = (2.54+2.13*dice(i+274.0))*heat*ramp(age,0.545,0.112)
+            let m = gleam(v(hot,hot*0.363,hot*0.107))
+            let rot = rz(start,i+age*11.0).scaled(r*0.82,r*1.77,r)
+            s.moving_instance(k.box,rot,bloodshot.Transform3D { origin:end,..rot },m)
+        }
+    }
+}

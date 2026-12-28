@@ -1,0 +1,175 @@
+
+// Seven seconds at 8 m/s. The world translates with the actual travel column.
+// A change of lens never retimes the underlying performance.
+priv fn chase_camera(q:Step,f:f32,gap:f32) -> bloodshot.Camera3D {
+    let p = v(-0.08,1.119,0.0)
+    let shake = 0.033*sn(q.lh*TAU*2.0-0.17)
+    if f<774.0 {
+        let u = ramp(f,729.0,774.0)
+        let aim = p.add(v(0.29-0.37*u,0.08*sn(u*5.4),0.0))
+        let eye = orbit(aim,-1.037+0.672*u*u,-0.721+1.44*u+shake,3.77+0.643*sn(u*4.52))
+        return lens(eye,aim,p,0.030+0.004*u,1.59,9.31*cs(4.1*u))
+    }
+    if f<796.0 {
+        let u = ramp(f,774.0,796.0)
+        let target = v(-0.41+1.13*u,0.375+0.061*sn(u*4.7),0.165)
+        let eye = orbit(target,0.40+0.413*u,-0.107+0.086*u+shake,1.862+0.4*u)
+        return lens(eye,target,target,0.034,2.02,-6.0+11.67*u)
+    }
+    if f<826.0 {
+        let u = ramp(f,796.0,826.0)
+        let head = head_pose(q).point(v(0.12,0.0,0.0))
+        let aim = between(p,head,0.169+0.789*u*u)
+        let eye = v(4.93-1.84*u,0.44+1.477*u+shake,1.22-1.92*u)
+        return lens(eye,aim,head,0.031+0.007*u,2.13,5.33-11.25*u)
+    }
+    if f<844.0 {
+        let u = ramp(f,826.0,844.0)
+        let eye = v(-3.19-0.49*u,2.842-0.71*u,1.93-1.13*u)
+        return lens(eye,v(0.646,1.32,0.0),p,0.025,3.16,5.94-7.88*u)
+    }
+    if f<879.0 {
+        let u = ramp(f,844.0,879.0)
+        let hit = ease(ramp(f,855.0,867.0))
+        let eye = v(6.81-1.57*u,1.951-1.365*hit+0.055*sn(u*30.0)*hit,0.038+1.671*hit)
+        let aim = v(0.744,2.017-0.838*hit,0.0)
+        let focus = v(std.num.max<f32>(gap,1.11),1.545,0.0)
+        return lens(eye,aim,focus,0.037+0.006*hit,2.19,-6.2*hit+hit*sn(u*24.0))
+    }
+    if f<908.0 {
+        let u = ramp(f,879.0,908.0)
+        let eye = orbit(p,0.509-1.024*u,0.369+3.965*u*u,3.83+1.28*u)
+        return lens(eye,p,p,0.036+0.0049*u,1.63,-8.17+18.0*u)
+    }
+    let u = ramp(f,908.0,939.0)
+    let head = head_pose(q).point(v(0.186,0.041,0.126))
+    let eye = v(4.636-3.368*u*u,1.663+0.159*sn(6.0*u),1.97-1.23*u)
+    return lens(eye,between(p,head,0.324+0.621*u),head,0.041+0.005*u,2.25,7.31-16.5*u)
+}
+
+priv fn sliding(mut s:bloodshot.Scene3D,m:bloodshot.MeshId,pose:bloodshot.Transform3D,
+                travel:f32,mat:bloodshot.Material3D) {
+    let end = pose.origin.add(v(-travel,0.0,0.0))
+    s.moving_instance(m,pose,bloodshot.Transform3D {origin:end,..pose},mat)
+}
+priv fn concourse(mut s:bloodshot.Scene3D,k:Stock,pane:Pane,a:Step,b:Step,gap:f32) {
+    let travel = b.x-a.x
+    let wall = lightsheet(pane.pattern,v(0.472,0.227,0.157))
+    let steel = bloodshot.Material3D { albedo:v(0.081,0.037,0.049),metallic:0.78,roughness:0.205 }
+    let red = gleam(v(1.374,0.105,0.049))
+    let white = gleam(v(2.843,1.978,1.377))
+    let amber = gleam(v(0.64,0.213,0.062))
+    let trim = gleam(v(0.32,0.106,0.029))
+    // Recessed return frames keep both ends of the tunnel legible.
+    for i in 0..2 {
+        let side:f32 = if i==0 { -1.0 } else { 1.0 }
+        let post = v(gap,2.365,side*4.22)
+        sliding(mut s,k.box,tr(post).scaled(0.182,4.91,1.255),travel,steel)
+        sliding(mut s,k.box,tr(post.add(v(0.0,0.0,-0.626*side))).scaled(0.202,4.76,0.054),travel,white)
+    }
+    sliding(mut s,k.box,tr(v(gap,4.478,0.0)).scaled(0.183,0.88,7.40),travel,steel)
+    sliding(mut s,k.box,tr(v(gap,4.03,0.0)).scaled(0.212,0.051,7.30),travel,white)
+    let rear = lightsheet(pane.pattern,v(0.637,0.116,0.069))
+    s.instance(k.rect,facing(v(-32.95,2.49,0.0),1.570796,5.112,10.29),rear)
+    for side in 0..2 {
+        let dir:f32 = if side==0 { -1.0 } else { 1.0 }
+        let z = dir*4.81
+        let run = std.num.min<f32>(gap,35.0)
+        let start = v(run-36.0,0.0,z)
+        for j in 0..4 {
+            let y:f32 = if j==0 { 0.391 } else if j==1 { 0.470 } else if j==2 { 4.296 } else { 4.503 }
+            let w:f32 = if j==1 || j==2 { 0.027 } else { 0.061 }
+            s.instance(k.box,tr(start.add(v(0.0,y,0.0))).scaled(72.0,w,0.169),
+                if j==0 { white } else { red })
+        }
+        s.instance(k.box,tr(start.add(v(0.0,2.42,dir*0.162))).scaled(72.0,5.0,0.19),steel)
+        // A continuous overhead strip carries the line down the entire
+        // tunnel. The crossbeams above the strip are unlit.
+        s.instance(k.box,tr(v(run-36.0,4.531,dir*1.87)).scaled(72.0,0.026,0.112),red)
+        s.instance(k.box,tr(v(run-36.0,4.532,dir*2.13)).scaled(72.0,0.025,0.041),white)
+        let rail = v(run-35.0,0.040,1.944*dir)
+        s.instance(k.box,tr(rail).scaled(70.0,0.086,0.263),steel)
+        s.instance(k.box,tr(rail.add(v(0.0,0.05,0.0))).scaled(70.0,0.026,0.072),red)
+        s.instance(k.box,tr(rail.add(v(0.0,-0.035,0.49*dir))).scaled(70.0,0.015,0.028),amber)
+    }
+    let n = std.f32.floor(gap/8.8)
+    for j in 0..9 {
+        let x = gap - (n+j.to_f32()-4.0)*8.8
+        if x>gap+0.001 { continue }
+        for side in 0..2 {
+            let dir:f32 = if side==0 { -1.0 } else { 1.0 }
+            let z = dir*4.81
+            let start = v(x-4.40,2.382,z)
+            let angle:f32 = if side==0 { 0.0 } else { 3.141593 }
+            sliding(mut s,k.rect,facing(start,angle,3.708,8.72),travel,wall)
+            let pillar = v(x,2.397,dir*4.604)
+            sliding(mut s,k.box,tr(pillar).scaled(0.275,4.964,0.482),travel,steel)
+            sliding(mut s,k.box,tr(pillar.add(v(0.0,0.0,-dir*0.251))).scaled(0.143,4.83,0.035),travel,trim)
+        }
+        for j2 in 0..3 {
+            let at = x-2.93333*j2.to_f32()
+            sliding(mut s,k.box,tr(v(at,4.706,0.0)).scaled(0.219,0.166,9.35),travel,steel)
+            sliding(mut s,k.box,tr(v(at,0.001,0.0)).scaled(0.016,0.002,9.56),travel,trim)
+        }
+    }
+    s.instance(k.box,tr(v(std.num.min<f32>(gap,31.0)-37.0,4.909,0.0)).scaled(74.0,0.175,9.79),steel)
+}
+priv fn track_floor(mut s:bloodshot.Scene3D,k:Stock,pane:Pane,a:Step,b:Step,gap:f32,f:f32) {
+    let travel = b.x-a.x
+    let base = bloodshot.Material3D { albedo:v(0.042,0.021,0.031),roughness:0.239,metallic:0.31 }
+    s.instance(k.box,tr(v(0.0,-0.042,0.0)).scaled(115.0,0.081,84.0),base)
+    for i in 0..4 {
+        let z = (i.to_f32()-1.5)*0.988
+        s.instance(k.box,tr(v(0.0,0.002,z)).scaled(66.0,0.003,0.012),gleam(v(1.41,0.088,0.026)))
+    }
+    let ink = bloodshot.Material3D { albedo:v(0.32,0.26,0.25),albedo_map:pane.pattern,
+        emission:v(0.471,0.138,0.068),emissive_map:pane.pattern,roughness:0.251,metallic:0.29,clearcoat:0.149 }
+    for i in 0..7 {
+        let x = gap-8.8*(std.f32.floor(gap/8.8)+i.to_f32()-3.0)-4.4
+        if x>=gap { continue }
+        let mat = tr(v(x,0.0,0.0)).pitch(-1.570796).scaled(8.8,3.815,1.0)
+        sliding(mut s,k.rect,mat,travel,ink)
+    }
+    if gap < 16.0 {
+        let podium = if f>=844.0 { bloodshot.Material3D { albedo:v(0.071,0.094,0.216),albedo_map:pane.ink,
+            emission:v(0.237,0.39,0.765),emissive_map:pane.ink,roughness:0.238,metallic:0.53,clearcoat:0.20 }
+        } else { bloodshot.Material3D { albedo:v(0.292,0.204,0.178),albedo_map:pane.paper,
+            emission:v(0.341,0.225,0.163),emissive_map:pane.paper,roughness:0.337,clearcoat:0.09 } }
+        for j in 0..5 {
+            let x = gap+4.92+j.to_f32()*9.84
+            for n in 0..5 {
+                let z = (n.to_f32()-2.0)*5.76
+                let mat = tr(v(x,0.006,z)).pitch(-1.570796).scaled(9.84,5.76,1.0)
+                sliding(mut s,k.rect,mat,travel,podium)
+            }
+        }
+    }
+}
+
+priv fn runway(mut s:bloodshot.Scene3D,k:Stock,pane:Pane,a:Step,b:Step,f:f32,close:f32,gap:f32) {
+    let travel = b.x-a.x
+    let up = v(0.0,1.0,0.0)
+    let aim = v(0.0,1.12,0.0)
+    let daylight = ramp(f,856.0,873.0)
+    let blue = v(92.0,109.0,148.0)
+    s.area_light(k.rect,v(-2.36,3.9,2.33),aim,up,3.81,0.681,v(183.0,142.0,103.0))
+    s.area_light(k.rect,v(2.61,1.89,3.711),aim,up,0.69,3.840,blue)
+    s.area_light(k.rect,v(-1.95,2.711,-2.612),aim,up,5.19,0.61,v(242.0,27.0,19.0))
+    s.area_light(k.rect,v(3.92,2.53,-1.19),aim,up,0.548,3.29,v(226.0,143.0,88.0))
+    if gap > -21.0 { concourse(mut s,k,pane,a,b,gap) }
+    track_floor(mut s,k,pane,a,b,gap,f)
+    if f>=729.0 && f<939.0 { burst(mut s,k,pane,gap,travel,f,close) }
+    if f>=844.0 {
+        observatory(mut s,k,pane,gap,daylight)
+    } else if f>=826.0 {
+        let backdrop = gleam(v(0.936,0.663,0.526).mul(0.184+0.736*daylight))
+        // Return the paper-white cyclorama around the tunnel mouth.
+        s.instance(k.box,tr(v(gap-0.2,12.91,0.0)).scaled(0.12,16.0,68.0),backdrop)
+        for i in 0..2 {
+            let side:f32 = if i==0 { -1.0 } else { 1.0 }
+            s.instance(k.box,tr(v(gap-0.2,4.0,side*12.82)).scaled(0.12,16.0,16.0),backdrop)
+            s.instance(k.box,tr(v(gap+17.37,4.0,side*8.52)).scaled(34.76,14.0,0.04),backdrop)
+        }
+    }
+    grit(mut s,k,a,b,f)
+}

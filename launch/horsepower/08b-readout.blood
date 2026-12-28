@@ -1,0 +1,122 @@
+
+priv fn metrics(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts,
+               camera:bloodshot.Camera3D,q:Step,n:u64) {
+    let f = n.to_f32()
+    let finder = camera.finder(16.0/9.0)
+    let sk = bloodshot.Sketch.new()
+    let deck = ui.Color.srgb(19u8,14u8,17u8,0.956)
+    box(mut view,"panel",0.0,398.0,960.0,142.0,deck)
+    box(mut view,"brass",0.0,398.0,960.0,1.5,HONEY.with_alpha(0.73))
+    label(mut view,mut stage,fonts.poster,"engine","BLOODSHOT",112.5,51.0,35.0,PAPER)
+    label(mut view,mut stage,fonts.small,"film frame","FRAME 0$n",849.0,50.0,18.0,PAPER)
+    for j in 0..4 {
+        let u = ease(ramp(f,291.0+6.0*j.to_f32(),302.0+6.0*j.to_f32()))
+        let cx = 120.0+j.to_f32()*240.0
+        let clock = cell(q,j)
+        let side:f32 = if j%2==0 { 1.0 } else { -1.0 }
+        let foot = chain(q,side,j>=2).sole
+        let warm = if j%2==0 { HONEY } else { BRIGHT }
+        let color = bloodshot.mix_color(ASH,warm,u)
+        let lift = (1.0-u)*14.0
+        if j>0 { box(mut view,"bar$j",cx-120.0,399.0,1.0,141.0,ASH.with_alpha(0.28)) }
+        label(mut view,mut stage,fonts.number,"letter$j",letter(j+2),cx-52.0,433.0+lift,20.0,color)
+        label(mut view,mut stage,fonts.small,"hoof$j",heading(j),cx+18.0,433.0+lift,19.0,PAPER)
+        label(mut view,mut stage,fonts.number,"cycle$j",decimals(clock),cx,480.0+lift,39.0,WHITE)
+        box(mut view,"progress$j",cx-83.0,517.0,166.0,3.0,ASH.with_alpha(0.39))
+        box(mut view,"fill$j",cx-83.0,517.0,clock*166.0,3.0,color)
+        if u>0.015 && finder.project(foot.point(v(0.0,0.036,0.060)),16.0/9.0) is .Some(mark) {
+            let x = mark.u*960.0
+            let y = mark.v*540.0
+            let xt = mix(cx,x,u)
+            let yt = mix(398.0,y,u)
+            stroke(mut sk,cx,398.0,xt,yt,color.with_alpha(0.94),1.5)
+            pin(mut sk,cx,398.0,4.0,color)
+            pin(mut sk,xt,yt,9.0,color.with_alpha(0.35))
+            pin(mut sk,xt,yt,4.5,color)
+        }
+    }
+    sketch(mut view,mut stage,sk)
+}
+priv fn gauge(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts,f:f32) {
+    let back = f>=551.0
+    let bg = ui.Color.srgb(17u8,10u8,14u8,0.97)
+    box(mut view,"gauge",38.0,34.0,197.0,63.0,bg)
+    box(mut view,"red field",38.0,34.0,61.0,63.0,RED)
+    label(mut view,mut stage,fonts.number,"address","B2",68.5,65.5,24.5,WHITE)
+    let rate = if back { "-1" } else { "0" }
+    label(mut view,mut stage,fonts.number,"setting",rate,137.0,65.5,35.5,PAPER)
+    label(mut view,mut stage,fonts.small,"units","m/s",195.0,65.5,20.0,PAPER)
+    if back {
+        let sk = bloodshot.Sketch.new()
+        for j in 0..4 {
+            let phase = fract((f-551.0)/30.0+j.to_f32()*0.25)
+            let x = 41.0+188.0*(1.0-phase)
+            let ink = HONEY.with_alpha(ui.clamp01(sn(3.14159*phase)*1.56))
+            stroke(mut sk,x+11.0,110.0,x,118.0,ink,3.0)
+            stroke(mut sk,x,118.0,x+11.0,126.0,ink,3.0)
+        }
+        sketch(mut view,mut stage,sk)
+    }
+}
+priv fn edit_cell(mut view:ui.View<bloodshot.PreviewMsg>,mut stage:bloodshot.Stage,fonts:Fonts,f:f32) {
+    let jump = f>=672.0
+    let u = if jump { ease(ramp(f,672.0,708.0)) } else { ease(ramp(f,398.0,453.0)) }
+    let click = if jump { 719.0 } else { 477.0 }
+    let key_down = if jump { 708.0 } else { 468.0 }
+    let fade = ramp(f,key_down,key_down+5.0)*ramp(f,click+5.0,click)
+    let writing = fade*fade*(3.0-2.0*fade)
+    let changed = f>=click
+    let text = if changed { if jump { "8" } else { "0" } } else if jump { "-1" } else { "2" }
+    let zoom = if jump { 1.025+0.042*u+0.022*ramp(f,722.0,729.0) } else { 1.0+0.044*u }
+    let h:f32 = 127.0
+    let bw:f32 = 226.0
+    let aw:f32 = 408.0
+    let x:f32 = 580.0
+    let y = 286.0
+    let top = y-0.5*h
+    let left = x-0.5*bw
+    let black = ui.Color.srgb(29u8,24u8,27u8,1.0)
+    base(mut view,PAPER)
+    stage.layer_begin(view,bloodshot.gpu.LayerTransform.about(493.0,176.0).scaled(zoom))
+    box(mut view,"top strip",0.0,0.0,960.0,72.0,black)
+    box(mut view,"location",0.0,0.0,146.0,72.0,RED)
+    label(mut view,mut stage,fonts.number,"location text","B2",73.0,36.0,35.0,WHITE)
+    label(mut view,mut stage,fonts.small,"fx","fx",181.0,36.0,25.0,BRIGHT)
+    let content = 1.0-writing
+    label(mut view,mut stage,fonts.number,"value",text,253.0,36.0,33.0,PAPER.with_alpha(content))
+    box(mut view,"col names",0.0,72.0,960.0,48.0,BLACK)
+    box(mut view,"focus col",left,72.0,bw,48.0,OX)
+    label(mut view,mut stage,fonts.number,"col b","B",x,96.0,27.0,WHITE)
+    label(mut view,mut stage,fonts.number,"col a","A",left-0.5*aw,96.0,27.0,PAPER)
+    label(mut view,mut stage,fonts.number,"col c","C",left+bw+129.0,96.0,27.0,PAPER)
+    box(mut view,"main rule",0.0,120.0,960.0,top-120.0,OX)
+    box(mut view,"vertical a",left-aw,120.0,1.2,420.0,BLACK)
+    box(mut view,"vertical b",left,120.0,1.2,420.0,BLACK)
+    box(mut view,"vertical c",left+bw,120.0,1.2,420.0,BLACK)
+    box(mut view,"upper",0.0,top,960.0,1.2,BLACK)
+    box(mut view,"lower",0.0,top+h,960.0,1.2,BLACK)
+    box(mut view,"end",0.0,top+2.0*h,960.0,1.2,BLACK)
+    label(mut view,mut stage,fonts.number,"mast","KHARTOUM",left-0.5*aw,60.0+top*0.5,27.0,PAPER)
+    label(mut view,mut stage,fonts.number,"serial","1",x,60.0+top*0.5,27.0,PAPER)
+    label(mut view,mut stage,fonts.small,"what","Speed (m/s)",left-0.50*aw,y,43.0,BLACK)
+    label(mut view,mut stage,fonts.small,"fps","Frames / sec",left-0.5*aw,y+h,36.0,BLACK)
+    label(mut view,mut stage,fonts.number,"frames","30",x,y+h,44.0,BLACK)
+    label(mut view,mut stage,fonts.small,"more","Change B2",left+bw+129.0,y,31.0,OX)
+    let shade = bloodshot.mix_color(RED,OX,writing)
+    box(mut view,"entry",left,top,bw,h,shade)
+    label(mut view,mut stage,fonts.number,"input",text,x,y,91.0,WHITE.with_alpha(content))
+    box(mut view,"caret",x+64.0,y-0.32*h,3.5,0.64*h,PAPER.with_alpha(writing))
+    border(mut view,"selector",left,top,bw,h,BLACK,3.0)
+    box(mut view,"handle",left+bw-8.0,top+h-8.0,16.0,16.0,BLACK)
+    if !jump && f<469.0 {
+        let sk = bloodshot.Sketch.new()
+        let cursor = ease(ramp(f,398.0,408.0))
+        let px = mix(741.0,x+43.0,cursor)
+        let py = mix(387.0,y+11.0,cursor)
+        let alpha = ramp(f,469.0,463.0)
+        let down = ramp(f,405.0,408.0)*ramp(f,412.0,409.0)
+        bloodshot.draw_cursor(mut sk,bloodshot.CursorKind.Arrow,px,py,1.38,down,ramp(f,408.0,422.0),PAPER,alpha)
+        sketch(mut view,mut stage,sk)
+    }
+    stage.layer_end(view)
+}

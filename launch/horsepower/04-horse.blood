@@ -1,0 +1,166 @@
+
+priv fn lacquer() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo:v(0.449,0.0048,0.0108), metallic:0.47, roughness:0.246,
+        clearcoat:0.57, coat_roughness:0.128, base_ior:1.53 }
+}
+priv fn wine() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo:v(0.175,0.005,0.010), roughness:0.255, metallic:0.56, clearcoat:0.34 }
+}
+priv fn onyx() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo:v(0.009,0.005,0.009), roughness:0.27, metallic:0.46, clearcoat:0.19 }
+}
+priv fn gold() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo:v(0.98,0.532,0.170), roughness:0.22, metallic:0.93 }
+}
+priv fn ivory() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo:v(0.938,0.800,0.626), roughness:0.23, metallic:0.15 }
+}
+priv fn dark() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo:v(0.003,0.001,0.002), roughness:0.66, base_ior:1.09 }
+}
+priv fn gleam(rgb:bloodshot.V3) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo:v(0.0,0.0,0.0), emission:rgb, base_ior:1.01 }
+}
+
+priv struct Motion { a:bloodshot.Transform3D, b:bloodshot.Transform3D }
+priv fn place(mut s:bloodshot.Scene3D, m:bloodshot.MeshId, parent:Motion,
+              local:bloodshot.Transform3D, mat:bloodshot.Material3D) {
+    s.moving_instance(m,parent.a.compose(local),parent.b.compose(local),mat)
+}
+priv fn hinge(mut s:bloodshot.Scene3D, stock:Stock, a:bloodshot.V3, b:bloodshot.V3,
+              r:f32, width:f32, side:f32) {
+    let base = Motion { a:tr(a), b:tr(b) }
+    let pivot = tr(v(0.0,0.0,0.0)).pitch(1.570796)
+    place(mut s,stock.disc,base,pivot.scaled(r,width*2.0,r),onyx())
+    let cap = tr(v(0.0,0.0,(width+0.004)*side)).pitch(1.570796)
+    place(mut s,stock.disc,base,cap.scaled(r*0.79,0.014,r*0.79),gold())
+    place(mut s,stock.bead,base,tr(v(0.0,0.0,(width+0.012)*side)).scaled(r*0.35,r*0.35,0.008),wine())
+}
+priv fn leg(mut s:bloodshot.Scene3D, stock:Stock, a:Step, b:Step, side:f32, front:bool) {
+    let p = chain(a,side,front)
+    let q = chain(b,side,front)
+    let w:f32 = if front { 0.407 } else { 0.492 }
+    let depth:f32 = if front { 0.369 } else { 0.435 }
+    s.moving_instance(stock.muscle,link(p.root,p.flex,w,depth),link(q.root,q.flex,w,depth),lacquer())
+    s.moving_instance(stock.shaft,link(p.flex,p.knee,0.544,0.468),link(q.flex,q.knee,0.544,0.468),wine())
+    s.moving_instance(stock.ankle,link(p.knee,p.ankle,0.400,0.341),link(q.knee,q.ankle,0.400,0.341),lacquer())
+    let u = p.sole.point(v(-0.022,0.041,0.0))
+    let w2 = q.sole.point(v(-0.022,0.041,0.0))
+    s.moving_instance(stock.shaft,link(p.ankle,u,0.293,0.29),link(q.ankle,w2,0.293,0.29),onyx())
+    let shaft_a = between(p.root,p.flex,0.12)
+    let shaft_b = between(q.root,q.flex,0.12)
+    hinge(mut s,stock,shaft_a,shaft_b,0.071,if front { 0.128 } else { 0.151 },side)
+    hinge(mut s,stock,p.knee,q.knee,0.051,0.046,side)
+    hinge(mut s,stock,p.ankle,q.ankle,0.041,0.041,side)
+    let foot = Motion { a:p.sole,b:q.sole }
+    place(mut s,stock.hoof,foot,tr(v(0.0,0.008,0.0)).scaled(1.081,1.0,0.86),onyx())
+    place(mut s,stock.disc,foot,tr(v(0.0,0.008,0.0)).scaled(0.086,0.016,0.070),gold())
+    let collar = tr(v(0.0,0.087,0.0))
+    place(mut s,stock.barrel,foot,collar.scaled(0.060,0.016,0.049),gold())
+}
+priv fn lock_pose(q:Step, i:u64) -> bloodshot.Transform3D {
+    let n = i.to_f32()/18.0
+    let a = 0.782-0.65*n
+    let phi = q.lh*TAU
+    let width = 0.028 + 0.012*sn(3.47*i.to_f32())
+    let height = 0.149 + 0.055*sn(n*3.10)
+    let z = if i%2 == 0 { 0.039 } else { -0.039 }
+    let root = neck_pose(q).point(v(a,height-0.036,z))
+    let pitch = 3.01 + 0.32*n + 0.138*sn(phi*2.0+n*4.32)
+    rz(root,pitch).yaw(z*2.90).scaled(0.51+0.19*sn(n*3.6)+width*4.0, -width, -width*1.26)
+}
+priv fn tail_pose(q:Step, i:u64) -> bloodshot.Transform3D {
+    let j = i.to_f32()
+    let k = j/13.0
+    let phi = q.lh*TAU
+    let root = chassis(q).point(v(-0.839,0.171+(k-0.5)*0.094,0.042*sn(j*2.11)))
+    let angle = 3.37-0.44*k+0.148*sn(phi*2.0-k*2.0)+0.049*sn(j*5.1)
+    let amplitude = 0.063+0.027*sn(j*1.66+1.0)
+    rz(root,angle).yaw(0.196*sn(j*3.76)+0.045*sn(phi)).scaled(0.915+0.166*sn(j*1.59),-amplitude,-0.035)
+}
+priv fn detail(mut s:bloodshot.Scene3D, stock:Stock, head:Motion, side:f32) {
+    let base = v(-0.006,0.037,side*0.066)
+    let ear = rz(base,1.950).pitch(0.08).yaw(-side*0.188)
+    place(mut s,stock.ear,head,ear,lacquer())
+    place(mut s,stock.bead,head,ear.compose(rz(v(0.066,-0.021,0.0),0.14).scaled(0.068,0.005,0.021)),wine())
+    // Cheekpiece, cheek rosette, brow, eye, corneal catchlight.
+    let cheek = v(0.078,-0.081,0.116*side)
+    place(mut s,stock.bead,head,rz(cheek,0.42).scaled(0.106,0.126,0.039),lacquer())
+    let eye = v(0.207,0.038,0.106*side)
+    place(mut s,stock.bead,head,rz(eye,0.32).scaled(0.060,0.039,0.017),wine())
+    place(mut s,stock.bead,head,rz(eye.add(v(0.009,0.0,0.010*side)),0.32).scaled(0.038,0.025,0.019),gold())
+    place(mut s,stock.bead,head,rz(eye.add(v(0.012,0.0,0.019*side)),0.32).scaled(0.029,0.023,0.016),onyx())
+    place(mut s,stock.bead,head,tr(eye.add(v(0.026,0.009,0.032*side))).scaled(0.006,0.006,0.004),gleam(v(1.98,1.35,0.644)))
+    let rosette = v(0.066,-0.081,0.158*side)
+    place(mut s,stock.disc,head,tr(rosette).pitch(1.570796).scaled(0.040,0.011,0.040),gold())
+    place(mut s,stock.bead,head,tr(rosette.add(v(0.0,0.0,0.006*side))).scaled(0.026,0.026,0.008),wine())
+    let brow = v(0.063,0.046,0.124*side)
+    leather(mut s,stock,head,rosette,brow,0.024)
+    leather(mut s,stock,head,brow,v(0.079,0.112,0.007*side),0.024)
+    leather(mut s,stock,head,rosette,v(-0.013,-0.178,0.098*side),0.026)
+    for j in 0..3 {
+        let stud = between(rosette,brow,0.409+0.268*j.to_f32())
+        place(mut s,stock.bead,head,tr(stud.add(v(0.0,0.0,0.007*side))).scaled(0.005,0.005,0.004),gold())
+    }
+    let band = v(0.443,-0.064,0.082*side)
+    let strap = link(rosette,band,1.0,1.0)
+    place(mut s,stock.box,head,strap.compose(tr(v(0.5,0.0,0.0)).scaled(1.0,0.018,0.009)),gold())
+    let bit = v(0.506,-0.070,0.086*side)
+    leather(mut s,stock,head,band,bit,0.014)
+    place(mut s,stock.ring,head,tr(bit).pitch(1.57).scaled(0.048,0.048,0.048),gold())
+    let nostril = v(0.566,0.005,0.084*side)
+    place(mut s,stock.bead,head,rz(nostril,0.75).scaled(0.042,0.027,0.012),wine())
+    place(mut s,stock.bead,head,rz(nostril.add(v(0.002,0.002,0.005*side)),0.75).scaled(0.034,0.019,0.011),dark())
+    place(mut s,stock.bead,head,rz(v(0.574,-0.065,0.066*side),0.084).yaw(0.31*side).scaled(0.079,0.004,0.009),onyx())
+}
+priv fn horse(mut s:bloodshot.Scene3D, stock:Stock, a:Step, b:Step) {
+    let body = Motion { a:chassis(a), b:chassis(b) }
+    let head = Motion { a:head_pose(a), b:head_pose(b) }
+    s.moving_instance(stock.body,body.a,body.b,lacquer())
+    s.moving_instance(stock.neck,neck_pose(a),neck_pose(b),lacquer())
+    s.moving_instance(stock.head,head.a,head.b,lacquer())
+    saddlery(mut s,stock,body)
+    // Brass nose band and a narrow ivory blaze running down the face.
+    place(mut s,stock.barrel,head,rz(v(0.433,-0.023,0.0),1.57).scaled(0.085,0.024,0.080),gold())
+    place(mut s,stock.stripe,head,bloodshot.Transform3D {},ivory())
+    for i in 0..2 {
+        let side:f32 = if i == 0 { -1.0 } else { 1.0 }
+        detail(mut s,stock,head,side)
+        leg(mut s,stock,a,b,side,true)
+        leg(mut s,stock,a,b,side,false)
+    }
+    for i in 0..19 {
+        let mat = if i == 2 || i == 13 { gold() } else if i%4 == 0 { wine() } else { onyx() }
+        s.moving_instance(stock.fall,lock_pose(a,i),lock_pose(b,i),mat)
+    }
+    for i in 0..14 {
+        let mat = if i == 9 { gold() } else if i%3 == 0 { wine() } else { onyx() }
+        s.moving_instance(stock.fall,tail_pose(a,i),tail_pose(b,i),mat)
+    }
+}
+
+priv fn saddlery(mut s:bloodshot.Scene3D,k:Stock,body:Motion) {
+    let identity = bloodshot.Transform3D {}
+    place(mut s,k.girth,body,identity,onyx())
+    place(mut s,k.cloth,body,identity,wine())
+    place(mut s,k.braid,body,identity,gold())
+    place(mut s,k.piping,body,identity,onyx())
+    place(mut s,k.seat,body,identity,onyx())
+    for i in 0..2 {
+        let side:f32 = if i == 0 { 1.0 } else { -1.0 }
+        let badge = tr(v(-0.049,0.048,side*0.310)).pitch(1.570796)
+        place(mut s,k.disc,body,badge.scaled(0.133,0.024,0.133),gold())
+        place(mut s,k.disc,body,badge.compose(tr(v(0.0,side*0.013,0.0))).scaled(0.121,0.006,0.121),ivory())
+        place(mut s,k.box,body,tr(v(-0.043,0.048,side*0.329)).scaled(0.041,0.157,0.009),wine())
+        let flag = rz(v(-0.043-0.028*side,0.102,side*0.329),0.533*side)
+        place(mut s,k.box,body,flag.scaled(0.057,0.033,0.009),wine())
+        for j in 0..3 {
+            let h = j.to_f32()*0.066
+            place(mut s,k.bead,body,tr(v(0.227,-0.047+h,side*0.305)).scaled(0.013,0.013,0.010),gold())
+        }
+    }
+}
+priv fn leather(mut s:bloodshot.Scene3D, k:Stock, head:Motion, a:bloodshot.V3, b:bloodshot.V3, wide:f32) {
+    let band = link(a,b,1.0,1.0)
+    place(mut s,k.box,head,band.compose(tr(v(0.5,0.0,0.0)).scaled(1.029,wide,0.009)),onyx())
+}
