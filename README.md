@@ -13,6 +13,7 @@
 | [What’s blocking the seating list?](khartoum/docs/agent.md#inspect-a-spill) | Follow a `#SPILL!` error in [Standby](khartoum/examples/Standby.xlsx). Preview a new location, check $432 and keep the original stubs. |
 | [Why did 13 cells break?](khartoum/docs/agent.md#trace-issues) | Trace four paths to a receipt in [Intermission](khartoum/examples/Intermission.xlsx). Test a shared exchange rate against the cashier’s $4,380 total before applying one edit. |
 | [Why did the theater keep less?](khartoum/docs/agent.md#why-did-the-theater-keep-less) | Follow a $120 shortfall to three changed inputs. [Check the evidence in Excel](khartoum/examples/Encore-Evidence.xlsx) or ask Blood to find the fewest edits that reach $1,200. |
+| [Run the agent locally](https://khartoum.jcgarzar.workers.dev/agent/) | [Download the starter ZIP](https://khartoum.jcgarzar.workers.dev/agent/Khartoum-Agent-Starter.zip). Extract it and open `Khartoum.html` or use the included CLI with Node.js 20.19 or later. |
 | [Agent workbench](khartoum/docs/agent.md) | Check a workbook, compare scenarios and replay a saved recipe. Connect a local model or an MCP client to a file you choose. |
 | [React and Vite](khartoum/web/README.md) | Install with `npm ci` in `khartoum/web`. Run `npm run dev` or deploy `dist/` after `npm run build`. |
 | [Cloudflare](khartoum/web/README.md#cloudflare) | From the full Git checkout, run `sh launch/benchmark/release.sh both publish` to deploy the worksheet, films and results. The Pages ZIP and `npm run deploy:cloudflare` publish the worksheet alone. |
@@ -59,6 +60,13 @@ In **Matinee**, go to `Orders!C3`, choose **Data → Analyze data…** and ask `
 Choose **Audit → Worksheet relationships…**. In Matinee, follow **Daily → Matinee** to see how `Daily!D2:D8` supplies the total of 95 tickets. [Check the same links and total from a terminal](khartoum/docs/agent.md#which-sheets-feed-the-report).
 
 ### Review a change with an agent
+
+[Try three rates against a receipt](https://khartoum.jcgarzar.workers.dev/agent/). Extract the starter and run the following commands inside `Khartoum-Agent`. The first finds a common input. The second replays the proposed edit on a copy and checks the result. Neither command modifies the file.
+
+```sh
+node khartoum.cjs --formulas --verify examples/Intermission.xlsx run examples/Intermission-Investigate.khrecipe.json
+node khartoum.cjs --formulas --verify --require-pass examples/Intermission.xlsx review examples/Intermission.khplan.json examples/Intermission.khrecipe.json
+```
 
 **When did E5 change?** Open **Review → Show changes…**. [Select a saved interval](khartoum/docs/agent.md#when-did-the-result-change) and explain a change even if the first and last results agree.
 

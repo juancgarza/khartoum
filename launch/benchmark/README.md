@@ -63,9 +63,23 @@ The final step, `python3 kit.py`, packages both full-resolution films, cover ima
 
 ## Publish to Cloudflare
 
-Run `npm --prefix ../../khartoum/web ci` and `npm --prefix ../../benchmarks ci` from this folder. Install Playwright Chromium and FFmpeg. The committed film files are sufficient for deployment. The Blender render is needed only to revise the 3D scenes.
+Use Node.js 22, Python 3, Playwright Chromium and FFmpeg. From this folder, run `npm --prefix ../../khartoum/web ci`, `npm --prefix ../../khartoum/agent ci` and `npm --prefix ../../benchmarks ci`. The committed film files are sufficient for deployment. The Blender render is needed only to revise the 3D scenes.
 
-`sh release.sh short` builds a Worker with the worksheet at the root and the 36-second cut at `/benchmarks/`. Replace `short` with `wide` for the 48-second film, or `both` to include the portrait download. The script checks media playback, chapter navigation, captions, downloads and the main app through local Wrangler on two screen sizes. To deploy to the configured Khartoum Worker, append `publish` to the command. The check must pass before upload. The script uses an empty staging directory and copies only the files explicitly named in [site.cjs](site.cjs).
+`sh release.sh short` builds a Worker with the worksheet at the root and the 36-second cut at `/benchmarks/`. Replace `short` with `wide` for the 48-second film, or `both` to include the portrait download. The script rebuilds the local agent and checks media playback, chapter navigation, captions, agent previews, downloads and the main app through local Wrangler on two screen sizes. To deploy to the configured Khartoum Worker, append `publish` to the command. The check must pass before upload. The script uses an empty staging directory and copies only the files explicitly named in [site.cjs](site.cjs).
+
+### Local agent and starter
+
+[The agent page](https://khartoum.jcgarzar.workers.dev/agent/) shows three recorded calculations. At build time [agent-page.cjs](agent-page.cjs) reads the bundled Intermission example, checks the candidate results against a receipt and reruns the proposal. The page uses CSS to switch between those results. **Try it in Khartoum** opens a fresh investigation in the real worksheet.
+
+To build and test the same starter separately, run the following from the repository root after installing the dependencies above.
+
+```sh
+npm --prefix khartoum/agent run build
+python3 scripts/package_agent.py --starter
+python3 scripts/verify-agent.py --starter
+```
+
+The starter includes one offline worksheet, a Node CLI, examples, recipes, notices and checksums. Omit `--starter` from both Python commands to include 13 individual walkthroughs. The Cloudflare build recreates the smaller archive from its file list and publishes a [checksum](https://khartoum.jcgarzar.workers.dev/agent/SHA256SUMS.txt). Files added to a user's examples folder stay local.
 
 ## Where to edit
 

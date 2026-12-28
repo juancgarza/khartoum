@@ -8,6 +8,7 @@ action=${2:-test}
 case "$stage" in short|wide|both) ;; *) echo "Choose short, wide or both" >&2;exit 2;; esac
 case "$action" in test|publish) ;; *) echo "Choose test or publish" >&2;exit 2;; esac
 export WRANGLER_SEND_METRICS=false
+npm --prefix ../../khartoum/agent run build
 npm --prefix ../../benchmarks test
 npm --prefix ../../khartoum/web run build:cloudflare
 cache=../.cache/benchmark

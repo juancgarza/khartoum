@@ -30,6 +30,7 @@ Choose **Guide** for [all 13 walkthroughs](khartoum/docs/agent.md#try-an-example
 
 ### Local agent workbench
 
+- [Try three exchange rates](https://khartoum.jcgarzar.workers.dev/agent/) or [download the agent starter](https://khartoum.jcgarzar.workers.dev/agent/Khartoum-Agent-Starter.zip). The ZIP includes the offline worksheet, examples, checks and a command-line reader. See [the SHA-256 checksum](https://khartoum.jcgarzar.workers.dev/agent/SHA256SUMS.txt).
 - Explore a workbook in **Review → Tool session…**, ask about a sale, trace a result or compare versions. Reconcile tables, check broken formula patterns and test a target against allowed inputs.
 - Preview changes on a copy, compare the results to your checks and inspect the proposed edits. The worksheet rechecks the proposal before applying it. Undo returns to the previous state.
 - Run [local commands, recipes or an MCP client](khartoum/docs/agent.md) against files you choose. The file reader starts read-only. Formula proposals need a separate permission. The guided examples work without a model or API key.

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#100e11">
+<title>Khartoum Agent · Trace 13 errors to one cell</title>
+<link rel="icon" href="../benchmarks/mark.svg">
+<meta name="description" content="Run a local spreadsheet investigation in the browser or from a terminal. Test three exchange rates against one receipt, review the edit and undo it.">
+<style>@@CSS@@</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/"><img src="../benchmarks/mark.svg" width="26" height="32" alt="">KHARTOUM</a>
+  <nav aria-label="Khartoum">
+    <a class="log" href="https://github.com/juancgarza/khartoum/blob/main/CHANGELOG.md">Changelog</a>
+    <a href="https://github.com/juancgarza/khartoum/blob/main/khartoum/docs/agent.md">Agent guide</a>
+    <a href="/">Worksheet <span>↗</span></a>
+  </nav>
+</header>
+<main>
+  <section class="demo" aria-label="Investigate Intermission">
+    <div class="intro">
+      <p class="eyebrow">KHARTOUM AGENT <span>/</span> LOCAL</p>
+      <h1>13 errors.<br><em>One input.</em></h1>
+      <p class="lead">Four ticket formulas share a broken exchange rate. Khartoum traces the errors back to one cell, tests three rates and compares each result with a cashier’s receipt.</p>
+      <div class="buttons">
+        <a class="primary" href="/?try=investigate">Try it in Khartoum ↗</a>
+        <a class="secondary" href="Khartoum-Agent-Starter.zip" download>Get the starter ↓</a>
+      </div>
+      <p class="hint">ZIP · @@WEIGHT@@ · Offline worksheet and CLI</p>
+    </div>
+    <section class="receipt" aria-labelledby="receipt-title">
+      <div class="serial"><span>INTERMISSION.XLSX</span><span>01 / 01</span></div>
+      <h2 id="receipt-title">Box office settlement</h2>
+      <dl>
+        <div><dt>Cashier’s receipt</dt><dd>@@TARGET@@</dd></div>
+        <div><dt>Original result</dt><dd>#DIV/0!</dd></div>
+      </dl>
+      <fieldset>
+        <legend>Try a rate on <b>Shows!D4</b></legend>
+        <div class="rates">
+          <label><input type="radio" name="rate" value="17" checked><span>17</span></label>
+          <label><input type="radio" name="rate" value="18"><span>18</span></label>
+          <label><input type="radio" name="rate" value="19"><span>19</span></label>
+        </div>
+        <p class="currency">Mexican pesos per US dollar</p>
+        <div class="result" aria-live="polite" aria-atomic="true">
+          <div class="serial"><span>STATEMENT!E5</span><span>0 ERRORS</span></div>
+          <div class="v17"><strong>@@TOTAL17@@</strong><span>@@GAP17@@</span></div>
+          <div class="v18"><strong>@@TOTAL18@@</strong><span>✓ @@GAP18@@</span></div>
+          <div class="v19"><strong>@@TOTAL19@@</strong><span>@@GAP19@@</span></div>
+        </div>
+      </fieldset>
+      <p class="preview">Recorded previews from the included workbook. Choose a rate to compare results.</p>
+    </section>
+  </section>
+  <section class="workflow">
+    <h2>Follow the evidence</h2>
+    <ol>
+      <li><h3>Trace the errors</h3><p>Open the <a href="/?try=investigate">guided worksheet</a>. Allow formula access to see why the settlement depends on four formulas that all read <code>Shows!D4</code>.</p></li>
+      <li><h3>Check the receipt</h3><p>Choose <b>Test possible values</b> and then <b>Test candidates</b>. Every rate clears the errors. Only one brings the settlement to @@TARGET@@.</p></li>
+      <li><h3>Review one edit</h3><p>Run the checks on a copy. The proposal takes the workbook from 58 to 72 passing checks. Choose <b>Apply 1 input</b> to change the worksheet. Try <b>Undo</b> to restore it.</p></li>
+    </ol>
+  </section>
+  <section class="terminal">
+    <div>
+      <h2>Run it locally</h2>
+      <p>Extract the <a href="Khartoum-Agent-Starter.zip" download>starter ZIP</a>. Open <code>Khartoum.html</code> in a browser, or run these commands inside the extracted <code>Khartoum-Agent</code> folder with Node.js 20.19 or later.</p>
+      <p>The worksheet and bundled examples work offline. The commands below read the example and check a proposed change in memory. Your files stay untouched.</p>
+      <p><a href="https://github.com/juancgarza/khartoum/blob/main/khartoum/docs/agent.md">Recipes, local models and MCP ↗</a></p>
+    </div>
+    <div class="commands">
+      <h3>Find the shared input</h3>
+      <pre tabindex="0">node khartoum.cjs --formulas --verify examples/Intermission.xlsx run examples/Intermission-Investigate.khrecipe.json</pre>
+      <h3>Replay the proposal and its checks</h3>
+      <pre tabindex="0">node khartoum.cjs --formulas --verify --require-pass examples/Intermission.xlsx review examples/Intermission.khplan.json examples/Intermission.khrecipe.json</pre>
+      <details><summary>Verify your download</summary>
+        <p>Compare the SHA-256 of the ZIP with this value or use the <a href="SHA256SUMS.txt" download>checksum file</a>.</p>
+        <code>@@SHA@@</code>
+      </details>
+    </div>
+  </section>
+</main>
+<footer>
+  <p>Khartoum · Built in Blood</p>
+  <a href="/?try=investigate">Open the guided worksheet ↗</a>
+  <a href="https://github.com/juancgarza/khartoum/blob/main/CHANGELOG.md">Changelog ↗</a>
+</footer>
+</body>
+</html>

@@ -23,8 +23,8 @@ module.exports=function guideFile(file,folder,tour='ask'){
   const dest=path.join(folder,'Khartoum-'+name+'.html');
   const sample=source+(tour==='sources'?'.xlsx':'.khartoum');
   execFileSync('python3',['-c',
-    'import runpy, sys\nfrom pathlib import Path\n'+
-    'embed = runpy.run_path("../../scripts/package-release.py")["portable_example"]\n'+
+    'import sys\nfrom pathlib import Path\n'+
+    'sys.path.insert(0, str(Path("../../scripts").resolve()))\nfrom package_agent import portable_example as embed\n'+
     'Path(sys.argv[2]).write_bytes(embed(Path(sys.argv[1]).read_bytes(),Path(sys.argv[3]).read_bytes(),sys.argv[4]))',
     fileURLToPath(file),dest,path.join(__dirname,'../examples',sample),tour],{cwd:__dirname});
   return dest;

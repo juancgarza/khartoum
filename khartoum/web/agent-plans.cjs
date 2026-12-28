@@ -95,8 +95,11 @@ async({run,p,go,press,assert,menu,openFile,exportFile})=>{
   const record=await snapshot();await go('A1');
   await menu('Review','Agent workbench…');await click('Check date settings');
   const table=desk.getByRole('table',{name:'Saved Excel values'});
-  await table.waitFor();assert.equal(await table.locator('tbody tr').count(),18);
+  await table.waitFor();
   const rows=await table.locator('tbody tr').evaluateAll(rows=>rows.map(r=>Array.from(r.cells,x=>x.textContent)));
+  const languages=['EN','ES','FR','DE','IT','PT','KO','JA','ZH','SV'];
+  const settings=languages.flatMap(name=>['MDY · '+name,'DMY · '+name]);
+  assert.deepEqual(rows.map(([setting])=>setting.replace(' (current)','')).sort(),settings.sort());
   assert.deepEqual(rows[0],['MDY · EN (current)','1','—','—','2']);
   assert.deepEqual(rows[1],['DMY · EN','2','1','0','2']);
   if(process.env.SHOTS&&process.env.AUDIT_OUT)await p.screenshot({path:process.env.AUDIT_OUT+'/workbench-dates.png'});

@@ -76,7 +76,8 @@ const hero=[
   '<track kind="captions" label="English" srclang="en" src="film.vtt"></video>',
   '<div class="meta"><span>'+(short?'00:36 · SHORT FILM':'00:48 · FILM')+' &nbsp; / &nbsp; BLOOD + WEBASSEMBLY</span><a href="film.mp4" download="Khartoum-Benchmarks.mp4">Download film ↓</a></div>',
   '<h1>'+summary.corpus.files+' real workbooks</h1>',
-  '<p class="lede">Khartoum opened all '+summary.corpus.files+' files from SpreadsheetBench Verified in a browser. We compared saved answers in <b>'+summary.screened.files+' workbooks</b> and timed only the files where all three engines agreed. See the <a href="#case-35742">horse show</a> or the <a href="#case-50916">school timetable</a>.</p>'
+  '<p class="lede">Khartoum opened all '+summary.corpus.files+' files from SpreadsheetBench Verified in a browser. We compared saved answers in <b>'+summary.screened.files+' workbooks</b> and timed only the files where all three engines agreed. See the <a href="#case-35742">horse show</a> or the <a href="#case-50916">school timetable</a>.</p>',
+  '<p class="newer"><a href="/agent/">Try Khartoum Agent →</a> Trace a settlement to one exchange rate and test it against a receipt.</p>'
 ].join('\n');
 const notes=[
   '<aside><h2>Explore the measurements</h2>',
@@ -108,6 +109,7 @@ const companion=["default-src 'none'","script-src "+contentHash(scripts[0][1]),"
 headers.push('/',policy,'/index.html',policy,'/404.html',policy,'/benchmarks/*','  Content-Security-Policy: '+companion);
 headers.push('/benchmarks/Khartoum-Benchmarks.khartoum','  Content-Type: application/octet-stream',
   '  Content-Disposition: attachment; filename="Khartoum-Benchmarks.khartoum"');
+require('./agent-page.cjs').publish(out,write,headers);
 write('_headers',headers.join('\n')+'\n');
 write('benchmarks/index.html',html);
 console.log(out);

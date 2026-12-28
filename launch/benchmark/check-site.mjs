@@ -1,6 +1,7 @@
 // Exercise the release through Wrangler before uploading. No outside requests.
 import {withCloudflare} from '../../khartoum/web/react/test-cloudflare.mjs';
 import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {resolve,join} from 'node:path';
 import {readFile,readdir} from 'node:fs/promises';
@@ -27,6 +28,24 @@ try{
     const landing=await fetch(url);
     assert.equal((landing.headers.get('content-security-policy')?.match(/sha256-/g)||[]).length,3);
     assert.equal(Buffer.compare(Buffer.from(await landing.arrayBuffer()),await readFile(join(release,'index.html'))),0);
+    const agent=url+'agent/';
+    const home=await fetch(url+'agent');
+    assert.equal(home.url,agent);
+    assert.equal(home.status,200);
+    const policy=home.headers.get('content-security-policy')||'';
+    assert.match(policy,/default-src 'none'/);
+    assert.doesNotMatch(policy,/script-src|connect-src|unsafe-eval/);
+    const starter='Khartoum-Agent-Starter.zip';
+    const agentFile=name=>join(release,'agent',name);
+    assert.deepEqual((await readdir(join(release,'agent'))).sort(),[starter,'SHA256SUMS.txt','index.html']);
+    assert.equal(await home.text(),await readFile(agentFile('index.html'),'utf8'));
+    const zip=await readFile(agentFile(starter));
+    const digest=createHash('sha256').update(zip).digest('hex');
+    assert.equal(await (await fetch(agent+'SHA256SUMS.txt')).text(),digest+'  '+starter+'\n');
+    const download=await fetch(agent+starter,{method:'HEAD'});
+    assert.equal(download.status,200);
+    assert.match(download.headers.get('content-type'),/^application\/zip/);
+    assert.equal(download.headers.get('content-disposition'),'attachment; filename="'+starter+'"');
     const start=url+'benchmarks/';
     const dest=await fetch(url+'benchmarks');
     assert.equal(dest.url,start);
@@ -117,12 +136,31 @@ try{
       assert.equal((await playback()).paused,true);
       assert(await page.locator('#time-load').evaluate(el=>el.getBoundingClientRect().top<innerHeight));
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.getByRole('link',{name:/Try Khartoum Agent/}).click();
+      assert.equal(page.url(),agent);
+      await page.evaluate(()=>document.fonts.ready);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      assert.equal(await page.locator('details code').textContent(),digest);
+      for(const [rate,sum] of [[17,'$4,637.66'],[18,'$4,380.00'],[19,'$4,149.48']]){
+        await page.getByText(String(rate),{exact:true}).click();
+        assert.equal(await page.locator('.result strong:visible').textContent(),sum);
+      }
+      const event=page.waitForEvent('download');
+      await page.getByRole('link',{name:/Get the starter/}).click();
+      const item=await event;
+      assert.equal(item.suggestedFilename(),starter);
+      assert.equal(Buffer.compare(zip,await readFile(await item.path())),0);
+      await page.getByRole('link',{name:/Try it in Khartoum/}).click();
+      await page.waitForFunction(()=>window.khartoumReady);
+      assert.equal(page.url(),url+'?try=investigate');
+      await page.getByRole('button',{name:'Allow formula access and investigate'}).waitFor();
+      await page.goto(start);
       await page.getByRole('link',{name:/Open worksheet/}).click();
       await page.waitForFunction(()=>window.khartoumReady);
       assert.equal(page.url(),url);
       assert.deepEqual(errors,[]);
       await page.close();
-      console.log('Checked production worksheet, player, captions and charts at',width,'px.');
+      console.log('Checked production worksheet, player, captions, charts, agent previews and downloads at',width,'px.');
     }
   });
 }finally{

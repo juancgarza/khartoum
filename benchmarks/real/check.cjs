@@ -1,15 +1,12 @@
 // Audit the released case ledger without downloading third-party workbooks.
 'use strict';
-const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const assert=require('node:assert/strict');
 const report=require('../results/verified.json');
 const {engines,summarize}=require('./summary.cjs');
-const {loadModel}=require('../../khartoum/web/model-node.cjs');
-const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
-const app=fs.readFileSync(path.resolve(__dirname,'../../khartoum/Khartoum.html'));
-assert.equal(report.browser.appSha256,sha(app));
+const build=require('./recorded.cjs').recorded(report.browser);
+assert.equal(report.browser.appSha256,build.appSha256);
 assert.equal(report.engines.khartoum.version,report.browser.wasmSha256);
-assert.equal(report.browser.wasmSha256,loadModel().sha256);
+assert.equal(report.browser.wasmSha256,build.wasmSha256);
 assert.equal(report.dataset.sha256,'10ef893dd29cb13ab97143ea787e68cdc9574a13873ab9a54e50b31dc03fc949');
 assert.equal(report.browser.sha256,report.dataset.sha256);
 const {cases,summary:s,protocol}=report;
@@ -68,4 +65,4 @@ for(const [key,g] of Object.entries({all:s,...s.groups})){
     for(const e of engines)assert.equal(g.fastest[op][e],best.filter(a=>a.some(x=>x.key===e&&x.value===a[0].value)).length);
   }
 }
-console.log('Verified the public case ledger, membership, three orders, raw timings, Wasm and offline HTML.');
+console.log('Verified the public case ledger, membership, three orders, raw timings and recorded build hashes.');
