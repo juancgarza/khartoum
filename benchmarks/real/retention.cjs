@@ -8,12 +8,14 @@ const {createHash}=require('node:crypto');
 const {root,manifest,read,write,fs,path,runtime,assert}=require('./common.cjs');
 const app=path.resolve(__dirname,'../../khartoum/Khartoum.html');
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const opened=read('opened');
+// A fresh compatibility run follows the separately recorded current import.
+const current=process.argv.includes('--current');
+const opened=read(current?'latest-opened':'opened');
 assert.equal(opened.wasmSha256,runtime.sha256);
 assert.equal(opened.appSha256,sha(fs.readFileSync(app)));
 assert.equal(opened.sha256,manifest.sha256);
 
-function probe({base64,check}){
+function probe({base64,check,current}){
   const src=fromBase64(base64);
   const start=(payload,name)=>{
     loadBook(fromExcel(payload,name));
@@ -39,6 +41,11 @@ function probe({base64,check}){
     const expected=equations(),keys=Array.from(expected.keys());
     r.source=expected.size;
     const values=check?answers(keys):null;
+    const members=new Set(model.iterationReport?.members||[]);
+    if(current&&check){
+      r.iterationCells=keys.filter(id=>members.has(id)).length;
+      r.pendingCells=keys.filter(id=>model.pendingCalculation?.has(id)).length;
+    }
     r.stage='export';
     const encoded=excelBytes();
     r.stage='reopen';
@@ -69,7 +76,12 @@ function probe({base64,check}){
       }
       r.altered=changed;
       start(Codec.zipSync(parts,{level:1}),'Control');
-      r.recomputed=preserved(values,answers(keys));
+      const output=answers(keys);
+      r.recomputed=preserved(values,output);
+      if(current){
+        r.markerResults=output.filter(v=>v&&v[1]===marker).length;
+        r.iterationChanges=keys.filter((id,j)=>members.has(id)&&!preserved([values[j]],[output[j]])).length;
+      }
       r.controlFormulas=equations().size;
     }
     r.stage='complete';
@@ -82,7 +94,7 @@ async function run(){
   assert.equal(browser.version(),opened.chromium);
   const receipt={timestamp:new Date().toISOString(),sha256:manifest.sha256,chromium:browser.version(),
     appSha256:opened.appSha256,wasmSha256:runtime.sha256,cases:{}};
-  const count=Number(process.env.COUNT||400),prefix=count===400?'retention':'retention-test';
+  const count=Number(process.env.COUNT||400),prefix=(current?'latest-':'')+(count===400?'retention':'retention-test');
   try{
     for(const [i,c] of manifest.items.slice(0,count).entries()){
       const buf=fs.readFileSync(path.join(root,'xlsx',c.id+'.xlsx'));
@@ -96,7 +108,7 @@ async function run(){
         await page.goto(pathToFileURL(app).href);
         await page.waitForFunction(()=>window.khartoumReady&&document.fonts.status==='loaded');
         const timeout=new Promise(resolve=>{handle=setTimeout(()=>resolve({stage:'timeout'}),60000)});
-        const r=await Promise.race([page.evaluate(probe,{base64:buf.toString('base64'),check:!c.excluded}),timeout]);
+        const r=await Promise.race([page.evaluate(probe,{base64:buf.toString('base64'),current,check:current?c.formulas>0:!c.excluded}),timeout]);
         if(errors.length)r.stage='page-error';
         assert(!network);
         receipt.cases[c.id]=r;
@@ -105,6 +117,7 @@ async function run(){
         await page.context().close().catch(()=>{});
       }
       if((i+1)%25===0||i+1===count){
+        assert.equal(opened.appSha256,sha(fs.readFileSync(app)),'App changed during test');
         write(prefix,receipt);
         const a=Object.values(receipt.cases);
         console.log(i+1,'checked,',a.filter(r=>r.stage==='complete').length,'complete,',

@@ -1,0 +1,186 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "DataValSpinner",
+      "sha256": "059fe3c567b1a5905662f8d9ce6d9102c1036a11591aa70962a9f337bfadc2b4",
+      "cases": 1,
+      "matched": 1,
+      "links": 1,
+      "clicks": 1,
+      "updated": 1,
+      "stable": true
+    },
+    {
+      "name": "ListBoxMultiDays",
+      "sha256": "f127022553bb4c932ad5f61975fe434b5c24fecbd19775fe02650f0aa667e92f",
+      "cases": 2,
+      "matched": 2,
+      "links": 0,
+      "clicks": 0,
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "alexj_MonthScrollBar",
+      "sha256": "8a65520a2ddc2ab5b8aeaa12080a1f4ebd31e56cfc2b4408004c01747cd1c44c",
+      "cases": 1,
+      "matched": 1,
+      "links": 1,
+      "clicks": 1,
+      "updated": 1,
+      "stable": true
+    },
+    {
+      "name": "chartcheckbox",
+      "sha256": "b1113c2d94962a377d05d56d7bb1f36889d92d7766da3ad82358cc4dace3851c",
+      "cases": 3,
+      "matched": 3,
+      "links": 3,
+      "clicks": 3,
+      "updated": 3,
+      "stable": true
+    },
+    {
+      "name": "chartinteractivetotals",
+      "sha256": "c2c539d8c7d2ddddda214716f663c3680950b5b1af4cfcd0191d26e594b2343b",
+      "cases": 2,
+      "matched": 2,
+      "links": 2,
+      "clicks": 2,
+      "updated": 2,
+      "stable": true
+    },
+    {
+      "name": "checkbox01",
+      "sha256": "f0eebd8d0e4b184aa3ddb8983f22b80c95e62ff80943bd3f726ac3a7d1dad6b1",
+      "cases": 1,
+      "matched": 1,
+      "links": 0,
+      "clicks": 0,
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "checkbox02",
+      "sha256": "c983d317bf9389b11e8b329c3785ccb4823856e8db6461518e21d5c805bd32a0",
+      "cases": 4,
+      "matched": 4,
+      "links": 0,
+      "clicks": 0,
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "checkbox03",
+      "sha256": "8f88773eecf8ca4fe91e677f0aae0d64be48b30afc072ca420e100e86e0e1d48",
+      "cases": 5,
+      "matched": 5,
+      "links": 0,
+      "clicks": 0,
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "checkbox04",
+      "sha256": "45f4a3a32a1a1052440219ac2edac8be0602e11c3c080bba53840e6ff7875293",
+      "cases": 1,
+      "matched": 1,
+      "links": 0,
+      "clicks": 0,
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "checkbox05",
+      "sha256": "6881ba22236c85d397f54a884e545af977b64b4006556d7de5f6d70db823a990",
+      "cases": 1,
+      "matched": 1,
+      "links": 0,
+      "clicks": 0,
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "checkbox06",
+      "sha256": "49ff26e3b40418197576492cfd3f29576a47a6799a5ba7ecea155abdecdff80b",
+      "cases": 4,
+      "matched": 4,
+      "links": 0,
+      "clicks": 0,
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "checkbox07",
+      "sha256": "fccf2d29673340d5ea92c460feae01a11d39ab88796c7e2b33fda7ecb488f0a1",
+      "cases": 4,
+      "matched": 4,
+      "links": 0,
+      "clicks": 0,
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "checkboxtodolist",
+      "sha256": "9eb86fce11011ddbfc30e9efdc74e135fb17ca2bcb1dabb53d7d389c3fc90ffd",
+      "cases": 8,
+      "matched": 8,
+      "links": 8,
+      "clicks": 8,
+      "updated": 8,
+      "stable": true
+    },
+    {
+      "name": "excel_christmas_tree_scrollbar",
+      "sha256": "52577f699a9e4c1ab6671f643e2d9d4f76e60b8da6878131f0bb2b195090aad7",
+      "cases": 1,
+      "matched": 1,
+      "links": 1,
+      "clicks": 1,
+      "updated": 1,
+      "stable": true
+    },
+    {
+      "name": "excelcomboboxmacros_fc",
+      "sha256": "e881ccac61777705a7246a5bebf3b4d1af26633121f24c28ee87f94d4fd26ecd",
+      "cases": 3,
+      "matched": 3,
+      "links": 3,
+      "clicks": 3,
+      "updated": 3,
+      "stable": true
+    },
+    {
+      "name": "excelsurveytemplatemacros",
+      "sha256": "6ca33a442d811d1679ccb22dd66e497bb14067a268889ca2672a33a9b5fb109c",
+      "cases": 140,
+      "matched": 140,
+      "links": 120,
+      "clicks": 20,
+      "updated": 20,
+      "stable": true
+    },
+    {
+      "name": "formbuttonmacros",
+      "sha256": "81ec6ebb0e7f3957074433082d4b27b89296c098e87dc751311178790b57f69e",
+      "cases": 11,
+      "matched": 11,
+      "links": 0,
+      "clicks": 0,
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "halloweenpumpkin",
+      "sha256": "e67faca83fad659d7933c6c35c30ed6fdc29f4f6d90ed3e8fb00e3039a370ced",
+      "cases": 2,
+      "matched": 2,
+      "links": 2,
+      "clicks": 2,
+      "updated": 2,
+      "stable": true
+    }
+  ]
+}

@@ -33,7 +33,17 @@ def verify_archive(source, dest):
         p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()
     }
     assert not any((folder / p).exists() for p in
-                   [".toolchain", "vault/objects", "vault/khartoum-demo", "khartoum/web/node_modules"])
+                   [".toolchain", "vault/objects", "vault/khartoum-demo",
+                    "khartoum/web/node_modules", "khartoum/agent/node_modules"])
+    assert {"CHANGELOG.md", "benchmarks/compatibility.html", "scripts/verify-rebuild.cjs",
+            "benchmarks/real/compatibility/build.cjs", "benchmarks/real/compatibility/app.js",
+            "benchmarks/real/compatibility/lookup.js", "benchmarks/real/compatibility/scanner.cjs",
+            "benchmarks/real/compatibility/scanner.test.cjs", "benchmarks/real/grid-functions.test.mjs",
+            "benchmarks/real/compatibility/workbook.js", "benchmarks/real/compatibility/workbook.test.cjs",
+            "benchmarks/real/compatibility/file-finder.js",
+            "khartoum/agent/dist/khartoum.cjs", "khartoum/docs/agent.md", "khartoum/web/column_fixture.py",
+            "khartoum/agent/dist/Third-party notices.txt", "khartoum/examples/Projector.khrecipe.json",
+            "khartoum/examples/Matinee.khplan.json"} <= set(index)
     return folder
 
 

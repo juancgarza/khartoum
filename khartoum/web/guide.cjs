@@ -2,6 +2,7 @@
 // Read the walkthroughs themselves. Copying their inputs into a fixture
 // would allow a typo in a published formula or example to go undetected.
 const {readFileSync}=require('node:fs'),{join}=require('node:path');
+const ExcelJS=require('exceljs');
 const guide=name=>readFileSync(join(__dirname,'../docs',name+'.md'),'utf8');
 const blocks=name=>[...guide(name).matchAll(/```text\n([\s\S]*?)\n```/g)].map(m=>m[1]);
 require('./harness.cjs')('Examples in the formula, analysis and forecasting guides',
@@ -41,9 +42,24 @@ async({p,run,assert,press,go,menu,exportFile,openFile})=>{
   }
   await seatChecks();
   await run(()=>loadBook(fromExcel(excelBytes(),'Tickets again')));await seatChecks();
-  const formulas=[...guide('excel').split('### When a formula returns')[1].split('### Return more than one field')[0]
-    .matchAll(/`(=[^`]+)`/g)].map(m=>m[1]);
-  assert.equal(formulas.length,7);
+  const inline=md=>[...md.matchAll(/`(=[^`]+)`/g)].map(m=>m[1]);
+  const scalar=inline(section('### When a formula returns','### Build a lookup table'));
+  const columns=inline(section('### Build a lookup table','### Return more than one field'));
+  assert.equal(scalar.length,4);
+  assert.equal(columns.length,5);
+  // The guide introduces the third formula in a pre-dynamic-array file.
+  // Give it a stale cache and enter the fourth formula in the open sheet.
+  const legacy=new ExcelJS.Workbook(),amounts=legacy.addWorksheet('Classic');
+  amounts.addRows([[-3],[-4],[-5]]);
+  legacy.definedNames.add('Classic!$A$1:$A$3','Amounts');
+  amounts.getCell('B2').value={formula:scalar[2].slice(1),result:999};
+  await openFile('Classic.xlsx',Buffer.from(await legacy.xlsx.writeBuffer()));
+  await p.waitForFunction(()=>book.name==='Classic');
+  await run(f=>writeCells(()=>set(2,1,f)),scalar[3]);
+  assert.deepEqual(await read(0,['B2','C2']),[4,12]);
+  await run(()=>loadBook(fromExcel(excelBytes(),'Classic again')));
+  assert.deepEqual(await read(0,['B2','C2']),[4,12]);
+  const formulas=[...scalar.slice(0,2),...columns];
   await run(({table,formulas})=>{
     const [max,maxifs,columns,vertical,lookup,bands,points]=formulas;
     const s=sheet('Stages',table.split('\n').map(row=>row.split('\t')));

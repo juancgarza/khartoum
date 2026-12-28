@@ -1,0 +1,61 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "cube0",
+      "sha256": "9d7aee4acb5e65d4b82538595cb1dbb81d3149a317ffee7616192977bb7c768b",
+      "formulas": 23,
+      "spills": 5,
+      "cases": 43,
+      "expectedErrors": 2,
+      "matched": 43,
+      "reopened": 43,
+      "stable": true
+    },
+    {
+      "name": "cube1",
+      "sha256": "7a9f513a9d9a5fcdcede7e6c10f5e84c9c0998807bf5bdafaf50dacf3dce36fe",
+      "formulas": 6,
+      "spills": 0,
+      "cases": 6,
+      "expectedErrors": 0,
+      "matched": 6,
+      "reopened": 6,
+      "stable": true
+    },
+    {
+      "name": "cube2",
+      "sha256": "0c18ccee039b4f9b6bd960d3304c1c45b022f3ccc54e641e329d9d7a123d3d74",
+      "formulas": 22,
+      "spills": 5,
+      "cases": 35,
+      "expectedErrors": 0,
+      "matched": 35,
+      "reopened": 35,
+      "stable": true
+    },
+    {
+      "name": "cube3",
+      "sha256": "35cdef87d49c82c939ef8867f04cf8f0cbd4d679a666b416c23c356940926934",
+      "formulas": 15,
+      "spills": 1,
+      "cases": 18,
+      "expectedErrors": 1,
+      "matched": 18,
+      "reopened": 18,
+      "stable": true
+    },
+    {
+      "name": "cube4",
+      "sha256": "806834f5a462056ab4fb2165e598adc3d1df4362a1e16a2c563ada2056c3c2b4",
+      "formulas": 26,
+      "spills": 0,
+      "cases": 26,
+      "expectedErrors": 1,
+      "matched": 26,
+      "reopened": 26,
+      "stable": true
+    }
+  ]
+}

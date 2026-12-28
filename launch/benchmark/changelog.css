@@ -102,7 +102,9 @@ footer{padding:23px 0 38px;gap:10px 20px;flex-wrap:wrap;border-top:1px solid var
 }
 @media(max-width:535px){
   .intro{display:block}
-  .actions{flex-direction:row-reverse;justify-content:flex-end;margin-top:18px}
+  .actions{gap:12px;flex-wrap:wrap;justify-content:flex-start;margin-top:18px}
+  .actions a{padding-block:11px}
+  .actions a:first-child span{display:none}
   .agent{display:none}
   table{font-size:14px}
   th:first-child{padding-right:12px;width:30%}
@@ -118,16 +120,50 @@ footer{padding:23px 0 38px;gap:10px 20px;flex-wrap:wrap;border-top:1px solid var
   aside{gap:0 12px}
   aside time{font-size:11px}
 }
+@media(max-width:360px){
+  header nav span{display:none}
+  .actions{font-size:12.5px}
+  .actions .download{padding-inline:10px}
+}
+.still{display:none}
+@page{
+  size:A4;
+  margin:18mm 17mm 17mm;
+  @top-left{content:"KHARTOUM   /   CHANGELOG";font:bold 8pt monospace;color:#971932;letter-spacing:.08em}
+  @top-right{content:counter(page) "   /   " counter(pages);font:8pt monospace}
+  @bottom-left{content:"khartoum.jcgarzar.workers.dev/changelog";font:8pt monospace;color:#63565a}
+  @bottom-right{content:"BLOOD";font:bold 8pt monospace;color:#971932;letter-spacing:.08em}
+}
 @media print{
-  :root{color-scheme:light;--ink:#151515;--bg:white;--red:#86182a;--line:#999;--muted:#333;font-size:12px}
-  body{width:100%}
-  header,aside,.actions,figure,.skip,footer{display:none}
-  .layout{display:block}
-  .intro{padding:0 0 12px}
-  #updates,code{color:#111}
-  h1{font-size:32px}
-  h2{font-size:23px}
+  :root{color-scheme:light;--ink:#1b1617;--bg:white;--red:#971932;--line:#cbbfc2;--muted:#57484e;font:10.4pt/1.34 Arial,sans-serif}
+  body{width:100%;print-color-adjust:exact}
+  header,aside,.actions,figure,.skip,footer>a,.eyebrow,.permalink span{display:none}
+  footer{display:block;font-size:9.5pt;padding:9pt 0 0;border-top:1pt solid var(--red)}
+  .layout,.intro{display:block}
+  .intro{padding:0;border:0}
+  #updates,code{color:var(--ink);font-size:inherit}
+  .note{max-width:none;font-size:9.5pt;line-height:1.33;padding:7pt 0 9pt;border-bottom:2pt solid var(--red)}
+  a{color:var(--red);text-underline-offset:1.6pt;text-decoration-thickness:.55pt}
+  h1{font:30pt/1.1 var(--display);letter-spacing:0;margin:0}
+  h2{font-size:21pt;margin:4pt 0 8pt}
+  h3{font-size:15pt;margin:12pt 0 5pt}
+  h3 a{color:var(--ink)}
   .permalink,h2,h3{break-after:avoid}
-  article{padding:15px 0}
-  tr,li{break-inside:avoid}
+  time{font-size:9pt;font-weight:bold}
+  article{padding:10pt 0}
+  article p{margin-top:6pt}
+  article p:last-child:has(>a:first-child){font-size:9pt;line-height:1.5}
+  ul{padding-left:12pt}
+  li+li{margin-top:5pt}
+  code{font-size:.9em;line-height:1.2}
+  table{font:inherit;margin-top:8pt}
+  th,td{padding:5.5pt 0}
+  th:first-child{width:23%;padding-right:12pt}
+  thead th{padding:4pt 0;border-bottom:1pt solid var(--ink);font:9pt/1.4 var(--mono)}
+  tr,li,p{break-inside:avoid}
+  .still{display:block;float:right;width:38%;margin:4pt 0 7pt 12pt}
+  .still img{display:block;width:100%;height:auto}
+  #check-an-excel-formula,#local-agent-workbench,article+article:has(>#try-it-in-the-worksheet){break-before:page}
+  #check-an-excel-formula,#local-agent-workbench{font-size:22pt;margin-top:0;border-top:2pt solid var(--red);padding-top:9pt}
+  #one-horsepower{margin-top:16pt}
 }

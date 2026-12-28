@@ -1,0 +1,102 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "product",
+      "sha256": "5f889dc42668b97c551d4390f2e626de85d110abb4e2ed5af893fa946c5fc368",
+      "cases": 1,
+      "variables": 3,
+      "comparisons": 2,
+      "mixed": 0,
+      "matched": 1,
+      "reopened": 1,
+      "refused": 0,
+      "stable": true
+    },
+    {
+      "name": "distribution-flows",
+      "sha256": "8fe92af43ab383a43d2a4aaffcd2e64cf543adda6940e09c090d8c4849e313ef",
+      "cases": 1,
+      "variables": 42,
+      "comparisons": 43,
+      "mixed": 1,
+      "matched": 1,
+      "reopened": 1,
+      "refused": 0,
+      "stable": true
+    },
+    {
+      "name": "constraints",
+      "sha256": "e8e4e20e078e20c868845eb56b8fca54e6471248fe924aa28b63df1b9154c04b",
+      "cases": 1,
+      "variables": 2,
+      "comparisons": 6,
+      "mixed": 1,
+      "matched": 1,
+      "reopened": 1,
+      "refused": 0,
+      "stable": true
+    },
+    {
+      "name": "distribution",
+      "sha256": "6ce2f7bfaf7c650cb5588056ff95766f1c57cc298361f00d6b00a5851a47c089",
+      "cases": 1,
+      "variables": 18,
+      "comparisons": 13,
+      "mixed": 0,
+      "matched": 1,
+      "reopened": 1,
+      "refused": 0,
+      "stable": true
+    },
+    {
+      "name": "schedule",
+      "sha256": "7f1ae6ef5fe24a05936fa51ef8f4eb34f7e123995ae0e6ff5133dc8507583231",
+      "cases": 2,
+      "variables": 96,
+      "comparisons": 96,
+      "mixed": 2,
+      "matched": 2,
+      "reopened": 2,
+      "refused": 0,
+      "stable": true
+    },
+    {
+      "name": "routes",
+      "sha256": "ee74b4afbfc29bdf46c2f9b96e9c29b35bf3d36ecf13456d383f501e3078acbc",
+      "cases": 3,
+      "variables": 546,
+      "comparisons": 216,
+      "mixed": 3,
+      "matched": 3,
+      "reopened": 3,
+      "refused": 0,
+      "stable": true
+    },
+    {
+      "name": "transport",
+      "sha256": "5db7d6c0412949de7695706d5924a99d32295d1f946149fd652fdb572cb95e15",
+      "cases": 1,
+      "variables": 24,
+      "comparisons": 35,
+      "mixed": 1,
+      "matched": 1,
+      "reopened": 1,
+      "refused": 0,
+      "stable": true
+    },
+    {
+      "name": "stale",
+      "sha256": "a9c3d0562629b78fd15a23c5334f0e439e72319a56f31bd7241c4e223f5257fe",
+      "cases": 0,
+      "variables": 0,
+      "comparisons": 0,
+      "mixed": 0,
+      "matched": 0,
+      "reopened": 0,
+      "refused": 2,
+      "stable": true
+    }
+  ]
+}

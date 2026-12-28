@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#100e11">
+  <title>Compatibility report · Khartoum</title>
+  <meta name="description" content="Explore Khartoum’s Excel formula results, workbook imports, file comparisons and local agent tests. Inspect counts and download the workbook.">
+  <link rel="icon" href="@@ICON@@">
+  <style>@@CSS@@</style>
+</head>
+<body>
+  <a class="skip" href="#counts">Skip to counts</a>
+  <header class="shell">
+    <a class="brand" href="https://khartoum.jcgarzar.workers.dev/" aria-label="Khartoum home">
+      <img src="@@ICON@@" alt="" width="27" height="33">KHARTOUM
+    </a>
+    <nav aria-label="Khartoum">
+      <a href="https://khartoum.jcgarzar.workers.dev/changelog/">Changelog</a>
+      <a class="timing" href="https://khartoum.jcgarzar.workers.dev/benchmarks/">Timing study</a>
+      <a class="sheet" href="https://khartoum.jcgarzar.workers.dev/scorecard/">Live sheet <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main class="shell">
+    <div class="intro">
+      <div>
+        <p class="eyebrow"><span class="dot"></span> BLOOD ENGINE <span class="division">/</span> <time datetime="@@ISO@@">@@DATE@@</time></p>
+        <h1>Compatibility report</h1>
+      </div>
+      <div class="downloads">
+        <a class="download" href="../khartoum/examples/Compatibility.xlsx" download="Khartoum-Compatibility.xlsx">
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 1v10m-4-4 4 4 4-4M2 12v4h14v-4" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" fill="none"/></svg>
+          Excel workbook
+        </a>
+        <a class="native" href="../khartoum/examples/Compatibility.khartoum" download="Khartoum-Compatibility.khartoum">Khartoum file ↓</a>
+      </div>
+    </div>
+    <noscript>Open the Excel workbook above for the full results, or enable JavaScript to explore them here.</noscript>
+    <nav class="views" id="views" aria-label="Tests">
+      <a href="#formulas" aria-label="Excel cases"><small>01</small>Excel<span> cases</span></a>
+      <a href="#workbooks" aria-label="Workbook files"><small>02</small><span>Workbooks</span><b>Files</b></a>
+      <a href="#pairs" aria-label="File pairs"><small>03</small><span>File pairs</span><b>Pairs</b></a>
+      <a href="#investigate" aria-label="Investigate"><small>04</small><span>Investigate</span><b>Trace</b></a>
+      <a href="#recovery" aria-label="Recovery"><small>05</small>Recovery</a>
+    </nav>
+    <section id="report" aria-label="Results">
+      <div class="reading">
+        <div id="summary" aria-live="polite" aria-atomic="true">
+          <p id="eyebrow" class="eyebrow"></p>
+          <h2 id="question"></h2>
+          <div class="rate" id="rate"></div>
+          <p id="outcome"></p>
+          <dl id="stats"></dl>
+        </div>
+        <div class="actions">
+          <button id="jump" class="example" type="button" hidden>Find a function ↓</button>
+          <a id="try" class="example"></a>
+          <button id="share" class="share" type="button" aria-label="Copy link to this view" title="Copy link to this view">
+            <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17"><path d="M8 6l2-2a4.24 4.24 0 016 6l-2 2m-2 2-2 2a4.24 4.24 0 01-6-6l2-2m1 6 6-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/></svg>Copy link
+          </button>
+        </div>
+        <div id="copied" role="status"></div>
+      </div>
+      <div class="plot">
+        <div class="plot-head">
+          <h3 id="graph"></h3>
+          <div class="mode" id="mode" role="group" aria-label="Chart measure"></div>
+        </div>
+        <div class="instructions">
+          <span id="unit"></span>
+          <button id="reset" type="button">Clear filter <span aria-hidden="true">×</span></button>
+        </div>
+        <div id="chart" role="group" aria-labelledby="graph"></div>
+        <p id="caption"></p>
+      </div>
+    </section>
+    <section id="lookup" aria-labelledby="lookup-title" hidden>
+      <div class="finder">
+        <p class="eyebrow">All test sources</p>
+        <h2 id="lookup-title"><label for="function">Find a function</label></h2>
+        <div class="search">
+          <span aria-hidden="true">ƒx</span>
+          <input id="function" type="search" spellcheck="false" autocomplete="off" autocapitalize="characters"
+            aria-describedby="paste-help book-results suggestions" aria-controls="matches function-result" maxlength="8193">
+        </div>
+        <p id="paste-help">Paste a formula to look up its functions. The formula stays on this device and never runs. <button type="button" id="paste-demo">Try an example</button></p>
+        <details id="book-panel">
+          <summary>Check a workbook locally</summary>
+          <p id="book-help">Choose an XLSX, XLSM or Khartoum file up to 16 MiB. The file stays here. We read stored formulas, including hidden cells. Formulas and macros never run.</p>
+          <input id="book-file" type="file" accept=".xlsx,.xlsm,.khartoum" aria-label="Workbook for local function check" hidden>
+          <div class="book-controls">
+            <button type="button" id="book-choose" aria-describedby="book-help">Choose a file…</button>
+            <button type="button" id="book-clear" hidden>Clear file</button>
+          </div>
+          <div id="book-results" role="status" aria-atomic="true"></div>
+        </details>
+        <div id="call-summary" role="status" hidden></div>
+        <div class="browse">
+          <select id="coverage" aria-label="Filter functions by result"></select>
+          <div class="pages">
+            <button type="button" id="previous" aria-label="Previous functions">←</button>
+            <p id="suggestions" role="status"></p>
+            <button type="button" id="next" aria-label="Next functions">→</button>
+          </div>
+        </div>
+        <div id="matches" role="group" aria-label="Function names"></div>
+        <button type="button" id="function-csv" class="native">Download all function counts ↓</button>
+      </div>
+      <div class="answer">
+        <div id="function-result" aria-live="polite" aria-atomic="true">
+          <div class="fn-head">
+            <h3 id="function-name"></h3>
+            <span id="registry"></span>
+          </div>
+          <p id="book-occurrences" hidden></p>
+          <p id="function-match"></p>
+          <dl id="function-counts"></dl>
+          <div id="reasons"></div>
+          <p id="multiple"></p>
+        </div>
+        <div class="fn-actions">
+          <a href="https://khartoum.jcgarzar.workers.dev/scorecard/">Open Lookup in Khartoum ↗</a>
+          <button type="button" id="function-copy" class="share">Copy function link ↗</button>
+        </div>
+        <p class="fn-help">Enter a name in B2. Your edits stay in a separate library in this browser.</p>
+        <div id="function-status" role="status"></div>
+      </div>
+      <div class="coverage-notes">
+        <p id="breadth"></p>
+        <p id="weight"></p>
+      </div>
+    </section>
+    <section id="link-review" aria-labelledby="source-title" hidden>
+      <div>
+        <p class="eyebrow">Separate test · copies only</p>
+        <h2 id="source-title">Could saved inputs help?</h2>
+        <p id="source-scope"></p>
+        <p id="source-files"></p>
+        <button id="source-csv" type="button" class="native">Download preview counts ↓</button>
+      </div>
+      <div class="comparison">
+        <h3 id="compare-label"></h3>
+        <div id="source-bars" role="group" aria-labelledby="compare-label"></div>
+        <p id="source-effect"></p>
+      </div>
+      <p id="source-limits"></p>
+    </section>
+    <section id="method" aria-labelledby="method-title">
+      <div class="notes">
+        <h2 id="method-title">What we checked</h2>
+        <div id="notes"></div>
+      </div>
+      <nav class="references" aria-labelledby="resources-title">
+        <h3 id="resources-title">Follow the numbers</h3>
+        <a href="https://khartoum.jcgarzar.workers.dev/agent/">Run the agent locally <span>Starter ↗</span></a>
+        <a id="bundle" href="https://khartoum.jcgarzar.workers.dev/compatibility/Khartoum-Compatibility.zip" download>Offline report and sheet <span>ZIP ↓</span></a>
+        <a id="receipt">Result data <span>JSON ↗</span></a>
+        <a id="protocol">Test method <span>GitHub ↗</span></a>
+        <a href="https://github.com/juancgarza/khartoum/blob/main/khartoum/docs/compatibility.md">Check your workbook <span>Guide ↗</span></a>
+      </nav>
+    </section>
+    <details id="counts">
+      <summary>All counts <span id="subject"></span></summary>
+      <div class="scroller" role="region" aria-label="Full results for this test" tabindex="0">
+        <table></table>
+      </div>
+      <div class="table-actions">
+        <button type="button" id="csv">Download counts ↓</button>
+        <button type="button" id="print">Print this view</button>
+      </div>
+    </details>
+  </main>
+  <footer class="shell">
+    <p>App <code>@@APP@@</code> · Wasm <code>@@WASM@@</code></p>
+    <p>Excel results from <a href="https://github.com/GRID-is/spreadsheet-benchmark/tree/compatibility-v1">GRID</a>
+      (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).
+      Workbook tests adapted from <a href="https://github.com/RUCKBReasoning/SpreadsheetBench/tree/49b73a94775fb489063f60ca1865e3a650079a79">SpreadsheetBench</a> by Ma et al.
+      (<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>), with the
+      <a href="https://github.com/witanlabs/xlsx-corpus-bench/tree/e4198c6e2629e4924260eb925408f7d5109a927a/results-sb">Witan file list</a>.
+      <a href="https://khartoum.jcgarzar.workers.dev/benchmarks/">Timing study ↗</a>
+    </p>
+  </footer>
+  <script>@@JS@@</script>
+</body>
+</html>

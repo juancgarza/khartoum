@@ -2,6 +2,8 @@
 import {withCloudflare} from '../../khartoum/web/react/test-cloudflare.mjs';
 import {createRequire} from 'node:module';
 import streams from './film-stream.cjs';
+import {exercise} from './check-scorecard.mjs';
+import {verifyKit} from './check-kit.mjs';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {resolve,join} from 'node:path';
@@ -47,6 +49,39 @@ try{
     assert.equal(download.status,200);
     assert.match(download.headers.get('content-type'),/^application\/zip/);
     assert.equal(download.headers.get('content-disposition'),'attachment; filename="'+starter+'"');
+    const review=url+'compatibility/';
+    const pageResponse=await fetch(url+'compatibility');
+    assert.equal(pageResponse.url,review);
+    assert.equal(pageResponse.status,200);
+    const reviewPolicy=pageResponse.headers.get('content-security-policy')||'';
+    assert.equal((reviewPolicy.match(/sha256-/g)||[]).length,1);
+    assert.match(reviewPolicy,/default-src 'none'/);
+    assert.doesNotMatch(reviewPolicy,/unsafe-eval|connect-src/);
+    assert.deepEqual(await readdir(join(release,'compatibility')).then(files=>files.sort()),
+      ['Compatibility.khartoum','Compatibility.xlsx','Khartoum-Compatibility.zip','SHA256SUMS.txt','index.html']);
+    await verifyKit(browser,review,release);
+    assert.equal(await pageResponse.text(),await readFile(join(release,'compatibility/index.html'),'utf8'));
+    for(const ext of ['khartoum','xlsx']){
+      const file='Compatibility.'+ext;
+      const response=await fetch(review+file);
+      assert.equal(response.status,200);
+      assert.equal(response.headers.get('content-disposition'),'attachment; filename="Khartoum-'+file+'"');
+      assert.equal(response.headers.get('content-type').split(';')[0],
+        ext==='xlsx'?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'application/octet-stream');
+      assert.equal(Buffer.compare(Buffer.from(await response.arrayBuffer()),await readFile(join(release,'compatibility',file))),0,file);
+    }
+    const live=await fetch(url+'scorecard');
+    assert.equal(live.url,url+'scorecard/');
+    assert.equal(live.status,200);
+    assert.equal(live.headers.get('content-security-policy'),landing.headers.get('content-security-policy'));
+    const app=await readFile(join(release,'index.html'),'utf8');
+    const sheet=await live.text();
+    assert.equal(Buffer.compare(Buffer.from(sheet),await readFile(join(release,'scorecard/index.html'))),0);
+    const slot='<script id="kh-snapshot" type="application/octet-stream">';
+    const startOfBook=sheet.indexOf(slot)+slot.length;
+    const endOfBook=sheet.indexOf('</script>',startOfBook);
+    assert(startOfBook>slot.length&&endOfBook>startOfBook);
+    assert(sheet.slice(0,startOfBook)+sheet.slice(endOfBook)===app,'Only the portable workbook data may differ');
     const changelog=url+'changelog/';
     const news=await fetch(url+'changelog');
     assert.equal(news.url,changelog);
@@ -56,14 +91,24 @@ try{
     assert.match(newsPolicy,/media-src 'self'/);
     assert.doesNotMatch(newsPolicy,/script-src|connect-src|unsafe-eval/);
     assert.equal(await news.text(),await readFile(join(release,'changelog/index.html'),'utf8'));
-    const updates=['CHANGELOG.md','One-Horsepower.xlsx','One-Horsepower.zip','horse.jpg','horse.mp4','horse.vtt','horse.webm'];
+    const notes=await readFile(join(release,'changelog/CHANGELOG.md'),'utf8');
+    const targets=Array.from(notes.matchAll(/\]\(([^\s)]+)\)/g),m=>new URL(m[1]));
+    assert(targets.length>=30&&targets.every(t=>t.protocol==='https:'));
+    assert(targets.some(t=>t.pathname==='/changelog/One-Horsepower.xlsx'));
+    assert(targets.some(t=>t.pathname.endsWith('/khartoum/docs/agent.md')));
+    const updates=['CHANGELOG.md','Khartoum-Changelog.pdf','One-Horsepower.xlsx','One-Horsepower.zip','horse.jpg','horse.mp4','horse.vtt','horse.webm'];
     assert.deepEqual((await readdir(join(release,'changelog'))).sort(),[...updates,'index.html','stream']);
     for(const file of updates){
       const response=await fetch(changelog+file);
       assert.equal(response.status,200,file);
-      if(/\.(xlsx|zip|md)$/.test(file))assert.equal(response.headers.get('content-disposition'),'attachment; filename="'+file+'"');
+      if(/\.(xlsx|zip|md|pdf)$/.test(file))assert.equal(response.headers.get('content-disposition'),'attachment; filename="'+file+'"');
       assert.equal(Buffer.compare(Buffer.from(await response.arrayBuffer()),await readFile(join(release,'changelog',file))),0,file);
     }
+    const print=await readFile(join(release,'changelog/Khartoum-Changelog.pdf'),'latin1');
+    assert(print.startsWith('%PDF-'));
+    // The downloadable print edition should preserve every Markdown link.
+    for(const target of targets)assert(print.includes('/URI ('+target.href+')'),target.href);
+    assert(!print.includes('/URI (file:'));
     const start=url+'benchmarks/';
     const dest=await fetch(url+'benchmarks');
     assert.equal(dest.url,start);
@@ -182,8 +227,55 @@ try{
       await page.waitForFunction(()=>window.khartoumReady);
       assert.equal(page.url(),url+'?try=investigate');
       await page.getByRole('button',{name:'Allow formula access and investigate'}).waitFor();
-      await page.goto(agent);
-      await page.locator('a[href="/changelog/"]:visible').last().click();
+      await page.goto(start);
+      await page.getByRole('link',{name:'Current compatibility report'}).click();
+      await page.locator('#rate span').waitFor();
+      assert.equal(page.url(),review);
+      assert.equal(await page.locator('#chart button').count(),8);
+      await page.locator('#jump').click();
+      await page.locator('#function').fill('=besseli(');
+      await page.locator('#function').press('Enter');
+      await page.waitForURL(review+'#formulas/function/BESSELI');
+      await page.reload();
+      assert.equal(await page.locator('#function-name').textContent(),'BESSELI');
+      assert(await page.locator('#reasons p').count()>0);
+      await page.locator('#function').fill('RAND');
+      assert.match(await page.locator('#function-match').textContent(),/No scored cases/);
+      await page.locator('#book-panel summary').click();
+      await page.locator('#book-file').setInputFiles(join(release,'compatibility','Compatibility.xlsx'));
+      await page.waitForFunction(()=>document.querySelector('#book-results').textContent.includes('12 worksheets'));
+      assert.equal(await page.locator('#book-file').inputValue(),'');
+      await page.locator('#function').fill('SUM');
+      assert.equal(await page.locator('#function-name').textContent(),'SUM');
+      assert.match(await page.locator('#book-occurrences').textContent(),/In this file/);
+      await page.locator('#book-clear').click();
+      assert.equal(await page.locator('#book-results').textContent(),'');
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.locator('#views a[href="#recovery"]').click();
+      await page.locator('#views a[href="#recovery"][aria-current]').waitFor();
+      await page.locator('#chart button').nth(1).click();
+      await page.locator('#reset').waitFor();
+      await page.reload();
+      await page.locator('#reset').waitFor();
+      assert.equal(await page.locator('#eyebrow').textContent(),'Matching originals');
+      assert.equal(await page.locator('#try').getAttribute('href'),'https://khartoum.jcgarzar.workers.dev/?try=investigate');
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      for(const ext of ['khartoum','xlsx']){
+        const download=page.waitForEvent('download');
+        await page.locator('a[href="./Compatibility.'+ext+'"]').click();
+        const item=await download;
+        assert.equal(item.suggestedFilename(),'Khartoum-Compatibility.'+ext);
+        assert.equal(Buffer.compare(await readFile(await item.path()),
+          await readFile(join(release,'compatibility','Compatibility.'+ext))),0);
+      }
+      const kitDownload=page.waitForEvent('download');
+      await page.locator('#bundle').click();
+      const kit=await kitDownload;
+      assert.equal(kit.suggestedFilename(),'Khartoum-Compatibility.zip');
+      assert.equal(Buffer.compare(await readFile(await kit.path()),await readFile(join(release,'compatibility',kit.suggestedFilename()))),0);
+      await exercise(page,url);
+      await page.goto(review);
+      await page.getByRole('link',{name:'Changelog'}).click();
       assert.equal(page.url(),changelog);
       await page.evaluate(()=>document.fonts.ready);
       const releases=await page.locator('article').count();
@@ -196,6 +288,11 @@ try{
       const getNotes=page.waitForEvent('download');
       await page.locator('a[download][href="CHANGELOG.md"]').click();
       assert.equal(Buffer.compare(await readFile(await (await getNotes).path()),await readFile(join(release,'changelog/CHANGELOG.md'))),0);
+      const getPrint=page.waitForEvent('download');
+      await page.locator('a[download][href="Khartoum-Changelog.pdf"]').click();
+      const printed=await getPrint;
+      assert.equal(printed.suggestedFilename(),'Khartoum-Changelog.pdf');
+      assert.equal((await readFile(await printed.path(),'latin1')),print);
       await page.locator('a.screening').click();
       await page.waitForURL(changelog+'#one-horsepower');
       assert.equal(await page.locator('video source').first().getAttribute('src'),'stream/movie.m3u8');
@@ -212,7 +309,7 @@ try{
       assert.equal(page.url(),url);
       assert.deepEqual(errors,[]);
       await page.close();
-      console.log('Checked production worksheet, player, captions, charts, changelog, agent previews and downloads at',width,'px.');
+      console.log('Checked production worksheet, player, captions, charts, compatibility, changelog, agent previews and downloads at',width,'px.');
     }
   });
 }finally{

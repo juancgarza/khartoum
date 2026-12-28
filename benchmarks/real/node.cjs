@@ -17,12 +17,13 @@ function bloodValue(v){
     default:return null;
   }
 }
-function makeKhartoum(spec){
+function makeKhartoum(spec,dateOrder='MDY'){
   const tabs=spec.tabs.map(s=>s.name);
   const input=spec.tabs.map(s=>s.cells.map(([r,c,k,v])=>
     [r,c,k==='s'?"'"+v:k==='f'?formula(v):k==='b'?(v?'TRUE':'FALSE'):String(v)]));
   return ()=>{
     const book=new runtime.BloodWorkbook(tabs);
+    book.dateOrder=dateOrder;
     const get=(t,r,c)=>bloodValue(book.getCell(t,r,c));
     return {
       get,
@@ -147,4 +148,5 @@ function execute(name,timed){
   write(destination,out);
   console.log(name,Object.keys(out.cases).length,timed?'measured':'screened');
 }
+module.exports={makeKhartoum,trial};
 if(require.main===module)execute(process.argv[2],process.argv.includes('--time'));

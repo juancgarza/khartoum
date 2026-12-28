@@ -1,0 +1,220 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "chromium": "141.0.7390.37",
+  "dataset": "10ef893dd29cb13ab97143ea787e68cdc9574a13873ab9a54e50b31dc03fc949",
+  "total": 400,
+  "complete": 400,
+  "counts": {
+    "sheets": {
+      "files": 400,
+      "source": 575,
+      "output": 575,
+      "matched": 575
+    },
+    "namedStyles": {
+      "files": 206,
+      "source": 57157,
+      "output": 57157,
+      "matched": 57157
+    },
+    "gridDefaults": {
+      "files": 400,
+      "source": 575,
+      "output": 575,
+      "matched": 575
+    },
+    "gridOff": {
+      "files": 18,
+      "source": 23,
+      "output": 23,
+      "matched": 23
+    },
+    "zoom": {
+      "files": 48,
+      "source": 59,
+      "output": 59,
+      "matched": 59
+    },
+    "hiddenColumns": {
+      "files": 20,
+      "source": 367,
+      "output": 367,
+      "matched": 367
+    },
+    "merged": {
+      "files": 75,
+      "source": 1067,
+      "output": 1067,
+      "matched": 1067
+    },
+    "validations": {
+      "files": 27,
+      "source": 72,
+      "output": 72,
+      "matched": 72
+    },
+    "freeze": {
+      "files": 30,
+      "source": 34,
+      "output": 34,
+      "matched": 34
+    },
+    "conditions": {
+      "files": 27,
+      "source": 342,
+      "output": 342,
+      "matched": 342
+    },
+    "headersAndFooters": {
+      "files": 6,
+      "source": 11,
+      "output": 11,
+      "matched": 11
+    },
+    "formControls": {
+      "files": 3,
+      "source": 127,
+      "output": 127,
+      "matched": 127
+    },
+    "filterRanges": {
+      "files": 43,
+      "source": 56,
+      "output": 56,
+      "matched": 56
+    },
+    "sortKeys": {
+      "files": 21,
+      "source": 27,
+      "output": 27,
+      "matched": 27
+    },
+    "cellStyleLinks": {
+      "files": 87,
+      "source": 181517,
+      "output": 181517,
+      "matched": 181517
+    },
+    "columnStyleLinks": {
+      "files": 18,
+      "source": 180273,
+      "output": 180273,
+      "matched": 180273
+    },
+    "hyperlinks": {
+      "files": 4,
+      "source": 189,
+      "output": 189,
+      "matched": 189
+    },
+    "tables": {
+      "files": 20,
+      "source": 28,
+      "output": 28,
+      "matched": 28
+    },
+    "hiddenRows": {
+      "files": 8,
+      "source": 1145,
+      "output": 1145,
+      "matched": 1145
+    },
+    "filterCriteria": {
+      "files": 4,
+      "source": 6,
+      "output": 6,
+      "matched": 6
+    },
+    "cellProtection": {
+      "files": 18,
+      "source": 56252,
+      "output": 56252,
+      "matched": 56252
+    },
+    "notes": {
+      "files": 7,
+      "source": 17,
+      "output": 17,
+      "matched": 17
+    },
+    "sheetProtection": {
+      "files": 7,
+      "source": 20,
+      "output": 20,
+      "matched": 20
+    },
+    "protectedRanges": {
+      "files": 1,
+      "source": 1,
+      "output": 1,
+      "matched": 1
+    },
+    "columnOutline": {
+      "files": 5,
+      "source": 44,
+      "output": 44,
+      "matched": 44
+    },
+    "shapes": {
+      "files": 4,
+      "source": 14,
+      "output": 14,
+      "matched": 14
+    },
+    "pictures": {
+      "files": 3,
+      "source": 3,
+      "output": 3,
+      "matched": 3
+    },
+    "rowOutline": {
+      "files": 2,
+      "source": 181,
+      "output": 181,
+      "matched": 181
+    },
+    "pivots": {
+      "files": 1,
+      "source": 7,
+      "output": 7,
+      "matched": 7
+    },
+    "pivotSelections": {
+      "files": 1,
+      "source": 7,
+      "output": 7,
+      "matched": 7
+    },
+    "activeProtection": {
+      "files": 1,
+      "source": 10,
+      "output": 10,
+      "matched": 10
+    },
+    "zerosOff": {
+      "files": 1,
+      "source": 1,
+      "output": 1,
+      "matched": 1
+    },
+    "rowStyleLinks": {
+      "files": 1,
+      "source": 22,
+      "output": 22,
+      "matched": 22
+    },
+    "breakExtents": {
+      "files": 1,
+      "source": 4,
+      "output": 4,
+      "matched": 4
+    },
+    "manualBreaks": {
+      "files": 1,
+      "source": 4,
+      "output": 4,
+      "matched": 4
+    }
+  }
+}

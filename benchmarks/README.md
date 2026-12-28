@@ -4,6 +4,20 @@
 
 [Interactive charts](report.html) · [Workbook](Khartoum-Benchmarks.khartoum) · [Excel export](Khartoum-Benchmarks.xlsx) · [48-second film](../launch/output/Benchmarks/Khartoum-Benchmarks.mp4) · [Portrait](../launch/output/Benchmarks/Khartoum-Benchmarks-Vertical.mp4)
 
+## Current compatibility
+
+[Open the compatibility report](https://khartoum.jcgarzar.workers.dev/compatibility/) · [Download the standalone page](compatibility.html) · [Search a function](https://khartoum.jcgarzar.workers.dev/compatibility/#formulas/function/XLOOKUP)
+
+The five views separate different questions. **Excel cases** checks saved Windows Excel answers with [GRID’s scoring rules](real/README.md#excel-formula-replay-with-grid). **Workbooks** covers all 5,455 distinct files in a pinned SpreadsheetBench archive. **File pairs** asks whether changed inputs explain a changed result. **Investigate** checks the steps the agent took on original workbooks. **Recovery** tests a proposed repair after changing a known input on a copy.
+
+For the current Khartoum build, see [what works and what can change](../khartoum/docs/compatibility.md). The [untimed results](results/parity.json) identify the exact offline HTML and embedded Blood engine. They cover the complete 400-file import, save and reopen test, a cache-replacement control, recalculation of the 292 files that contain formulas, and separate public examples for specific Excel features. [Reproduce the checks](real/README.md#current-compatibility-run).
+
+[Try the live sheet](https://khartoum.jcgarzar.workers.dev/scorecard/), download the [Excel workbook](../khartoum/examples/Compatibility.xlsx) or [open its Khartoum copy](../khartoum/examples/Compatibility.khartoum). Choose a group in `Overview!B2`, then use the **Files** table to inspect individual tasks. Enter a name in `Lookup!B2` to see scored and skipped cases. Set `Recovery!B2` to **Matching originals** to focus on cases that passed the initial checks. The [guide](../khartoum/docs/compatibility.md#explore-the-results-in-a-spreadsheet) explains each count.
+
+## Published timing study
+
+The following tables, interactive report and films describe the earlier build at `7aea6c6b9a28065c30db5201238ccd687d69b0e8`. The [recorded build](real/recorded.cjs) pins the checksums of the original results. The timing workloads, selected comparisons and saved outputs stay fixed so the figures can be checked against the films.
+
 ## 400 workbooks from real Excel questions
 
 Zeyao Ma and colleagues collected [912 tasks from spreadsheet forums](https://arxiv.org/abs/2406.14991). We opened one completed XLSX from each of the 400 tasks in [SpreadsheetBench Verified](https://github.com/RUCKBReasoning/SpreadsheetBench). We used the completed files to measure import, agreement and calculation. The original benchmark scores how well a system completes instructions. The numbers below are our own measurements.

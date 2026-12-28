@@ -2,6 +2,22 @@
 
 The release includes prebuilt Linux executables and the standalone HTML app. To build from source, use the following commands in the directory that contains `launch.sh`. The tested toolchain is Linux x86-64, [Blood](https://github.com/anomalyco/blood/releases/tag/v0.0.19) 0.0.19, Clang 19, LLVM's `wasm-ld` 19, Python 3.12, Node.js 22 and npm. The wrapper uses `BLOOD_BIN`, a local `.toolchain/blood`, or a compiler found on PATH. Supply an absolute path for overrides. The WebAssembly scripts accept `BLOOD_WASM_LD`.
 
+## Verify the published build
+
+Start from a clean checkout to check the [published results](benchmarks/real/README.md#check-an-existing-report). The committed [offline worksheet](khartoum/Khartoum.html) already contains both Blood modules. When the local Wasm files are absent, the packer uses these exact bytes to build the React site and the agent. Install the locked dependencies from the repository root.
+
+```sh
+npm --prefix khartoum/web ci
+npm --prefix khartoum/agent ci
+npm --prefix benchmarks ci
+npm --prefix benchmarks test
+npm --prefix khartoum/web run build:cloudflare
+```
+
+A fresh Blood compilation can produce different bytes. To check a rebuild, keep a copy of the original `Khartoum.html` outside the checkout before running the build below. Then run `node scripts/verify-rebuild.cjs /path/to/original/Khartoum.html`. Use trusted builds only. The [comparison](scripts/verify-rebuild.cjs) loads their Wasm modules with the current worksheet driver. It reports the file and module hashes, compares function names and checks calculations, spills, edits and SQLite files going in both directions.
+
+For a broader check, [compare the two builds on all 1,783 GRID workbooks](benchmarks/real/README.md#compare-two-blood-builds). This runs both apps offline with the same clock and checks cell values and spill ranges. A successful comparison covers the tested inputs. The published reports still require the original hashes. Keep the original checkout for those checks or repeat the compatibility runs for the new build.
+
 ## Build
 
 Use the same LLVM toolchain for Clang and LLD when building WebAssembly. Clang 18 rejected the IR that Blood emitted in the clean build test. The scripts look for Clang alongside the selected linker. If the tools are installed separately, put the Clang 19 directory first on PATH before building.
@@ -129,9 +145,9 @@ node scripts/check-lookups.cjs
 
 ### Excel file checks
 
-Read the [compatibility guide](khartoum/docs/compatibility.md) and the [reproduction instructions](benchmarks/real/README.md#current-compatibility-run) before updating any results. `cd benchmarks && npm test` checks the current workbook hash and the recorded evidence. `npm run parity` in that directory recalculates the full set from local fixtures. The measurements in the published comparison have their own source revision and checksums. Raw workbooks, inputs and extracted results stay under `benchmarks/.out`.
+Read the [compatibility guide](khartoum/docs/compatibility.md) and the [reproduction instructions](benchmarks/real/README.md#current-compatibility-run) before updating any results. `cd benchmarks && npm test` checks the current workbook hash and the recorded evidence. `npm run parity` in that directory recalculates the 400-file run and feature examples from local fixtures. [GRID](benchmarks/real/README.md#excel-formula-replay-with-grid), the [complete archive](benchmarks/real/README.md#all-5455-distinct-spreadsheetbench-workbooks), [file pairs](benchmarks/real/README.md#paired-workbook-explanations-and-change-maps) and [recovery trials](benchmarks/real/README.md#recover-one-altered-input) use separate runners. Keep the installed worksheet and engine unchanged through every run. The measurements in the published comparison have their own source revision and checksums. Raw workbooks, inputs and extracted results stay under `benchmarks/.out`.
 
-After changing the build and regenerating the evidence, run `npm run docs` and `npm run scorecard` in `benchmarks`. The latter rebuilds both `Compatibility` examples and the portable report in `release/`. Check the included examples with `npm run check:scorecard` or [force an independent Calc recalculation](benchmarks/real/README.md#open-the-results-in-excel).
+After changing the build and regenerating the evidence, run `npm run docs`, `npm run compatibility` and `npm run scorecard` in `benchmarks`. These update the compatibility guide, the [offline report](benchmarks/compatibility.html), both `Compatibility` examples and the portable workbook in `release/`. `npm run check:compatibility` tests the report in offline Chromium. Run `node real/compatibility/check.cjs chromium firefox webkit` with all three Playwright browsers installed for a cross-browser pass. Check the included examples with `npm run check:scorecard` or [force an independent Calc recalculation](benchmarks/real/README.md#open-the-results-in-excel).
 
 For comparative timing use the [separate harness](benchmarks/README.md). Browser timings and the three-engine comparisons use different workloads. The harness validates results on every trial. The optional comparison packages, original video and rendering tools stay outside application releases.
 
@@ -144,18 +160,19 @@ From the project root, after building and testing, run the following with Python
 ```sh
 (cd khartoum/web && npm run build:offline && npm run build && npm run build:cloudflare)
 (cd khartoum/agent && npm test)
-(cd benchmarks && npm run check:scorecard)
+(cd benchmarks && npm test && npm run check:compatibility)
 python3 scripts/package-release.py
 (cd release && sha256sum -c SHA256SUMS)
 python3 scripts/verify-install.py release/Khartoum-linux-x86_64.tar.gz
 node khartoum/web/verify-archive.cjs
 python3 scripts/verify-agent.py
+python3 scripts/verify-agent.py --starter
 python3 scripts/verify-web.py
 ```
 
 The last check installs the dependencies from the React source ZIP in a temporary folder. It rebuilds and compares the offline HTML, Vite site and all Cloudflare assets byte for byte, then runs the site tests. To use an existing npm cache without downloading packages, add `--offline`.
 
-The static ZIP contains just the built React site. The Cloudflare Pages ZIP marks the workbook offline and adds `_headers` and `404.html` at its root. The verifier compares the script hashes in that policy with the three inline scripts. Upload the Pages ZIP directly. The React source ZIP includes the frontend, Workers configuration, notices and compiled Wasm inputs. The Linux archive contains the source, tests, local launcher, native executables, browser workbook, sample documents and design sandbox. The offline ZIP contains the self-contained workbook, review sandbox and samples. Archives use a fixed file list, normalized timestamps and checksums. They exclude the private board link, mutable stores, browser profiles, package caches and locally installed compilers. Rebuilding examples can change the bytes of office or PDF files.
+The static ZIP contains just the built React site. The Cloudflare Pages ZIP marks the workbook offline and adds `_headers` and `404.html` at its root. The verifier compares the script hashes in that policy with the three inline scripts. Upload the Pages ZIP directly. The React source ZIP includes the frontend, Workers configuration, notices and compiled Wasm inputs. The Linux archive contains the source, tests, local launcher, native executables, browser workbook, sample documents and design sandbox. The Linux archive and offline ZIP include the changelog. The offline ZIP also includes the self-contained worksheet, `Compatibility.html` report, review sandbox and samples. Archives use a fixed file list, normalized timestamps and checksums. They exclude the private board link, mutable stores, browser profiles, package caches and locally installed compilers. Rebuilding examples can change the bytes of office or PDF files.
 
 The install test unpacks to a path containing spaces. It checks the file manifest, command-line macro output, a real application download, separate demo and regular profiles, preservation of SQL rows, pending work and bucket objects, and refusal of damaged backups and occupied destinations.
 

@@ -1,6 +1,7 @@
 // Add only explicitly named launch assets to an isolated copy of the site.
 'use strict';
 const path=require('node:path');
+const {execFileSync}=require('node:child_process');
 const fs=require('node:fs');
 const {createHash}=require('node:crypto');
 const assert=require('node:assert/strict');
@@ -53,6 +54,32 @@ for(const ext of ['xlsx','khartoum']){
 for(const filename of ['verified.json','retention.json','engines.json','browser.json']){
   add(filename,path.join(bench,'results',filename));
 }
+// The compatibility report is untimed and belongs to the current build.
+const reviewDir=path.join(dist,'compatibility');
+fs.mkdirSync(reviewDir);
+const counts=require('../../benchmarks/real/compatibility-data.cjs').verified();
+const offline=read(path.join(bench,'compatibility.html'));
+assert(offline===require('../../benchmarks/real/compatibility/build.cjs').render(counts),'Rebuild the compatibility report.');
+const review=offline
+  .replaceAll('href="https://khartoum.jcgarzar.workers.dev/scorecard/"','href="/scorecard/"')
+  .replace('href="https://khartoum.jcgarzar.workers.dev/compatibility/Khartoum-Compatibility.zip"','href="./Khartoum-Compatibility.zip"')
+  .replaceAll('../khartoum/examples/Compatibility.','./Compatibility.')
+  .replace('href="https://khartoum.jcgarzar.workers.dev/changelog/"','href="/changelog/"');
+assert.equal((review.match(/href="\.\/Compatibility\./g)||[]).length,2);
+const reviewScripts=Array.from(review.matchAll(/<script>([\s\S]*?)<\/script>/g));
+assert.equal(reviewScripts.length,1);
+const installedHash=createHash('sha256').update(fs.readFileSync(path.join(root,'khartoum/Khartoum.html'))).digest('hex');
+assert(review.includes('"appSha256":"'+installedHash+'"'),'Compatibility results use a different app.');
+write('compatibility/index.html',review);
+for(const ext of ['xlsx','khartoum']){
+  const filename='Compatibility.'+ext;
+  const file=path.join(root,'khartoum/examples',filename);
+  assert(fs.lstatSync(file).isFile());
+  write('compatibility/'+filename,fs.readFileSync(file));
+}
+fs.mkdirSync(path.join(dist,'scorecard'));
+require('./scorecard-page.cjs').publish(read(path.join(base,'index.html')),write,
+  read(path.join(reviewDir,'Compatibility.khartoum')),require('../../benchmarks/results/parity.json'),counts);
 const n=x=>x.toLocaleString('en-US');
 const title='Khartoum · '+summary.corpus.files+' real workbooks';
 const desc='Watch a spreadsheet engine written in Blood take on a horse show and a school timetable. Compare its results with LibreOffice Calc and HyperFormula.';
@@ -78,7 +105,7 @@ const hero=[
   '<div class="meta"><span>'+(short?'00:36 · SHORT FILM':'00:48 · FILM')+' &nbsp; / &nbsp; BLOOD + WEBASSEMBLY</span><a href="film.mp4" download="Khartoum-Benchmarks.mp4">Download film ↓</a></div>',
   '<h1>'+summary.corpus.files+' real workbooks</h1>',
   '<p class="lede">Khartoum opened all '+summary.corpus.files+' files from SpreadsheetBench Verified in a browser. We compared saved answers in <b>'+summary.screened.files+' workbooks</b> and timed only the files where all three engines agreed. See the <a href="#case-35742">horse show</a> or the <a href="#case-50916">school timetable</a>.</p>',
-  '<p class="newer"><a href="/agent/">Try Khartoum Agent →</a> Trace a settlement to one exchange rate and test it against a receipt.</p>'
+  '<p class="newer"><a href="/agent/">Try Khartoum Agent →</a> <a href="/compatibility/">Current compatibility report →</a></p>'
 ].join('\n');
 const notes=[
   '<aside><h2>Explore the measurements</h2>',
@@ -107,14 +134,30 @@ const policy=headers.splice(headers.findIndex(s=>s.includes('Content-Security-Po
 assert.equal((policy.match(/sha256-/g)||[]).length,3);
 const companion=["default-src 'none'","script-src "+contentHash(scripts[0][1]),"media-src 'self' blob:","connect-src 'self'",
   "img-src 'self'","style-src 'unsafe-inline'","font-src 'self'","base-uri 'none'","form-action 'none'","frame-ancestors 'none'"].join('; ');
-headers.push('/',policy,'/index.html',policy,'/404.html',policy,'/benchmarks/*','  Content-Security-Policy: '+companion);
+headers.push('/',policy,'/index.html',policy,'/scorecard/*',policy,'/404.html',policy,'/benchmarks/*','  Content-Security-Policy: '+companion);
 headers.push('/benchmarks/Khartoum-Benchmarks.khartoum','  Content-Type: application/octet-stream',
   '  Content-Disposition: attachment; filename="Khartoum-Benchmarks.khartoum"');
 require('./agent-page.cjs').publish(out,write,headers);
 require('./changelog-page.cjs').publish(out,write,headers);
+write('changelog/Khartoum-Changelog.pdf',execFileSync(process.execPath,
+  [path.join(__dirname,'changelog-pdf.cjs'),dist],{maxBuffer:4*1024*1024}));
+// Assemble the offline kit from the same pages and receipts as this site.
+execFileSync('python3',['-B',path.join(__dirname,'compatibility-kit.py'),out],
+  {cwd:root,stdio:['ignore','ignore','inherit']});
+const bundle='Khartoum-Compatibility.zip';
+for(const name of [bundle,'SHA256SUMS.txt'])write('compatibility/'+name,fs.readFileSync(path.join(out,name)));
 const streams=require('./film-stream.cjs');
 streams.publish(dist,headers,'benchmarks','film.mp4',short?36:48);
 streams.publish(dist,headers,'changelog','horse.mp4',36);
+const reviewPolicy=["default-src 'none'","script-src "+contentHash(reviewScripts[0][1]),
+  "img-src data:","style-src 'unsafe-inline'","font-src data:","base-uri 'none'",
+  "form-action 'none'","frame-ancestors 'none'"].join('; ');
+headers.push('/compatibility/*','  Content-Security-Policy: '+reviewPolicy,
+  '/compatibility/'+bundle,'  Content-Type: application/zip','  Content-Disposition: attachment; filename="'+bundle+'"');
+for(const [ext,mime] of [['khartoum','application/octet-stream'],['xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']]){
+  headers.push('/compatibility/Compatibility.'+ext,'  Content-Type: '+mime,
+    '  Content-Disposition: attachment; filename="Khartoum-Compatibility.'+ext+'"');
+}
 write('_headers',headers.join('\n')+'\n');
 write('benchmarks/index.html',html);
 console.log(out);

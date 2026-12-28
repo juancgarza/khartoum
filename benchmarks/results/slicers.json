@@ -1,0 +1,42 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "slice0",
+      "sha256": "b60377af448c6d3f3dbd3c2c76f21f7618a8fc0a9d566cc954aa859a93df7656",
+      "controls": 4,
+      "connections": 16,
+      "charts": 3,
+      "chartChecks": 12,
+      "cases": 40,
+      "matched": 40,
+      "reopened": 40,
+      "stable": true
+    },
+    {
+      "name": "slice1",
+      "sha256": "dbd0d68d636822bfa4bb8e44c84a36ed625ef7ea7999b20fe5be42135b4c3c33",
+      "controls": 2,
+      "connections": 4,
+      "charts": 2,
+      "chartChecks": 4,
+      "cases": 8,
+      "matched": 8,
+      "reopened": 8,
+      "stable": true
+    },
+    {
+      "name": "slice2",
+      "sha256": "dd84a54f16c5fbea457dd74909943b97f7931cb124698955cd2c86173a5af590",
+      "controls": 1,
+      "connections": 1,
+      "charts": 0,
+      "chartChecks": 0,
+      "cases": 1,
+      "matched": 1,
+      "reopened": 1,
+      "stable": true
+    }
+  ]
+}

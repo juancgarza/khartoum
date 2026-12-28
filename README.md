@@ -5,9 +5,10 @@
 | Start here | What opens |
 |---|---|
 | [Live worksheet](https://khartoum.jcgarzar.workers.dev/) | Open the React app on Cloudflare. Try **Review → Tool session… → Start local session** and enter `/overview`. Your workbook stays in this browser. |
-| [Changelog](CHANGELOG.md) | [Open the release notes](https://khartoum.jcgarzar.workers.dev/changelog/), try guided examples and [watch One Horsepower](https://khartoum.jcgarzar.workers.dev/changelog/#one-horsepower). |
+| [Changelog](CHANGELOG.md) | [Open the release notes](https://khartoum.jcgarzar.workers.dev/changelog/), [download the PDF](https://khartoum.jcgarzar.workers.dev/changelog/Khartoum-Changelog.pdf) or [watch One Horsepower](https://khartoum.jcgarzar.workers.dev/changelog/#one-horsepower). |
 | [Investigate 13 errors](https://khartoum.jcgarzar.workers.dev/?try=investigate) | Compare three possible exchange rates with a cashier’s receipt. Review one edit and undo it. |
 | [Explain a one-cent difference](https://khartoum.jcgarzar.workers.dev/?try=precision) | Compare ticket fees under two precision settings. Select **Guide** to explore all 13 walkthroughs. |
+| [How does it compare with Excel?](https://khartoum.jcgarzar.workers.dev/compatibility/) | [Look up a function](https://khartoum.jcgarzar.workers.dev/compatibility/#formulas/function/XLOOKUP), [check the functions in your own file](https://khartoum.jcgarzar.workers.dev/compatibility/#formulas/file) or [review the agent’s proposed repairs](https://khartoum.jcgarzar.workers.dev/compatibility/#recovery). |
 | [Watch the film and explore 400 workbooks](https://khartoum.jcgarzar.workers.dev/benchmarks/) | Compare Khartoum, LibreOffice Calc and HyperFormula. Download the data or follow a case from the film. |
 | [Khartoum.html](khartoum/Khartoum.html) | The offline workbook. Save the file and open it in a modern browser. Includes formulas, macros and embedded SQLite. |
 | [What’s blocking the seating list?](khartoum/docs/agent.md#inspect-a-spill) | Follow a `#SPILL!` error in [Standby](khartoum/examples/Standby.xlsx). Preview a new location, check $432 and keep the original stubs. |
@@ -136,6 +137,12 @@ Use a different port for a fresh browser origin. A different port alone does not
 - [Development and verification](DEVELOPMENT.md) for the source checkout
 
 The terminal and the browser share a formula engine written in Blood. The browser runs its WebAssembly build locally. The engine lists 525 function names, including compatibility aliases. With named helpers the worksheet offers 538 distinct names. The Blood evaluator handles formulas and the Solver algorithms. The browser handles workbook files, editing, charts and reports. Excel and Sheets compatibility is partial. Keep original workbooks, especially those with VBA, external data or complex drawings.
+
+## Will it work with my spreadsheet?
+
+[Search the compatibility report](https://khartoum.jcgarzar.workers.dev/compatibility/) or download the [offline page](benchmarks/compatibility.html). Paste a nested formula to look up its functions locally, or try `BESSELI` to see a disagreement with Excel and `RAND` to see what the benchmark skipped. A worksheet can have additional dependencies, settings and unsupported features. The [workbook guide](khartoum/docs/compatibility.md#check-your-own-workbook) shows how to test your own copy.
+
+[Open the live sheet](https://khartoum.jcgarzar.workers.dev/scorecard/) or [download the offline ZIP](https://khartoum.jcgarzar.workers.dev/compatibility/Khartoum-Compatibility.zip). Change `Lookup!B2` to a function name. The answer appears directly below it. You can also download the [Excel workbook](khartoum/examples/Compatibility.xlsx) or [Khartoum file](khartoum/examples/Compatibility.khartoum). Switch to **Archive** for 5,455 distinct files or **Recovery** for 146 copies with one deliberately changed input. Use `Recovery!B2` to separate workbooks that already had issues or incomplete checks.
 
 ## How fast is it?
 

@@ -86,6 +86,7 @@ async function run(){
       const n=Object.keys(results.cases).length;
       if(n%25===0||n===sample.length){
         console.log(n,'/',sample.length,'attempted,',Object.values(results.cases).filter(x=>x.status==='opened').length,'opened');
+        assert.equal(results.appSha256,sha(fs.readFileSync(new URL(app))),'App changed during test');
         write(named,results);
       }
     }

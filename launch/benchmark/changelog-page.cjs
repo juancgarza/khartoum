@@ -65,7 +65,8 @@ function table(block){
   };
   return '<table><thead>'+row(fields,true)+'</thead><tbody>'+rows.map(r=>row(r,false)).join('')+'</tbody></table>';
 }
-const video=`<figure>
+const video=`<a class="still" href="/changelog/#one-horsepower"><img src="horse.jpg" width="1280" height="720" alt="Watch One Horsepower"></a>
+<figure>
   <video controls playsinline preload="none" width="1280" height="720" poster="horse.jpg" aria-label="One Horsepower, a 36-second film">
     <source src="stream/movie.m3u8" type="application/vnd.apple.mpegurl">
     <source src="horse.mp4" type="video/mp4">
@@ -140,7 +141,7 @@ function publish(out,write,headers){
   write('changelog/horse.vtt',fs.readFileSync(path.join(root,film+'.vtt')));
   write('changelog/One-Horsepower.xlsx',fs.readFileSync(path.join(root,film+'.xlsx')));
   headers.push('/changelog/*',"  Content-Security-Policy: default-src 'none'; media-src 'self'; img-src 'self'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
-  for(const [file,type] of [['CHANGELOG.md','text/markdown; charset=utf-8'],['One-Horsepower.zip','application/zip'],
+  for(const [file,type] of [['CHANGELOG.md','text/markdown; charset=utf-8'],['Khartoum-Changelog.pdf','application/pdf'],['One-Horsepower.zip','application/zip'],
     ['One-Horsepower.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']]){
     headers.push('/changelog/'+file,'  Content-Type: '+type,'  Content-Disposition: attachment; filename="'+file+'"');
   }

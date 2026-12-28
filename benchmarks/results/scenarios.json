@@ -1,0 +1,22 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "ct",
+      "sha256": "b074d36a2ba47e6c10b89ad0269cc621dd954829cb99186ca281db6015ad70a8",
+      "cases": 2,
+      "matched": 2,
+      "reopened": 2,
+      "stable": true
+    },
+    {
+      "name": "ct0",
+      "sha256": "65d386f9d552dca997022258cd774499209d3ab0bf9256a52198bd8ad4e938b0",
+      "cases": 2,
+      "matched": 2,
+      "reopened": 2,
+      "stable": true
+    }
+  ]
+}

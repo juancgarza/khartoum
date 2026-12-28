@@ -1,0 +1,660 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "WithChartSheet",
+      "sha256": "792b9f21afdb6b8b1f82345864ee15d55c17a1b54d71c250e82c87304385d362",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet01",
+      "sha256": "e0d086b637aa223e7edb976b5ee412daea53d3dedcb2fb9f2a9fa53249497cb2",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet02",
+      "sha256": "ae692863e7417480094a81d1fbba4a29a5d682e0d7f8bf8856a598123e2d247b",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet03",
+      "sha256": "4a6be9c4a2ccd815dc90ccdbe9d80d881622701e897ea6e9480319eb0dda976e",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet04",
+      "sha256": "c410d4aac2adf0dacc72199076d60b8b3864bb54b7618984ec3a9d47431ea864",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet05",
+      "sha256": "a3e674be3811c0518c57f251cb0d44078618913316231624616399ba15ae14ff",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet06",
+      "sha256": "a9fe7badcda74f6f79073a3aa00331b47cd853e40c4b19e41e78f4703e362316",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet07",
+      "sha256": "b167a34dfb70ce5060875ded38b911f9ebe0088f8b6cdc63f7740c0e5db2fb55",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet08",
+      "sha256": "887e2c5dae54ec7e2c1b2337f972d8e8290b14867945bb7982d5a2b9cfa50b4a",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet09",
+      "sha256": "1493b02cd1b4dae54c62a1892f3b1493c56c9516e1b9e6b5788c7df91750ea93",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet10",
+      "sha256": "70b030a83201dad73aa1e35c619c40b25964814a74077d8538ccd263c26ffe7a",
+      "cases": 3,
+      "matched": 3,
+      "counts": {
+        "chartSheets": 1,
+        "pagePictures": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "chartsheet11",
+      "sha256": "af2456c3b9df4ac999cfdfe059b097de42ec8f52fc0aa468dfa06911d9e3271b",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox01",
+      "sha256": "e6aa70a6710f1cf7e8601abdbfcab3b94f2fa44fb434032842d23b8e447239f5",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox02",
+      "sha256": "93039aa4a6a8f2ae285994f3318acec290a2493b24cf8e93dd1362cc60343034",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "textBoxes": 2
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox03",
+      "sha256": "443beab76955974c6d0c38adb795b12ddd555fbb64bad813b117c5265b5b6c92",
+      "cases": 3,
+      "matched": 3,
+      "counts": {
+        "textBoxes": 3
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox04",
+      "sha256": "52eddde78016dc3858d9e599727895cf7b2ec0a8a8be0e8893750f85af5c9f4d",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "charts": 1,
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox05",
+      "sha256": "be864fac9566dcf7e69283d14328d363d3942e8c653913c24b229366dc8d2649",
+      "cases": 3,
+      "matched": 3,
+      "counts": {
+        "charts": 1,
+        "pictures": 1,
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox06",
+      "sha256": "609add39c334d2ef882576517bf2493e03c26a0af27531ae5260602a5b700154",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox07",
+      "sha256": "3d762e95ef070f9d4b3994acb5d3c0c8af1ba4eeadfd8df35cf7ec96a2a07a40",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox08",
+      "sha256": "13dd3e1d38898f7bfd68e12f457ebbfbd6e09cf2d67f0360923be261d7c36f15",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox09",
+      "sha256": "a240583e985d0c07f636c0b7ee44cbc37acb9327ea5b1d6640b5e88ede5a5b18",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox10",
+      "sha256": "5ecf6c09252ed89678ef94f88e8fd4668ae970f76afe1c4961346bed1937ac88",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox11",
+      "sha256": "62ca5db404d7e4dfdc1cde3c03c3615336a7b087ce1db0ef0ebb96e6207d5af0",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox12",
+      "sha256": "c6c1a7092ea114272f8c2dc3cf4fed0132e03c5bf86cbb92cc4fb8b91db3bd48",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox13",
+      "sha256": "874afbe7b95df93c658581bfec31efad7f5898a7516160d2fadab6cd13df64d9",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox14",
+      "sha256": "4cb777df97ea4b65f20080378c04e53e863c528b5faf9aa29fb0435a9138b9ad",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox15",
+      "sha256": "5f77498de1f7dfbcb94a84cd9e9c7e7bb4fed407c179f439290e1dc36174e499",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox16",
+      "sha256": "4b747e2ed2cadb136be88081100dacc58dde66119431316c6bb71098c32e750d",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox17",
+      "sha256": "b082615e9956a7161ba395ff4efb977af1bf177618c90718915c13ce05dd6d16",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox18",
+      "sha256": "8ad3ad667c85002cfb2296658961353a60ff85825897273cbb03eecc9dd70e7d",
+      "cases": 6,
+      "matched": 6,
+      "counts": {
+        "textBoxes": 6
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox19",
+      "sha256": "5267ff57e162613436e4985185f5fd021eb75924906103bc99560201930b9a51",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "textBoxes": 1,
+        "gradients": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox20",
+      "sha256": "11bb491d8a66e6c9465be69c53bc0643d4e8ba991dd77c767dc40343d66033ad",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox21",
+      "sha256": "84018a976cf7a64cdfed2ef50e79d51997ad9253e16adc5657af3e8bcdb46cae",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox22",
+      "sha256": "a200869724cb8d8532522aa7f2fbed6e2748b86796de020768f2341b62245cbe",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox23",
+      "sha256": "b1ca52b70bebab993483c452536f1cc38040a6787e78db3d43f8238ef224bb0f",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox24",
+      "sha256": "49b48386a9b52de31d02569349b3a874ccc4634f6fdac5aae2cf93ae44789d17",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox25",
+      "sha256": "5d2eb5dd5f1a65107bac0d046098ea951fb4165532e455354d79429f1cd809cc",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox26",
+      "sha256": "53b5e7c8e6da71c214bc918d66b14a551fb0df920c4d23f99095149c664438cf",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox27",
+      "sha256": "cb4f35f0575e2f3d42ea7c91426541659a8f9ef5a30bdd75e87ef5c52f260533",
+      "cases": 3,
+      "matched": 3,
+      "counts": {
+        "textBoxes": 1,
+        "chartSheets": 1,
+        "charts": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox28",
+      "sha256": "7fa4a30a8f921fcd6d47adfcf4fe2fd41c0586058e715e5a2fc8450d4eeeea73",
+      "cases": 4,
+      "matched": 4,
+      "counts": {
+        "charts": 1,
+        "pictures": 1,
+        "links": 1,
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox29",
+      "sha256": "b1b9f9d35d9a16fe1fac83ae0f6813ed04559e9984f48294c3f3733861852c06",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "textBoxes": 1,
+        "linkedText": 1
+      },
+      "updated": 1,
+      "stable": true
+    },
+    {
+      "name": "textbox30",
+      "sha256": "1c5e93c22b4fb0a8fb7e978c2dd7d60ce9da7a22e001b83dceefa3cfebca1588",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "textBoxes": 1,
+        "linkedText": 1
+      },
+      "updated": 1,
+      "stable": true
+    },
+    {
+      "name": "textbox31",
+      "sha256": "ce3a2d933a21263d3834c41ae751d5b45d2c8addaca6ae6b7278956a1062e5c8",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "textBoxes": 1,
+        "linkedText": 1
+      },
+      "updated": 1,
+      "stable": true
+    },
+    {
+      "name": "textbox32",
+      "sha256": "49726957495670c2049cf8ac22e594cf4787d0ae6815d0095d43b8e16002e6a9",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "textBoxes": 1,
+        "linkedText": 1
+      },
+      "updated": 1,
+      "stable": true
+    },
+    {
+      "name": "textbox33",
+      "sha256": "b65b93f43abd036be5c8277d416e942f77498a33bb2546e8e94d77ad699e0b71",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "textBoxes": 1,
+        "vertical": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox34",
+      "sha256": "a6793d715be8db377ca43b12d91907eb889a8560634517094594bb55ec1a3073",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "textBoxes": 1,
+        "vertical": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox35",
+      "sha256": "5e1c9cde1810df2be9e21020330a1f81dac45783163ec73e0d36b30b10a382a3",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "textBoxes": 1,
+        "vertical": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox36",
+      "sha256": "f28e19b63466ea63158cc73d21221178adf5b2eb427c95ac5a0bfab20be4dfb2",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "links": 1,
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox37",
+      "sha256": "b3d86451df5e53ff5dbf580be24399719e1fc578ac19abca7bd7c0c2e80ceffb",
+      "cases": 2,
+      "matched": 2,
+      "counts": {
+        "links": 1,
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox38",
+      "sha256": "47818a10813b3ecc5019f071d02dab9059e34ca34f6540eedc5555cfee4f68af",
+      "cases": 5,
+      "matched": 5,
+      "counts": {
+        "charts": 1,
+        "pictures": 1,
+        "links": 2,
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox39",
+      "sha256": "894785ec6af873c92394c515647d5778248cc146fe068eb15ff150b1067f3c2f",
+      "cases": 4,
+      "matched": 4,
+      "counts": {
+        "links": 2,
+        "textBoxes": 2
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox40",
+      "sha256": "6b317b8885130a4b68027fd3596bb2c63c8294c0bb79164e1c346cb62513670d",
+      "cases": 5,
+      "matched": 5,
+      "counts": {
+        "charts": 1,
+        "pictures": 1,
+        "links": 2,
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox41",
+      "sha256": "3d0572d6790ff3ce5229cae9d030a3e4601e0e7021259a6a2f5ba416beb738a4",
+      "cases": 4,
+      "matched": 4,
+      "counts": {
+        "textBoxes": 4
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox42",
+      "sha256": "65b369dd52e34f0d4564ba358df3b4b47608089e799edbe6b5140eda6c0c3bd5",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox43",
+      "sha256": "b68f1d72750c28c28f4c8b818d3ddcb196b679bf36a7014f9b95cf2793ca268c",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    },
+    {
+      "name": "textbox44",
+      "sha256": "ace86bac8f92454262181f1e88e8e32101a5e4358aea0b978faaef3316aba585",
+      "cases": 1,
+      "matched": 1,
+      "counts": {
+        "textBoxes": 1
+      },
+      "updated": 0,
+      "stable": true
+    }
+  ]
+}

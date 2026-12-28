@@ -28,6 +28,33 @@ Choose **Guide** for [all 13 walkthroughs](khartoum/docs/agent.md#try-an-example
 
 **Before exporting with precision as displayed**, save a `.khartoum` copy. This option affects the whole workbook. An XLSX export can permanently round the original inputs. [How precision works](khartoum/docs/excel.md#precision-as-displayed).
 
+### Check an Excel formula
+
+[Paste a formula](https://khartoum.jcgarzar.workers.dev/compatibility/#formulas/find) or try the example with `IFERROR`, `SORT` and `FILTER`. The report looks up functions without running the formula. A [shared link](https://khartoum.jcgarzar.workers.dev/compatibility/#formulas/function/SORT) contains only the function name.
+
+[Check a workbook locally](https://khartoum.jcgarzar.workers.dev/compatibility/#formulas/file) to see how its functions performed in the tests. Your file stays on your device. Export counts as CSV. The scan includes hidden cells, skips macros and [accepts files up to 16 MiB](benchmarks/real/README.md#check-functions-in-a-local-workbook).
+
+[Open the 12-sheet workbook](https://khartoum.jcgarzar.workers.dev/scorecard/) and try `XLOOKUP` or `BESSELI` in the gold `Lookup!B2` cell. The [offline kit](https://khartoum.jcgarzar.workers.dev/compatibility/Khartoum-Compatibility.zip) includes the report, editable worksheet, [Excel](https://khartoum.jcgarzar.workers.dev/compatibility/Compatibility.xlsx) and [Khartoum](https://khartoum.jcgarzar.workers.dev/compatibility/Compatibility.khartoum) copies and seven data files. [Verify the downloads](https://khartoum.jcgarzar.workers.dev/compatibility/SHA256SUMS.txt).
+
+### What the tests found
+
+[GRID](https://github.com/GRID-is/spreadsheet-benchmark/tree/compatibility-v1) covered 497 of the 538 names in Khartoum’s function picker. Of those, 438 matched every scored case and 59 had differences. The remaining 41 names had no scores. We count each case under the first name GRID lists. [XLOOKUP](https://khartoum.jcgarzar.workers.dev/compatibility/#formulas/function/XLOOKUP) matched 845 of 845 cases. [BESSELI](https://khartoum.jcgarzar.workers.dev/compatibility/#formulas/function/BESSELI) matched 353 of 474.
+
+| Test | Result |
+|---|---|
+| [Excel formulas](https://khartoum.jcgarzar.workers.dev/compatibility/#formulas) | 102,169 of 102,516 scored cases matched Excel for Windows (99.66%). GRID skipped 1,241. `ROMAN` and `ARABIC` made up 39.5% of scored cases. |
+| [Saved answers](https://khartoum.jcgarzar.workers.dev/compatibility/#workbooks) | 941,272 of 1,155,446 comparable results matched the original files (81.46%). Files with external links accounted for 98.6% of differences. |
+| [Linked inputs](https://khartoum.jcgarzar.workers.dev/compatibility/#workbooks) | Of 55 previews, 36 had more matches, 12 had the same count and 7 had fewer. Six of the 36 also lost at least one previous match. Stored inputs can be stale. |
+| [Investigations](https://khartoum.jcgarzar.workers.dev/compatibility/#investigate) | The agent completed 5,427 of 5,455 investigations and flagged 28 as limited. All files stayed unchanged. A complete scan can still miss issues. |
+| [File pairs](https://khartoum.jcgarzar.workers.dev/compatibility/#pairs) | Khartoum verified an explanation for one numeric result in 1,490 of 1,910 workbook pairs. |
+| [Recovery](https://khartoum.jcgarzar.workers.dev/compatibility/#recovery) | Given three choices and two known answers, the agent proposed the original input in 114 of 146 altered copies. All 114 came from the 117 originals that passed the initial checks. It made no wrong proposals. When we withheld the correct choice, it proposed no edits in 138 completed trials. |
+
+Previewing stored inputs raised matches from 238,702 to 425,694 of 445,018. It gained 205,267 matches and lost 18,275. Trying date settings on 101 files led to 27 suggestions that gained 1,150 matches without losing any visible ones. Both previews are separate from the original score.
+
+All 5,455 files opened, recalculated, exported and reopened in Khartoum. They retained 1,264,354 imported formulas and 9,609,742 calculated results. 366 files raised warnings. Check layout, macros and refresh in the destination app. [Test methods and limits](benchmarks/real/README.md#current-compatibility-run).
+
+In a separate test, we [replaced 41,269 saved results in 400 files](khartoum/docs/compatibility.md#workbook-checks). One result changed because a date formula used its own previous value to start the calculation. A normal export and reopen kept all 223 formulas in that file.
+
 ### Local agent workbench
 
 - [Try three exchange rates](https://khartoum.jcgarzar.workers.dev/agent/) or [download the agent starter](https://khartoum.jcgarzar.workers.dev/agent/Khartoum-Agent-Starter.zip). The ZIP includes the offline worksheet, examples, checks and a command-line reader. See [the SHA-256 checksum](https://khartoum.jcgarzar.workers.dev/agent/SHA256SUMS.txt).

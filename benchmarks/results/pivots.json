@@ -1,0 +1,26 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "contextures",
+      "sha256": "86205093611b0cfd3d2c6f4a07c85afe36abdc91fe6e0352d20ecca25584b568",
+      "reports": 7,
+      "cases": 10,
+      "expectedErrors": 1,
+      "matched": 10,
+      "reopened": 10,
+      "stable": true
+    },
+    {
+      "name": "spreadsheetplanet",
+      "sha256": "0ef075848acef517c4360b3545fcaa9e8d3ff0bed5418a8b878c9583d886f14d",
+      "reports": 6,
+      "cases": 6,
+      "expectedErrors": 1,
+      "matched": 6,
+      "reopened": 6,
+      "stable": true
+    }
+  ]
+}

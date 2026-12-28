@@ -20,8 +20,8 @@ const os=require("node:os"),crypto=require("node:crypto");
   }
   assert.deepEqual(checked.sort(),members.sort());
   let links=0;
-  for(const doc of ["docs/excel.md","docs/agent.md","docs/compatibility.md","docs/analysis.md","docs/forecasting.md"]){
-    const content=data(doc).toString();
+  for(const doc of ["CHANGELOG.md","docs/excel.md","docs/agent.md","docs/compatibility.md","docs/analysis.md","docs/forecasting.md","docs/formula-language.md","licenses/blood-dependencies.md"]){
+    const content=data(doc).toString().replace(/^```[^\n]*\n[\s\S]*?^```[ \t]*$/gm,"");
     assert(!content.includes("<!-- source checkout -->"));
     for(const match of content.matchAll(/\]\(([^)]*)\)/g)){
       if(/https?:\/\//.test(match[1]))continue;
@@ -49,6 +49,22 @@ const os=require("node:os"),crypto=require("node:crypto");
       fs.writeFileSync(location,data(file));
       await p.goto(pathToFileURL(location).href,{timeout:45000});
     };
+    await visit("Compatibility.html");
+    await p.locator("#rate span").waitFor();
+    assert.equal(await p.locator("#views a").count(),5);
+    await p.locator("#function").fill("BESSELI");
+    assert.equal(await p.locator("#function-name").textContent(),"BESSELI");
+    assert(await p.locator("#reasons p").count()>0);
+    await p.locator("#function").fill("JOIN");
+    assert.match(await p.locator("#function-match").textContent(),/No GRID case/);
+    for(const ext of ["xlsx","khartoum"]){
+      const file="examples/Compatibility."+ext;
+      assert(members.includes(file));
+      assert.equal(await p.locator('a[href="'+file+'"][download]').count(),1);
+    }
+    const reportBuild=await p.locator("footer code").first().textContent();
+    // The historical clock exercise must start away from its target date.
+    await p.clock.setFixedTime(new Date("2026-12-28T12:00:00Z"));
     await visit("Khartoum.html");
     await p.waitForFunction(()=>window.khartoumReady);
     await p.fill("#address","D2");await p.keyboard.press("Enter");
@@ -63,6 +79,15 @@ const os=require("node:os"),crypto=require("node:crypto");
     assert(samples.includes("examples/Weekend.xlsx")&&samples.includes("examples/Playbill.khartoum"));
     const digest=crypto.createHash("sha256").update(data("Khartoum.html")).digest("hex");
     assert(samples.includes("examples/Compatibility.xlsx")&&samples.includes("examples/Compatibility.khartoum"));
+    assert.equal(reportBuild,digest.slice(0,12));
+    // Some guide files deliberately reproduce an issue. Check the exact
+    // error counts and stale caches, including zero for their reviewed copies.
+    const staticFiles=new Set(["Formula-lab-values","Tack-Room-values","Matinee-Changes","Continuity-Report",
+      "Premiere-Report","Turnstile-Report","Turnstile-Checks","Encore-Range","Penny-Checks","monthly/May","monthly/June"]
+      .map(s=>"examples/"+s+".xlsx"));
+    const issues={Intermission:{"#DIV/0!":13},Standby:{"#SPILL!":4},Marquee:{"#REF!":24}};
+    const changed={"Premiere.xlsx":26,"Marquee.xlsx":29,"Encore-Archive.xlsx":5};
+    for(const name of staticFiles)assert(samples.includes(name),name);
     let formulas=0;
     for(const name of samples){
       const summary=await p.evaluate(async({file,b64})=>{
@@ -70,17 +95,20 @@ const os=require("node:os"),crypto=require("node:crypto");
         const next=excel?await openOfficeFile(file,bytes):JSON.parse(new TextDecoder().decode(bytes));
         loadBook(next);
         const report=importChecks.get(book);
-        let formulas=0,errors=0;
+        let formulas=0;const errorTypes={};
         for(const tab of model.inputs)for(const raw of tab.values())if(raw.startsWith("="))formulas++;
-        for(const tab of model.results)for(const cell of tab.cells.values())if(cell.type===16)errors++;
-        return {tabs:book.sheets.length,formulas,errors,changes:report?.changes||0};
+        for(const tab of model.results)for(const cell of tab.cells.values())if(cell.type===16)errorTypes[cell.text]=(errorTypes[cell.text]||0)+1;
+        return {tabs:book.sheets.length,formulas,errorTypes,changes:report?.changes||0};
       },{file:path.basename(name),b64:data(name).toString("base64")});
       assert(summary.tabs>0,name);
-      assert.equal(summary.formulas>0,!name.endsWith("-values.xlsx"),name+" formula status");
-      assert.equal(summary.errors,0,name+" errors");
-      assert.equal(summary.changes,0,name+" changes after Excel import");
+      assert.equal(summary.formulas>0,!staticFiles.has(name),name+" formula status");
+      const file=path.basename(name);
+      assert.deepEqual(summary.errorTypes,issues[file.split(".")[0]]||{},name+" errors");
+      assert.equal(summary.changes,changed[file]||0,name+" changes after Excel import");
       if(name.startsWith("examples/Compatibility.")){
-        assert.equal(await p.evaluate(()=>model.getCell(5,15,2).text),digest,"Scorecard refers to another release");
+        assert.equal(summary.tabs,12);
+        const source=await p.evaluate(()=>model.getCell(book.sheets.findIndex(t=>t.name==="Readme"),15,2).text);
+        assert.equal(source,digest,"Scorecard refers to another release");
         assert.equal(await p.evaluate(()=>valueAt(1,3)),"400");
       }
       formulas+=summary.formulas;

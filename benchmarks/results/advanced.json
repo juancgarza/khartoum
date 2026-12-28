@@ -1,0 +1,26 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "FilterAdvCriteria",
+      "sha256": "bea6ef6e42514206ea1f56d3813878f719199241c4da300bbf8089c5d07072c8",
+      "cases": 123,
+      "lists": 4,
+      "matched": 123,
+      "reopened": 123,
+      "saved": 23,
+      "stable": true
+    },
+    {
+      "name": "FilterAdvCriteriaComplex",
+      "sha256": "6f1362dbe680bfc68dc8eb1423f49ee8ee9f4789122c515df92d31d1ca6b2079",
+      "cases": 216,
+      "lists": 8,
+      "matched": 216,
+      "reopened": 216,
+      "saved": 0,
+      "stable": true
+    }
+  ]
+}

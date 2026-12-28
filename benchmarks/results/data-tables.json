@@ -1,0 +1,28 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "able",
+      "sha256": "39504fd153352db127ab4c86535cb3a71932838cc5db7f7d164d65c967dfcbe6",
+      "formulas": 4,
+      "spills": 4,
+      "cases": 41,
+      "expectedErrors": 0,
+      "matched": 41,
+      "reopened": 41,
+      "stable": true
+    },
+    {
+      "name": "demy",
+      "sha256": "d20b2b14712098347b5fbbcf6bfd7707ef95896a928650927d7e36c605b6754a",
+      "formulas": 1,
+      "spills": 1,
+      "cases": 36,
+      "expectedErrors": 0,
+      "matched": 36,
+      "reopened": 36,
+      "stable": true
+    }
+  ]
+}

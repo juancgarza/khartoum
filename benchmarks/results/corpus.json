@@ -1,0 +1,356 @@
+{
+  "createdAt": "2026-12-28T20:26:26.622Z",
+  "archive": "49b73a94775fb489063f60ca1865e3a650079a79",
+  "manifest": "e4198c6e2629e4924260eb925408f7d5109a927a",
+  "indexSha256": "2ba1727b56446feb258012fbca2a88d55e14fa3a0fd4d3157b7ea6afefbad439",
+  "sources": {
+    "sb.tar.gz": "9cf7228b54f1edcdd4b372eb736774adf29cb4f804c9920229bac6c154833399",
+    "manifest.jsonl": "eabcfd528c3f587608b1c487c3e3f761df385465c2ee9ca344933456674466d5",
+    "excel-truth-skips.jsonl": "3364db690ee63db1dc7902e1cdc122622dcc75768a80f82cceeab1e098ed9aa5"
+  },
+  "build": {
+    "appSha256": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+    "wasmSha256": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+    "functions": 525
+  },
+  "clock": 46383.25,
+  "locale": "en-US",
+  "timeZone": "UTC",
+  "tools": {
+    "adapter": "a9f009b3a2ec3bb6f573d3af584517bf220ec020d60c812538cab7ac878ace46",
+    "prepare": "a06045f92fe71062404d5153774e2a6d7956656481dbdeb03d06f9dce97880fd",
+    "browserAdapter": "e56537d5a5b808fdcf565531f95a83d0cabb789fcb72e96d4e62119d3b5f6ba0"
+  },
+  "receipts": {
+    "replay": "0eb91a7e541744a7b6c829b36b9cb2f59d3fee3ea3f77e997c91a8f586f60e85",
+    "links": "bf9b01982957a6f2a9496692fb035af55c6240602b307e3af58786930d082a6b",
+    "issues": "f874c0dbd4925ff24d219769c0bac4313a22d7f5702234475d5391bdd36c1867",
+    "dates": "5f8bda850f843d0f3cbbef0ddfd7e9e4a4b6385fc03d6cd8484e8425e02bbbe7"
+  },
+  "inventory": {
+    "files": 5455,
+    "macro": 6,
+    "hashMatch": 5452,
+    "upstream": 5423,
+    "tabs": 7850,
+    "stored": 16978902,
+    "references": 1155446,
+    "missing": 69572,
+    "volatile": 39351,
+    "externalBooks": 502,
+    "externalValues": 542809,
+    "refreshErrors": 4615
+  },
+  "chromium": "141.0.7390.37",
+  "baseline": {
+    "files": 5455,
+    "withAnswers": 2716,
+    "allMatched": 2516,
+    "allExact": 2244,
+    "checked": 1155446,
+    "matched": 941272,
+    "exact": 930161,
+    "unavailable": 15,
+    "untested": 0,
+    "savedErrors": 31043,
+    "sameErrors": 30285,
+    "newErrors": 205359,
+    "errorsToValues": 72,
+    "load": 5455,
+    "calculated": 5455,
+    "saved": 5455,
+    "reopened": 5455,
+    "failures": 0,
+    "withWarnings": 366,
+    "strata": {
+      "independent": {
+        "files": 5049,
+        "withAnswers": 2439,
+        "allMatched": 2338,
+        "allExact": 2091,
+        "checked": 483294,
+        "matched": 481280,
+        "exact": 470929,
+        "unavailable": 2,
+        "untested": 0,
+        "savedErrors": 3322,
+        "sameErrors": 3235,
+        "newErrors": 35,
+        "errorsToValues": 13
+      },
+      "external": {
+        "files": 238,
+        "withAnswers": 189,
+        "allMatched": 131,
+        "allExact": 106,
+        "checked": 336562,
+        "matched": 125519,
+        "exact": 124759,
+        "unavailable": 0,
+        "untested": 0,
+        "savedErrors": 13763,
+        "sameErrors": 13211,
+        "newErrors": 205276,
+        "errorsToValues": 0
+      },
+      "volatile": {
+        "files": 138,
+        "withAnswers": 70,
+        "allMatched": 40,
+        "allExact": 40,
+        "checked": 9661,
+        "matched": 8733,
+        "exact": 8733,
+        "unavailable": 13,
+        "untested": 0,
+        "savedErrors": 740,
+        "sameErrors": 621,
+        "newErrors": 48,
+        "errorsToValues": 59
+      },
+      "both": {
+        "files": 30,
+        "withAnswers": 18,
+        "allMatched": 7,
+        "allExact": 7,
+        "checked": 325929,
+        "matched": 325740,
+        "exact": 325740,
+        "unavailable": 0,
+        "untested": 0,
+        "savedErrors": 13218,
+        "sameErrors": 13218,
+        "newErrors": 0,
+        "errorsToValues": 0
+      }
+    },
+    "common": {
+      "files": 5423,
+      "withAnswers": 2713,
+      "allMatched": 2516,
+      "allExact": 2244,
+      "checked": 1150526,
+      "matched": 936600,
+      "exact": 925504,
+      "unavailable": 15,
+      "untested": 0,
+      "savedErrors": 27326,
+      "sameErrors": 26568,
+      "newErrors": 205143,
+      "errorsToValues": 72
+    },
+    "spillEvidence": {
+      "files": 3,
+      "checked": 63,
+      "matched": 63,
+      "edge": 63
+    },
+    "roundtrip": {
+      "files": 5455,
+      "stable": 5455,
+      "formulas": 1264354,
+      "strict": 5455,
+      "retained": 1264354,
+      "changed": 0,
+      "newFormulas": 0,
+      "results": 9609742,
+      "same": 9609742,
+      "exact": 9609742,
+      "added": 0,
+      "shapes": 0,
+      "tabs": 0
+    }
+  },
+  "links": {
+    "files": 268,
+    "failures": 0,
+    "unchanged": 268,
+    "blocked": 2,
+    "blockedBy": {
+      "calculation": 2
+    },
+    "withInputs": 116,
+    "inventoried": 268,
+    "withVisibleLinks": 83,
+    "withPreview": 58,
+    "gained": 36,
+    "equal": 12,
+    "fewer": 7,
+    "lost": 13,
+    "mixedGains": 6,
+    "fullyMatched": 36,
+    "unresolvedWorkbooks": 29,
+    "unknownCoverage": 30,
+    "withMissingEntries": 20,
+    "withRefreshErrors": 9,
+    "linked": 379359,
+    "excluded": 37,
+    "sources": 287,
+    "unavailable": 17,
+    "values": 266065,
+    "rewritten": 379305,
+    "unresolved": 72,
+    "missingPoints": 66,
+    "effects": {
+      "changed": 224992,
+      "downstream": 58822,
+      "clearedErrors": 223458,
+      "newErrors": 0
+    },
+    "matches": {
+      "files": 55,
+      "checked": 445018,
+      "before": 238702,
+      "after": 425694,
+      "improved": 205267,
+      "regressed": 18275,
+      "changedMismatches": 19206,
+      "savedErrorsToValues": 18827
+    }
+  },
+  "issues": {
+    "files": 5455,
+    "failures": 0,
+    "unchanged": 5455,
+    "investigation": {
+      "status": {
+        "complete": 5427,
+        "limited": 28,
+        "blocked": 0
+      },
+      "leads": {
+        "none": 4890,
+        "errors": 279,
+        "saved": 165,
+        "input": 24,
+        "saved_input": 7,
+        "loop": 17,
+        "spill": 3,
+        "links": 70,
+        "dates": 0
+      },
+      "actions": {
+        "errors": 5455,
+        "error_path": 360,
+        "spill": 3,
+        "links": 5455,
+        "excel": 2764,
+        "differences": 282,
+        "saved_path": 282,
+        "dates": 0
+      },
+      "steps": 14601,
+      "unavailable": 0,
+      "noLeadComplete": 4890
+    },
+    "errors": {
+      "empty": 0,
+      "tested": 5455,
+      "target": 232276,
+      "affected": 360,
+      "partial": 24,
+      "withLeads": 24,
+      "withLinks": 123,
+      "grouped": 289,
+      "refused": {
+        "unstable": 0,
+        "capacity": 0,
+        "other": 0
+      },
+      "checked": 8223157,
+      "issues": 232116,
+      "groups": 2450,
+      "starts": 70102,
+      "cycles": 64,
+      "shared": 37899,
+      "links": 7594742,
+      "leads": 123,
+      "routes": 3044,
+      "hops": 1449,
+      "clipped": 24,
+      "members": 1835
+    },
+    "saved": {
+      "empty": 2691,
+      "tested": 2764,
+      "target": 218013,
+      "affected": 282,
+      "partial": 10,
+      "withLeads": 0,
+      "withLinks": 104,
+      "grouped": 180,
+      "refused": {
+        "unstable": 0,
+        "capacity": 0,
+        "other": 0
+      },
+      "checked": 1110050,
+      "issues": 218001,
+      "groups": 2341,
+      "starts": 57000,
+      "cycles": 12,
+      "shared": 35924,
+      "links": 7476701,
+      "leads": 0,
+      "routes": 2372,
+      "hops": 1022,
+      "clipped": 16,
+      "members": 1333
+    }
+  },
+  "dates": {
+    "files": 101,
+    "failures": 0,
+    "unchanged": 101,
+    "blocked": 0,
+    "blockedBy": {},
+    "checked": 13492,
+    "matched": 11543,
+    "reasons": {
+      "no_gain": 73,
+      "suggested": 27,
+      "regression": 1
+    },
+    "choices": {
+      "MDY / es": 6,
+      "DMY / en": 18,
+      "MDY / sv": 3
+    },
+    "investigation": {
+      "status": {
+        "complete": 97,
+        "limited": 4,
+        "blocked": 0
+      },
+      "leads": {
+        "none": 2,
+        "errors": 35,
+        "saved": 41,
+        "input": 0,
+        "saved_input": 2,
+        "loop": 6,
+        "spill": 3,
+        "links": 0,
+        "dates": 12
+      },
+      "actions": {
+        "errors": 101,
+        "error_path": 41,
+        "spill": 3,
+        "links": 101,
+        "excel": 101,
+        "differences": 96,
+        "saved_path": 96,
+        "dates": 21
+      },
+      "steps": 560,
+      "unavailable": 0,
+      "noLeadComplete": 2,
+      "tried": 21,
+      "suggested": 12
+    },
+    "suggested": 27,
+    "improved": 1150,
+    "fullyMatched": 23
+  }
+}

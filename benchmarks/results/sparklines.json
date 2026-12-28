@@ -1,0 +1,33 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "demy0",
+      "sha256": "86b18ec6545406789cd159eae0f2f9530d24163a5a62838653ef0b49969c4729",
+      "cases": 3,
+      "groups": 3,
+      "matched": 3,
+      "reopened": 3,
+      "stable": true
+    },
+    {
+      "name": "insider0",
+      "sha256": "2e6b56376dfeb00c868a2bd0fea3977ae4e0e3a67c185d244f201f5e0492d66d",
+      "cases": 28,
+      "groups": 11,
+      "matched": 28,
+      "reopened": 28,
+      "stable": true
+    },
+    {
+      "name": "hub0",
+      "sha256": "3d4a479c87f7260dc00dcd44b7c4ba2d92683aec5863c0a74b9763304adcb7dd",
+      "cases": 33,
+      "groups": 4,
+      "matched": 33,
+      "reopened": 33,
+      "stable": true
+    }
+  ]
+}

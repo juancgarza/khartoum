@@ -1,0 +1,87 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "59106",
+      "sha256": "e89fb8a826a64aefd457b225d8fe875d26ecc5c08f979707cc7d7b92b4cac80d",
+      "cases": 1,
+      "matched": 1,
+      "numbers": 1,
+      "displayed": 1,
+      "stable": true
+    },
+    {
+      "name": "DateFormatNumberTests",
+      "sha256": "7e6063730fe424d81f40929e6a2d5edbfad326f7c3ce120fcc063421be7f2de5",
+      "cases": 10,
+      "matched": 10,
+      "numbers": 10,
+      "displayed": 10,
+      "stable": true
+    },
+    {
+      "name": "DateFormatTests",
+      "sha256": "16445dc0deba00671ee4315015a970d415ce9886da59c974532d946e99276c66",
+      "cases": 45,
+      "matched": 45,
+      "numbers": 45,
+      "displayed": 45,
+      "stable": true
+    },
+    {
+      "name": "ElapsedFormatTests",
+      "sha256": "c3e574f098855b4d28e618353337c10941fc01d8e6c320c46a79731d5425c7ca",
+      "cases": 50,
+      "matched": 50,
+      "numbers": 50,
+      "displayed": 50,
+      "stable": true
+    },
+    {
+      "name": "FormatChoiceTests",
+      "sha256": "c8a86eedc7da9b9f421210cd42bb1164df4d068f39c1b10768f8e780f4f58852",
+      "cases": 24,
+      "matched": 24,
+      "numbers": 24,
+      "displayed": 24,
+      "stable": true
+    },
+    {
+      "name": "FormatConditionTests",
+      "sha256": "96afa10c8f1f633fc2eaebf21a0883c96a8be2cc5f38fc8c2e826b5d9c140d4f",
+      "cases": 33,
+      "matched": 33,
+      "numbers": 33,
+      "displayed": 33,
+      "stable": true
+    },
+    {
+      "name": "GeneralFormatTests",
+      "sha256": "607ff06ff0295d0920d81b27e09b91e86301b9f3862d1d22b093f8f8c5a4de28",
+      "cases": 70,
+      "matched": 70,
+      "numbers": 67,
+      "displayed": 67,
+      "stable": true
+    },
+    {
+      "name": "NumberFormatApproxTests",
+      "sha256": "0ed1e83006006bde250044e4f776238b11baea158ef27cd4b95be2363b98004a",
+      "cases": 248,
+      "matched": 248,
+      "numbers": 248,
+      "displayed": 248,
+      "stable": true
+    },
+    {
+      "name": "NumberFormatTests",
+      "sha256": "a11d437ee538abe36d630a4795dd30d5823a68dce02a404a45e085dd49c4435d",
+      "cases": 325,
+      "matched": 325,
+      "numbers": 325,
+      "displayed": 325,
+      "stable": true
+    }
+  ]
+}

@@ -1,0 +1,128 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "Reports",
+      "sha256": "15a675563169570d1e36d72a1ce02592dbebbb066f01c3b0a81d9bc8e0fb5b03",
+      "definitions": 6,
+      "plans": 6,
+      "outputs": 11553,
+      "tables": 6,
+      "cases": 11553,
+      "matched": 11553,
+      "reopened": 11553,
+      "moved": 0,
+      "movedRows": 0,
+      "native": 6,
+      "nativeTables": 6,
+      "nativeMatches": 11553,
+      "stable": true,
+      "inputs": [
+        "c06f9b7a5a16ac256c874ef0fcbbffa40506fcad2ead03ec52744d6436d10063"
+      ]
+    },
+    {
+      "name": "Chapter06",
+      "sha256": "89c93ce4d452be61208f22af601d0e6f18e13fa3781eb0eca038b87ec3400ed7",
+      "definitions": 1,
+      "plans": 1,
+      "outputs": 9597,
+      "tables": 1,
+      "cases": 9597,
+      "matched": 9597,
+      "reopened": 9597,
+      "moved": 0,
+      "movedRows": 0,
+      "native": 1,
+      "nativeTables": 1,
+      "nativeMatches": 9597,
+      "stable": true,
+      "inputs": [
+        "a51272252449a7a6cfc2157b10902ad5c3d5bfd0a47996f3c0a3083c173bff50"
+      ]
+    },
+    {
+      "name": "Chapter10",
+      "sha256": "d9fa3fac4f4667d0c96c6ba6a51fe671d83c885a13071ad1664c30d5f33dc94d",
+      "definitions": 6,
+      "plans": 6,
+      "outputs": 11553,
+      "tables": 6,
+      "cases": 11553,
+      "matched": 11553,
+      "reopened": 11553,
+      "moved": 0,
+      "movedRows": 0,
+      "native": 6,
+      "nativeTables": 6,
+      "nativeMatches": 11553,
+      "stable": true,
+      "inputs": [
+        "15a675563169570d1e36d72a1ce02592dbebbb066f01c3b0a81d9bc8e0fb5b03"
+      ]
+    },
+    {
+      "name": "Parameters",
+      "sha256": "3ca83d3d5394e507e4317b78cbb4a3838a4e61a8d5678c2069232edd38bff058",
+      "definitions": 12,
+      "plans": 6,
+      "outputs": 14746,
+      "tables": 6,
+      "cases": 14746,
+      "matched": 14746,
+      "reopened": 14746,
+      "moved": 0,
+      "movedRows": 0,
+      "native": 6,
+      "nativeTables": 6,
+      "nativeMatches": 14746,
+      "stable": true,
+      "inputs": [
+        "c06f9b7a5a16ac256c874ef0fcbbffa40506fcad2ead03ec52744d6436d10063"
+      ]
+    },
+    {
+      "name": "HallOfFame",
+      "sha256": "a516397671dbf68bf4418ea55e6c8263a149bc50fc871d45cdcab6b4ecd5a6c9",
+      "definitions": 3,
+      "plans": 3,
+      "outputs": 75438,
+      "tables": 1,
+      "cases": 37719,
+      "matched": 37719,
+      "reopened": 37719,
+      "moved": 0,
+      "movedRows": 0,
+      "native": 3,
+      "nativeTables": 1,
+      "nativeMatches": 37719,
+      "stable": true,
+      "inputs": [
+        "679dcec64d6f277a5514c6d69c814e1e532d0d13e7f6606a06610aea5e31f21e",
+        "cdc3d0d2e204d9307dfaba9860a82936c53309a42cd3cc81804aac491d3f824a"
+      ]
+    },
+    {
+      "name": "Oscars",
+      "sha256": "b1c2c61b6558be831c5863013282641b3d65975973c300b10b44ecdab39f7b06",
+      "definitions": 3,
+      "plans": 3,
+      "outputs": 88464,
+      "tables": 2,
+      "cases": 44232,
+      "matched": 44232,
+      "reopened": 44232,
+      "moved": 0,
+      "movedRows": 0,
+      "native": 3,
+      "nativeTables": 2,
+      "nativeMatches": 44232,
+      "stable": true,
+      "inputs": [
+        "e75723c32f5b7e50af965aeb4d6d9fc98412afedb1d3247c80b94f2359fffdc9",
+        "8e2edecfaecf16ea8bc8ca08d55abba8b547b69b4d1a2234c1950c090b20dc43"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "bar0",
+      "sha256": "52020fb830d91cb9487531d3a382faea9689ad134653954e022c0f03dc059d98",
+      "cases": 16,
+      "matched": 16,
+      "reopened": 16,
+      "numbers": 96,
+      "stable": true
+    },
+    {
+      "name": "icon0",
+      "sha256": "a0b601793e31684c86c4c0209228b08561e8fce8179fa367dea0c94ee0885edc",
+      "cases": 12,
+      "matched": 12,
+      "reopened": 12,
+      "numbers": 87,
+      "stable": true
+    },
+    {
+      "name": "scale0",
+      "sha256": "d2eb40397e139b27e0958dab4c873b13cce3f989011e969e36dfed40ead71e6a",
+      "cases": 9,
+      "matched": 9,
+      "reopened": 9,
+      "numbers": 434,
+      "stable": true
+    },
+    {
+      "name": "demy0",
+      "sha256": "50cab2c336d881c2b7fe3e331aaef24b20da93f8de8176e34f403ecac8f83b1a",
+      "cases": 28,
+      "matched": 28,
+      "reopened": 28,
+      "numbers": 243,
+      "stable": true
+    },
+    {
+      "name": "demybar0",
+      "sha256": "ff17b19d24b19930b529896644514f87a9e7f485355ebc676834d8a2283a17df",
+      "cases": 7,
+      "matched": 7,
+      "reopened": 7,
+      "numbers": 84,
+      "stable": true
+    }
+  ]
+}

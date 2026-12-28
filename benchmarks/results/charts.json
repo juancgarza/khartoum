@@ -1,0 +1,318 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "test3DAreaChartZAxis",
+      "sha256": "3f40dc9e8f0a91c65e6b07c662fe06a6d68d639d5dc3051bda8fef46b15ceb2a",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 0,
+      "standard": 1,
+      "fallback": 0,
+      "types": [
+        "area3D"
+      ],
+      "points": 6,
+      "stable": true
+    },
+    {
+      "name": "SimpleHistogram",
+      "sha256": "dfe40e742cf92aad408273d17bb0733e1571c309678ec3a3148e10e45a946e56",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "histogram"
+      ],
+      "points": 5,
+      "stable": true
+    },
+    {
+      "name": "box-whisker-gapwidth",
+      "sha256": "e128108b5957cd17f1d6f3a5bfdf4e4e83e3cb70095b19604487b9197248273f",
+      "cases": 2,
+      "matched": 2,
+      "restored": 2,
+      "chartParts": 2,
+      "standard": 0,
+      "fallback": 2,
+      "types": [
+        "boxWhisker",
+        "boxWhisker"
+      ],
+      "points": 36,
+      "stable": true
+    },
+    {
+      "name": "boxWhisker",
+      "sha256": "7c725dda9da6f571ea58824f603bf6eff7bc6c49d122ac4322cc0d6129fa7f92",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "boxWhisker"
+      ],
+      "points": 27,
+      "stable": true
+    },
+    {
+      "name": "color_funnel",
+      "sha256": "146266cbba8dd47199b8d0119b8d5b6dcc0a6b761c20cc4f47932c43cb971c1a",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "funnel"
+      ],
+      "points": 8,
+      "stable": true
+    },
+    {
+      "name": "funnel-label-options",
+      "sha256": "479745fef9364b3755c37fdb13b7f75a0dd3f22390f4a29b9af9a4afcf2e71d3",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "funnel"
+      ],
+      "points": 12,
+      "stable": true
+    },
+    {
+      "name": "funnel1",
+      "sha256": "d3dbb6c78a650d51d2d42e1c1daed23e84be58d0193134e51898a5485e38adf5",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "funnel"
+      ],
+      "points": 6,
+      "stable": true
+    },
+    {
+      "name": "pareto-gapwidth",
+      "sha256": "9835a85a0003b0e74a1c1c2a6044a1297c9695c33ecc09f2edac4daf1be767d4",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "pareto"
+      ],
+      "points": 12,
+      "stable": true
+    },
+    {
+      "name": "paretoLine",
+      "sha256": "46f96c30f6de3a0bcd8a990d950854bc696aec5a7d2c1c4d051836b4f9c733ac",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "pareto"
+      ],
+      "points": 10,
+      "stable": true
+    },
+    {
+      "name": "paretoline-test",
+      "sha256": "844e01282580ebf1ad68056c0e9ac4218261fccf00db0aa877c4ec52fb07b741",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "pareto"
+      ],
+      "points": 10,
+      "stable": true
+    },
+    {
+      "name": "sunburst",
+      "sha256": "8baf66751b6afa7b28f7e9fbc35ea5d9f7ce39d33c8840d9a67cf21a92dadfa4",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "sunburst"
+      ],
+      "points": 11,
+      "stable": true
+    },
+    {
+      "name": "tdf163727_histogram_roundtrip_multi_chart",
+      "sha256": "204111ed368f1f3922705c0a8c1176069ccaa888e9324b52e1608d5be6a4c309",
+      "cases": 3,
+      "matched": 3,
+      "restored": 3,
+      "chartParts": 3,
+      "standard": 0,
+      "fallback": 3,
+      "types": [
+        "histogram",
+        "histogram",
+        "histogram"
+      ],
+      "points": 17,
+      "stable": true
+    },
+    {
+      "name": "tdf163727_histogram_underflow_overflow",
+      "sha256": "eae06f9cf985eb1c3e6bc70fbc1aef1fc4d012ec6a3de0f9a272c310d0a393c3",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "histogram"
+      ],
+      "points": 5,
+      "stable": true
+    },
+    {
+      "name": "treemap",
+      "sha256": "2f08a53fb19ddd8468ec5b52d8428503f0ede06dfb9afc3c4cd02d7cfe2be3eb",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "treemap"
+      ],
+      "points": 11,
+      "stable": true
+    },
+    {
+      "name": "waterfall",
+      "sha256": "f23626e52b75c7e57a6b3a6c69361bdacdbf2648a77c198963daacc4cba2e660",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "waterfall"
+      ],
+      "points": 12,
+      "stable": true
+    },
+    {
+      "name": "waterfall2",
+      "sha256": "33a8b7b438870cdfe4296c34d2c6af7780ff7fa70f3502f86ce51cb0b54fa851",
+      "cases": 1,
+      "matched": 1,
+      "restored": 1,
+      "chartParts": 1,
+      "standard": 0,
+      "fallback": 1,
+      "types": [
+        "waterfall"
+      ],
+      "points": 16,
+      "stable": true
+    },
+    {
+      "name": "Excel_Charts",
+      "sha256": "8d19b02aa06e84e42cee976aa81cd7051e09aedde810bf820f97a833aa0960bf",
+      "cases": 12,
+      "matched": 12,
+      "restored": 12,
+      "chartParts": 2,
+      "standard": 10,
+      "fallback": 2,
+      "types": [
+        "area3D",
+        "bubble",
+        "bubble",
+        "column",
+        "column",
+        "doughnut",
+        "line",
+        "line3D",
+        "pareto",
+        "pie",
+        "scatter",
+        "waterfall"
+      ],
+      "points": 180,
+      "stable": true
+    },
+    {
+      "name": "flint-excel-gallery",
+      "sha256": "31e457842b685df257f90825fc42d086d2756244875791e9c842144817099aef",
+      "cases": 29,
+      "matched": 29,
+      "restored": 29,
+      "chartParts": 4,
+      "standard": 25,
+      "fallback": 4,
+      "types": [
+        "area",
+        "bar",
+        "bar",
+        "bar",
+        "boxWhisker",
+        "bubble",
+        "column",
+        "column",
+        "column",
+        "column",
+        "column",
+        "column",
+        "doughnut",
+        "funnel",
+        "line",
+        "line",
+        "line",
+        "line",
+        "line",
+        "pie",
+        "radar",
+        "scatter",
+        "scatter",
+        "stack",
+        "stackedArea",
+        "stackedBar",
+        "stock",
+        "sunburst",
+        "treemap"
+      ],
+      "points": 1936,
+      "stable": true
+    }
+  ]
+}

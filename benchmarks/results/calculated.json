@@ -1,0 +1,137 @@
+{
+  "app": "056a9a825fe11b16fa78f5337c381a8b36c52ae6d0aedc9540d554e90c0afafd",
+  "wasm": "0b9d3bef09f9cedd69d296fb454381a1f5cc118174eec9cfe48f9ccdfc87bcef",
+  "results": [
+    {
+      "name": "calculatedfieldexamples",
+      "sha256": "3f9460d839071423c304d4309f6334d12862edd1e4d5c675b83d056280e77395",
+      "reports": 2,
+      "cases": 340,
+      "layouts": {
+        "compact": 2,
+        "outline": 0,
+        "tabular": 0,
+        "cells": 340,
+        "matched": 340
+      },
+      "modes": [
+        "normal"
+      ],
+      "asSaved": 340,
+      "empty": 0,
+      "expectedErrors": 0,
+      "calculated": 136,
+      "matched": 340,
+      "reopened": 340,
+      "stable": true
+    },
+    {
+      "name": "calculatedfieldsamples",
+      "sha256": "ae6d0d249f796f4d3141c12c401e195eb641f496fce8abe9595270071c23eb32",
+      "reports": 7,
+      "cases": 280,
+      "layouts": {
+        "compact": 3,
+        "outline": 1,
+        "tabular": 0,
+        "cells": 226,
+        "matched": 226
+      },
+      "modes": [
+        "normal"
+      ],
+      "asSaved": 280,
+      "empty": 0,
+      "expectedErrors": 6,
+      "calculated": 122,
+      "matched": 280,
+      "reopened": 280,
+      "stable": true
+    },
+    {
+      "name": "pivotcustomcalcs",
+      "sha256": "989afdeb103f72f10c14fd29ac875183df5a00c2f073701ba3beb3d4d13d28d9",
+      "reports": 20,
+      "cases": 535,
+      "layouts": {
+        "compact": 0,
+        "outline": 2,
+        "tabular": 2,
+        "cells": 202,
+        "matched": 202
+      },
+      "modes": [
+        "difference",
+        "index",
+        "normal",
+        "percent",
+        "percentDiff",
+        "percentOfCol",
+        "percentOfParent",
+        "percentOfParentCol",
+        "percentOfParentRow",
+        "percentOfRow",
+        "percentOfRunningTotal",
+        "percentOfTotal",
+        "rankDescending",
+        "runTotal"
+      ],
+      "asSaved": 535,
+      "empty": 39,
+      "expectedErrors": 0,
+      "calculated": 0,
+      "matched": 535,
+      "reopened": 535,
+      "stable": true
+    },
+    {
+      "name": "foodsalespivotcalcs",
+      "sha256": "bfc5c767dfebe64faec17a47711879583292d0736abe8774608f68d447da2b42",
+      "reports": 1,
+      "cases": 36,
+      "layouts": {
+        "compact": 0,
+        "outline": 0,
+        "tabular": 0,
+        "cells": 0,
+        "matched": 0
+      },
+      "modes": [
+        "normal",
+        "rankDescending"
+      ],
+      "asSaved": 32,
+      "empty": 1,
+      "expectedErrors": 0,
+      "calculated": 0,
+      "matched": 36,
+      "reopened": 36,
+      "stable": true
+    },
+    {
+      "name": "pivottableshowdiff",
+      "sha256": "d48e2e76a7276ea067731fc31b39c22e18fd8e1d6e363365dae9fc4d22f6ee49",
+      "reports": 18,
+      "cases": 392,
+      "layouts": {
+        "compact": 0,
+        "outline": 3,
+        "tabular": 0,
+        "cells": 36,
+        "matched": 36
+      },
+      "modes": [
+        "difference",
+        "normal",
+        "percentDiff"
+      ],
+      "asSaved": 392,
+      "empty": 98,
+      "expectedErrors": 2,
+      "calculated": 0,
+      "matched": 392,
+      "reopened": 392,
+      "stable": true
+    }
+  ]
+}
