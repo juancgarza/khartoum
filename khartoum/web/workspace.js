@@ -60,6 +60,7 @@ function sheetCommands(go){
     ["Evaluate formula","Play",()=>evaluationPanel(),"Formulas"],
     ["Add formula lab","FlaskConical",formulaLab,"Formulas"],
     ["Example gallery","BookOpen",exampleGallery,"File"],
+    ["Guided examples","BookOpenText",guidedExamples,"File"],
     ["Open Steeplechase example","ChartNoAxesCombined",openSteeplechase,"File"],
     ["Open Box Office example","TableProperties",openBoxOffice,"File"],
     ["Open Tack Room example","ChartColumn",openTackRoom,"File"],

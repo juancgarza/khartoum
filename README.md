@@ -5,6 +5,8 @@
 | Start here | What opens |
 |---|---|
 | [Live worksheet](https://khartoum.jcgarzar.workers.dev/) | Open the React app on Cloudflare. Try **Review → Tool session… → Start local session** and enter `/overview`. Your workbook stays in this browser. |
+| [Investigate 13 errors](https://khartoum.jcgarzar.workers.dev/?try=investigate) | Compare three possible exchange rates with a cashier’s receipt. Review one edit and undo it. |
+| [Explain a one-cent difference](https://khartoum.jcgarzar.workers.dev/?try=precision) | Compare ticket fees under two precision settings. Select **Guide** to explore all 13 walkthroughs. |
 | [Watch the film and explore 400 workbooks](https://khartoum.jcgarzar.workers.dev/benchmarks/) | Compare Khartoum, LibreOffice Calc and HyperFormula. Download the data or follow a case from the film. |
 | [Khartoum.html](khartoum/Khartoum.html) | The offline workbook. Save the file and open it in a modern browser. Includes formulas, macros and embedded SQLite. |
 | [What’s blocking the seating list?](khartoum/docs/agent.md#inspect-a-spill) | Follow a `#SPILL!` error in [Standby](khartoum/examples/Standby.xlsx). Preview a new location, check $432 and keep the original stubs. |

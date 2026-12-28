@@ -1,6 +1,7 @@
 // Exercise the production bytes with a plain file host at two possible mount
 // points. Any unexpected request (including calls to a local Vault) fails.
 import {chromium} from "playwright-core";
+import {exerciseGuides} from "./test-guides.mjs";
 import {createServer} from "vite";
 import assert from "node:assert/strict";
 import {readFile,mkdtemp,rm} from "node:fs/promises";
@@ -180,11 +181,13 @@ try{
       await withCloudflare(target,temp,async url=>{
         await exercise(url,{target});
         await exercise(url,{target,mobile:true});
+        if(target==="Workers")await exerciseGuides(browser,url,true);
       });
     }
   }else{
     await exercise(origin+"/");
     await exercise(origin+"/budget/khartoum/",{mobile:true});
+    await exerciseGuides(browser,origin+"/budget/khartoum/");
   }
   if(!cloudflare&&!process.env.STATIC_ONLY){
     const server=await createServer({server:{host:"127.0.0.1",port:0,open:false},logLevel:"error"});

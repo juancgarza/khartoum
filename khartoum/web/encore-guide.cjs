@@ -43,7 +43,10 @@ async({p,run,assert,press,menu,file,go})=>{
     await desk.getByRole('checkbox',{name:/Allow formula access/}).check();await click('Explain change');
     await button('Ticket price').waitFor({timeout:30000});
     await click('Paid seats');assert.equal(await desk.locator('.ch-restore b').innerText(),'$900.00');
-    await click('New comparison');await click('Back to Ask');assert.equal(await ask.inputValue(),'¿Por qué cambió E5?');
+    await click('New comparison');
+    assert.equal(await desk.getByRole('checkbox',{name:/Allow formula access/}).isChecked(),false);
+    await button('Use earlier Encore').waitFor();
+    await click('Back to Ask');assert.equal(await ask.inputValue(),'¿Por qué cambió E5?');
     assert.deepEqual(traffic,[]);
   }finally{fs.rmSync(folder,{recursive:true,force:true})}
 });

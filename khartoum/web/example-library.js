@@ -1,5 +1,5 @@
 "use strict";
-// Read only the four known workbooks listed in pack.cjs. Each open gets a
+// Read only the known workbooks listed in pack.cjs. Each open gets a
 // new copy, independent of the current workbook, its macros and local saves.
 const galleryBooks=EXAMPLE_PAYLOADS;
 function galleryFile(name){

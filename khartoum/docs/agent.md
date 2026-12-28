@@ -2,6 +2,25 @@
 
 Open [Khartoum.html](../Khartoum.html) and choose **Review → Agent workbench…**. You can check a workbook, trace a formula, compare inputs and review a proposed change entirely offline. To start with a sample, click the workbook name and open the **Example gallery**.
 
+## Try an example in your browser
+
+Choose **Guided examples…** from the workbook menu or press **F1** and type `Guided examples`. The examples use fictional records. Each hosted link opens a separate local library for that guide. A reload resumes your saved copy. Select **Guide → Restart** to begin a new copy, or **Guide → Main worksheet** to return to your normal library. A shared link carries just the example name. People who open it see their own copies.
+
+| Try it | What to check |
+|---|---|
+| [Investigate](https://khartoum.jcgarzar.workers.dev/?try=investigate) | Investigate 13 errors and compare three possible exchange rates with a receipt. |
+| [Trace issues](https://khartoum.jcgarzar.workers.dev/?try=issues) | Trace each formula back to the same input. |
+| [Ask](https://khartoum.jcgarzar.workers.dev/?try=ask) | Check a ticket sale and ask a follow-up. |
+| [Missing files](https://khartoum.jcgarzar.workers.dev/?try=sources) | Inspect saved values from two unavailable workbooks. |
+| [Precision](https://khartoum.jcgarzar.workers.dev/?try=precision) and [rounding](https://khartoum.jcgarzar.workers.dev/?try=rounding) | Find the missing penny and test how fees are rounded. |
+| [Spilled arrays](https://khartoum.jcgarzar.workers.dev/?try=spills) | Seat 18 guests while keeping the ticket stubs. |
+| [Delivery](https://khartoum.jcgarzar.workers.dev/?try=nightfall) | Work back from a deadline. |
+| [Changed result](https://khartoum.jcgarzar.workers.dev/?try=encore), [range](https://khartoum.jcgarzar.workers.dev/?try=range) and [history](https://khartoum.jcgarzar.workers.dev/?try=history) | Investigate a theater settlement at three levels of detail. |
+| [Target](https://khartoum.jcgarzar.workers.dev/?try=target) | Check how many inputs must change to reach a target. |
+| [Orders](https://khartoum.jcgarzar.workers.dev/?try=changes) | Match receipts across two versions after the rows moved. |
+
+The link cannot grant access or run a command. You choose when to inspect formulas and approve a change. In the offline app, the same menu opens each example as a new workbook. Use **Undo** immediately to return or reopen the previous file from **Local workbooks…**.
+
 ## Ask Khartoum
 
 Open **Khartoum-Ask.html** from the agent ZIP. In a regular worksheet open [Matinee](../examples/Matinee.xlsx), select `Orders!E3` and choose **Review → Ask Khartoum… → Try the receipt walkthrough**. Use **Ask** for each of the three prepared questions.

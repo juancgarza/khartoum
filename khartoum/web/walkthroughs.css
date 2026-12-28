@@ -1,0 +1,38 @@
+.panel.walkthroughs{width:min(815px,96vw);padding:22px}
+.walkthroughs section{display:flex;flex-direction:column;min-height:0;gap:12px;overflow:auto;margin:14px 0}
+.guide-hint{color:var(--muted);font-size:14px;line-height:1.45;margin:0}
+.guide-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;overflow:auto;overscroll-behavior:contain;
+  padding:3px 8px 3px 3px;max-height:min(540px,59vh);scroll-padding:5px}
+.guide-option{min-width:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:start;gap:5px;height:auto;
+  border:1px solid var(--line);border-radius:7px;padding:14px 16px;white-space:normal;text-align:left;
+  background:var(--panel);color:var(--strong);text-decoration:none;line-height:1.35}
+.guide-option:hover,.guide-option:focus-visible,.guide-option[aria-current]{background:var(--active);border-color:var(--accent)}
+.guide-label{color:var(--accent);font-size:11px;font-weight:600;letter-spacing:.9px;text-transform:uppercase}
+.guide-option strong{font-size:16px;letter-spacing:-.2px;font-weight:600}
+.guide-detail{font-size:13px;font-weight:400;color:var(--muted)}
+.guide-restart,.guide-home{align-self:flex-start;color:var(--accent);font-size:14px}
+.guide-restart,.guide-badge{background:var(--active);color:var(--accent);gap:6px;font-weight:550}
+.guide-restart{min-height:32px;height:auto;white-space:normal;text-align:left;padding:6px 10px}
+.guide-home{align-self:center;text-decoration:underline;text-underline-offset:3px}
+.walkthroughs form{display:flex;flex-direction:column;min-height:0;max-height:calc(92dvh - 46px)}
+.walkthroughs .guide-cards{min-height:90px;flex:1 1 auto}
+.guide-cards .guide-option[hidden]{display:none}
+.guide-filters{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.guide-filters button{padding:6px 12px;color:var(--muted);font-size:13px;min-height:32px}
+.guide-filters [aria-pressed=true]{background:var(--active);color:var(--accent)}
+@media(max-width:660px){
+  .panel.walkthroughs{padding:14px}
+  .guide-cards{grid-template-columns:1fr;padding-right:3px;max-height:55dvh}
+  .guide-option{padding:12px 14px}
+  header .guide-badge{padding:5px;gap:0;font-size:0}
+  .walkthroughs form{max-height:calc(92dvh - 30px)}
+  .guide-filters{gap:2px}.guide-filters button{font-size:12px;padding:4px 8px}
+}
+@media(max-height:510px){
+  .walkthroughs section{margin:4px 0;gap:4px}
+  .walkthroughs .guide-cards{max-height:none}
+  .panel.walkthroughs{padding:10px 14px}
+  .walkthroughs form{max-height:calc(92dvh - 22px)}
+  .walkthroughs .guide-hint{display:none}
+  .guide-cards .guide-option{gap:3px;padding:10px}
+}

@@ -190,7 +190,9 @@ function changeResults(ctx,state,guard){
   pair.title=data.earlier+' → '+data.current+(data.resultType?' days':'');
   summary.append(element('h3','',title),group(jump(data.address),pair));
   const reset=action('New comparison',()=>{
-    ctx.draft.changedResult={address:state.address};mode('changes');
+    // Keep the route back to the question, but drop the earlier file,
+    // grants, results and target before accepting another comparison.
+    ctx.draft.changedResult={address:state.address,fromAsk:state.fromAsk};mode('changes');
   },'outline','ListRestart');
   if(data.resultType){
     lead.classList.add('ch-calendar-lead');

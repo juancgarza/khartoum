@@ -152,9 +152,9 @@ function restoreRecord(record,initial=false){
 function initialBook(){
   let stored;
   try{stored=localStorage.getItem(key)}catch{}
-  if(!stored&&!originalSnapshot)return null;
+  if(!stored&&!originalSnapshot&&!currentGuide)return null;
   try{
-    if(!stored)return {initial:validateWorkbook(decodeBook(snapshotWorkbook())),legacy:true};
+    if(!stored)return {initial:validateWorkbook(decodeBook(currentGuide?currentGuide.make():snapshotWorkbook())),legacy:true};
     const item=JSON.parse(stored);
     const isCache=item.khCache===1;
     if(isCache&&!item.snapshot)return {load:item.id};
@@ -171,6 +171,7 @@ function initialBook(){
 }
 function startWorkbook(){
   const initial=initialBook();
+  guideBadge();
   $('saved').onclick=()=>localLibrary(false);
   function recover(){
     book=demo();a={x:3,y:9};b={...a};compute();render();
@@ -203,41 +204,7 @@ function startWorkbook(){
     }
   }catch{recover()}
   ready();
-  if(initial?.legacy&&originalSnapshot&&!storageState.broken){
-    const intro=document.getElementById('kh-program');
-    if(book.name==='Matinee'&&intro?.hasAttribute('data-ask-tour')&&tableByName('BoxOffice')){
-      goTo('Orders!E3');
-      agentWorkbench('questions',{receiptGuide:true});
-    }else if(book.name==='Matinee-Revised'&&intro?.hasAttribute('data-changes-tour')&&tableByName('BoxOffice')){
-      goTo('Orders!E22');
-      agentWorkbench('versions',{versionBefore:comparisonBook('Original Matinee',matineeWorkbook())});
-    }else if(book.name==='Nightfall'&&intro?.hasAttribute('data-nightfall-tour')){
-      goTo('Dispatch!E5');agentWorkbench('changes',{nightfall:true});
-    }else if(book.name==='Standby'&&intro?.hasAttribute('data-spills-tour')){
-      goTo('Standby!A7');inspectSpill();
-    }else if(book.name==='Intermission'&&intro?.hasAttribute('data-investigate-tour')){
-      goTo('Statement!E5');agentWorkbench('investigate',{investigationTour:true});
-    }else if(book.name==='Intermission'&&intro?.hasAttribute('data-issues-tour')){
-      goTo('Statement!E5');agentWorkbench('issues',{issueTour:true});
-    }else if(book.name==='Encore-Earlier'&&intro?.hasAttribute('data-history-tour')){
-      goTo('Settlement!E5');showChanges({example:true});
-    }else if(book.name==='Encore'&&intro?.hasAttribute('data-range-tour')){
-      goTo('Settlement!A5:E8');
-      agentWorkbench('rangeCompare',{rangeTour:true});
-    }else if(book.name==='Encore'&&(intro?.hasAttribute('data-encore-tour')||intro?.hasAttribute('data-target-tour'))){
-      goTo('Settlement!E5');
-      agentWorkbench('changes',{encore:true,targetTour:intro.hasAttribute('data-target-tour')});
-    }else if(book.name==='Marquee'&&intro?.hasAttribute('data-sources-tour')&&workbookSnapshots.has(book)){
-      checkImportedResults();
-      goTo('Settlement!E5');
-      agentWorkbench('sources',{marquee:true});
-    }else if(book.name==='Penny'&&intro?.hasAttribute('data-precision-tour')&&tableByName('Charges')){
-      goTo('Tickets!D5');calculationPanel(true);
-    }else if(book.name==='Penny'&&intro?.hasAttribute('data-rounding-tour')&&tableByName('Charges')){
-      goTo('Tickets!E9:E11');
-      agentWorkbench('rounding',{rounding:{table:'Charges',field:'Fee',range:'E9:E11',target:'H5',places:'2',basis:'both'}});
-    }
-  }
+  if(initial?.legacy&&!storageState.broken)launchGuide(currentGuide||embeddedGuide());
   window.addEventListener('storage',e=>{
     if(e.key===headKey(book._id)&&e.newValue&&e.newValue!==storageState.heads.get(book._id)){
       markSaved('Newer copy in another tab',true);

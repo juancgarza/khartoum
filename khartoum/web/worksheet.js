@@ -34,7 +34,7 @@ document.body.append(tips);
 window.addEventListener('beforeunload',e=>{
   if(storageState.volatile||dirty){e.preventDefault();e.returnValue=''}
 });
-const key = "khartoum.workbook.v1"+(demoProfile?".demo":snapshotSuffix());
+const key = "khartoum.workbook.v1"+(demoProfile?".demo":currentGuide?".guide."+currentGuide.id:snapshotSuffix());
 function demo() {
   const rows = [
     ["Category", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "H1 total"],
@@ -563,6 +563,7 @@ $("file").onclick = () =>
     ...(originalSnapshot?[["Open original snapshot…",openOriginal,"RotateCcw"]]:[]),
     ["Local workbooks…",()=>localLibrary(false),"FolderOpen"],
     ["Example gallery…",exampleGallery,"BookOpen"],
+    ["Guided examples…",guidedExamples,"BookOpenText"],
     ["Tack Room example",openTackRoom,"ChartColumn"],
     ["Grandstand pivot example",openGrandstand,"TableProperties"],
     ["Save a version…",versionPrompt,"FileClock"],

@@ -59,7 +59,7 @@ For a Git-based deployment, choose the folder containing this package as the pro
 
 ## What is online
 
-Every visitor gets a separate workbook in their browser. F1 opens the command palette. Try `D2` and enter `2500` to recalculate the sample budget. The formulas, charts, macros, Excel import and export, and embedded SQL run locally. Autosaves are per browser and origin. Sites under the same origin can share browser storage, including across different paths. Download a workbook before switching devices or changing domains. Use **Export → Portable workbook (.html)** to send an editable snapshot. It includes the standalone controls and engine.
+Every visitor gets a separate workbook in their browser. For a guided test, open `?try=investigate` at the deployed root. **F1 → Guided examples** lists the built-in examples. Each link has its own local saves. **Guide → Main worksheet** takes you back to your usual workbooks. F1 opens the command palette. Try `D2` and enter `2500` to recalculate the sample budget. The formulas, charts, macros, Excel import and export, and embedded SQL run locally. Autosaves are per browser and origin. Sites under the same origin can share browser storage, including across different paths. Download a workbook before switching devices or changing domains. Use **Export → Portable workbook (.html)** to send an editable snapshot. It includes the standalone controls and engine.
 
 ### Exercise a new build
 
