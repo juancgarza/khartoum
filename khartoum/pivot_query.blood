@@ -1,0 +1,92 @@
+namespace khartoum
+
+// The two-argument Excel 97/2000 syntax names a pivot first and then
+// a space-separated list of members. The Data field may be omitted when
+// there is only one measure. A member may be qualified as Field[Item].
+priv fn pivot_phrase(text: str,mut at: u64,bracket: bool) -> str fails { Fault } {
+    skip(text,mut at)
+    let bad = Fault {code:"#N/A"}
+    if at>=text.len() { fail bad }
+    let quote = text.byte(at)
+    if quote==39 || quote==34 {
+        at+=1
+        let start=at
+        let result=""
+        while at<text.len() {
+            if text.byte(at)==quote {
+                result.push(text[start..at])
+                at+=1
+                if at==text.len() || text.byte(at)!=quote { return result }
+                start=at
+            }
+            at+=1
+        }
+        fail bad
+    }
+    let start=at
+    while at<text.len() {
+        let c=text.byte(at)
+        if c==93 || (!bracket && (c==32 || c==9 || c==91)) { break }
+        at+=1
+    }
+    if at==start { fail bad }
+    text[start..at].trim()
+}
+
+priv fn pivot_item_field(items: Vec<PivotItem>,token: str,prior: str) -> str fails { Fault } {
+    let field=prior.clone()
+    for item in items {
+        if item.key!=token && item.label!=token { continue }
+        if !field.is_empty() && item.field!=field { fail Fault {code:"#N/A"} }
+        field=item.field.clone()
+    }
+    field
+}
+
+priv fn pivot_unique_field(view: PivotView,token: str) -> str fails { Fault } {
+    let field=pivot_item_field(view.pages,token,"")?
+    for row in view.rows { field=pivot_item_field(row.items,token,field)? }
+    for col in view.columns { field=pivot_item_field(col.items,token,field)? }
+    if field.is_empty() { fail Fault {code:"#N/A"} }
+    field
+}
+
+priv fn legacy_pivot_lookup(view: PivotView,description: str) -> u64 fails { Fault } {
+    let bad=Fault {code:"#N/A"}
+    let text=case_key(description.trim())
+    if text.is_empty() { fail bad }
+    let wanted: Map<str,str> = Map.new()
+    let measure: u64 = 0
+    // A single measure caption like "Sum of Sales" need not be quoted.
+    if (try pivot_measure(view,text)) is .Ok(m) {
+        return pivot_lookup(view,m,wanted) ?? { fail bad }
+    }
+    let at: u64 = 0
+    while at<text.len() {
+        if wanted.len()>=126 { fail bad }
+        let token=pivot_phrase(text,mut at,false)?
+        let field=""
+        let value=""
+        if take(text,mut at,91) {
+            field=token.clone()
+            value=pivot_phrase(text,mut at,true)?
+            if !take(text,mut at,93) { fail bad }
+        } else if (try pivot_measure(view,token)) is .Ok(m) {
+            if measure!=0 { fail bad }
+            measure=m
+        } else {
+            field=pivot_unique_field(view,token)?
+            value=token.clone()
+        }
+        if !field.is_empty() {
+            if wanted.contains(field) { fail bad }
+            wanted.insert(move field,move value)
+        }
+        skip(text,mut at)
+    }
+    if measure==0 {
+        if view.measures.len()!=1 { fail bad }
+        measure=1
+    }
+    pivot_lookup(view,measure,wanted) ?? { fail bad }
+}

@@ -1,0 +1,43 @@
+namespace khartoum
+
+priv fn predict_text(width: u64,cells: Vec<str>,answers: Vec<str>) -> str fails { Fault } {
+    let data = FillInput { width,cells:cells.clone(),answers:answers.clone() }
+    let copy = std.json.decode<FillInput>(std.json.encode(data)) ?? { fail Fault {code:"invalid examples"} }
+    let result = fill_by_example(copy)?
+    let last = result.values.len()-1
+    result.values[last].clone()
+}
+
+test "fill by example aligns the first and last word across names of different lengths" {
+    let names: Vec<str> = ["Ada Lovelace","Grace Brewster Murray Hopper","José Luis García"]
+    assert predict_text(1,names,["Ada","",""])?=="José"
+    assert predict_text(1,names,["Lovelace","Hopper",""])?=="García"
+    assert predict_text(1,names,["Lovelace, A.","Hopper, G.",""])?=="García, J."
+    assert predict_text(1,names,["AL","GBMH",""])?=="JLG"
+    assert predict_text(1,names,["Ada Lovelace","Grace Brewster Murray Hopper",""])?=="José Luis García"
+}
+
+test "fill by example combines columns with case changes, constants and Unicode initials" {
+    let names: Vec<str> = ["ADA","LOVELACE","Grace","Hopper","Ömer","Çağrı"]
+    assert predict_text(2,names,["Ada Lovelace","Grace Hopper",""])?=="Ömer Çağrı"
+    assert predict_text(2,names,["lovelace.ada@lab.test","hopper.grace@lab.test",""])?=="çağrı.ömer@lab.test"
+    assert predict_text(2,names,["a.lovelace","g.hopper",""])?=="ö.çağrı"
+    assert predict_text(2,["Ada","Lovelace","José","García"],["a.lovelace@team.test",""])?=="j.garcía@team.test"
+    assert predict_text(2,names,["LOVELACE, ADA","HOPPER, GRACE",""])?=="ÇAĞRI, ÖMER"
+}
+
+test "fill by example learns masks, repeated separators and portions of identifiers" {
+    assert predict_text(1,["5125550110","2175550190","7185550142"],["(512) 555-0110","(217) 555-0190",""])?=="(718) 555-0142"
+    assert predict_text(1,["A-137-X","Q-9941-A","B-025-A"],["137","9941",""])?=="025"
+    assert predict_text(1,["7","17","102"],["#0007","#0017",""])?=="#0102"
+    assert predict_text(1,["ada@lab.org","aaron@example.net","scott@studio.design"],["lab.org","example.net",""])?=="studio.design"
+    assert predict_text(1,["(512) 555-0110","217.555.0190","+1 718-555-0142"],["5125550110","2175550190",""])?=="17185550142"
+    assert predict_text(1,["XX-🐴🤎","YY-🪶🌿","ZZ-🐎🍀"],["🐴🤎","🪶🌿",""])?=="🐎🍀"
+}
+
+test "fill by example rejects conflicting targets and never guesses a missing token" {
+    assert (try predict_text(1,["blue","blue","red"],["z","y",""])) is .Err(_)
+    assert (try predict_text(1,["a","b"],["",""])) is .Err(_)
+    assert (try predict_text(2,["a","b"],["a",""])) is .Err(_)
+    assert predict_text(1,["AB 19","PQ 36","ABC"],["19","36",""])?==""
+}

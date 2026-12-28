@@ -1,0 +1,144 @@
+namespace khartoum
+
+// Compare two immutable table snapshots. Both projections are in the
+// requested order. The caller may use different headings and positions.
+// An optional second channel carries relative formula text as inert data.
+@derive(std.Json)
+priv struct RevisionSource {
+    frame: DataFrame,
+    keys: Vec<str>,
+    fields: Vec<str>,
+    formulas: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct RevisionRequest {
+    before: RevisionSource,
+    after: RevisionSource,
+    tolerance: str = "",
+}
+
+// Report positions only. A repeated or invalid key can never provide a
+// before/after pair. Field and row positions are one-based on the wire.
+@derive(std.Json)
+priv struct RecordChange {
+    status: str,
+    before: Vec<u64>,
+    after: Vec<u64>,
+    bad_key: u64 = 0,
+    values: Vec<u64> = [],
+    formulas: Vec<u64> = [],
+}
+
+@derive(std.Json)
+priv struct RevisionReport {
+    same: u64 = 0,
+    changed: u64 = 0,
+    added: u64 = 0,
+    removed: u64 = 0,
+    duplicate: u64 = 0,
+    invalid_key: u64 = 0,
+    moved: u64 = 0,
+    cells: u64 = 0,
+    values: u64 = 0,
+    formulas: u64 = 0,
+    groups: Vec<RecordChange> = [],
+}
+
+priv fn revision_fields(source: RevisionSource) -> Vec<u64> fails { Fault } {
+    let chosen=data_indices(source.frame,source.fields)?
+    let keys=data_indices(source.frame,source.keys)?
+    for col in chosen {
+        for key in keys {
+            if col==key { fail Fault {code:"Compare fields outside the record keys."} }
+        }
+    }
+    if !source.formulas.is_empty() {
+        if source.formulas.len()!=source.frame.cells.len() { fail Fault {code:"Use one formula slot per source cell."} }
+        let size: u64=0
+        for text in source.formulas {
+            size+=text.len()
+            if size>16777216 || text.len()>131068 || text.contains("\x00") {
+                fail Fault {code:"Reduce the amount of formula text in this comparison."}
+            }
+        }
+    }
+    chosen
+}
+
+// Keys are always exact. The optional absolute tolerance applies only to
+// the compared numbers. Date serials, times, blanks and errors stay typed.
+priv fn revision_equal(a: str,b: str,tolerance: f64) -> bool {
+    if a==b { return true }
+    if a.is_empty() || b.is_empty() || a.byte(0)!=b.byte(0) { return false }
+    if a.starts_with("n") { return std.f64.abs(data_value(a).number-data_value(b).number)<=tolerance }
+    if a.starts_with("t") || a.starts_with("d") { return data_value(a).number==data_value(b).number }
+    false
+}
+
+priv fn revision_tolerance(raw: str) -> f64 fails { Fault } {
+    if raw.is_empty() { return 0.0 }
+    let bad=Fault {code:"Use a finite, nonnegative tolerance."}
+    let tolerance=std.num.parse_f64(raw) ?? {fail bad}
+    if !std.f64.is_finite(tolerance) || tolerance<0.0 { fail bad }
+    tolerance
+}
+
+priv fn record_changes(q: RevisionRequest) -> RevisionReport fails { Fault } {
+    if q.before.fields.is_empty() || q.before.fields.len()!=q.after.fields.len() {
+        fail Fault {code:"Choose the same number of fields on both sides."}
+    }
+    let include=!q.before.formulas.is_empty()
+    if include==q.after.formulas.is_empty() { fail Fault {code:"Provide formula slots on both sides or neither."} }
+    let tolerance=revision_tolerance(q.tolerance)?
+    let left=revision_fields(q.before)?
+    let right=revision_fields(q.after)?
+    let a=q.before.frame.columns.len()
+    let b=q.after.frame.columns.len()
+    let pairs=reconcile(ReconcileRequest {
+        left:ReconcileSource {frame:q.before.frame.clone(),keys:q.before.keys.clone()},
+        right:ReconcileSource {frame:q.after.frame.clone(),keys:q.after.keys.clone()}
+    })?
+    let result=RevisionReport {added:pairs.right_only,removed:pairs.left_only,duplicate:pairs.duplicate,invalid_key:pairs.invalid_key}
+    for pair in pairs.groups {
+        let row=RecordChange {status:pair.status.clone(),before:pair.left.clone(),after:pair.right.clone(),bad_key:pair.bad_key}
+        if row.status=="left_only" { row.status="removed" }
+        else if row.status=="right_only" { row.status="added" }
+        else if row.status=="matched" {
+            let x=row.before[0]-1
+            let y=row.after[0]-1
+            if x!=y { result.moved+=1 }
+            for i in 0..left.len() {
+                let u=x*a+left[i]
+                let v=y*b+right[i]
+                let value=!revision_equal(q.before.frame.cells[u],q.after.frame.cells[v],tolerance)
+                let formula=include && q.before.formulas[u]!=q.after.formulas[v]
+                if value { row.values.push(i+1); result.values+=1 }
+                if formula { row.formulas.push(i+1); result.formulas+=1 }
+                if value || formula { result.cells+=1 }
+            }
+            if row.values.is_empty() && row.formulas.is_empty() {
+                row.status="same"
+                result.same+=1
+            } else {
+                row.status="changed"
+                result.changed+=1
+            }
+        }
+        result.groups.push(move row)
+    }
+    result
+}
+
+@export("compare_records")
+pub fn compare_records(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text=std.text.from_utf8_slice(input) ?? { return 0 }
+    let result=try {
+        let request=std.json.decode<RevisionRequest>(text) ?? {fail Fault {code:"Expected two typed record snapshots."}}
+        std.json.encode(record_changes(request)?)
+    } catch {Fault {code} => "\x01$code"}
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

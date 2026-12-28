@@ -1,0 +1,45 @@
+namespace khartoum
+
+test "worksheet ranks, shortest paths and isolated sheets" {
+    // 0 -> 1 -> 2 -> 3 and 0 -> 3. Sheet 4 stands alone.
+    let layout=layout_links(LinkRequest {sheets:5,focus:0,links:[1,7,13,3]})?
+    assert layout.downstream[0]==0 && layout.downstream[1]==1
+    assert layout.downstream[2]==2 && layout.downstream[3]==1 && layout.downstream[4]==5
+    assert layout.upstream[1]==5 && layout.upstream[0]==0
+    for i in 0..4 { assert layout.group[i]==i && layout.rank[i]==i }
+    assert layout.rank[4]==0 && layout.group[4]==4
+}
+
+test "the map groups mutual sheet reads without implying a cell cycle" {
+    // 4 -> (3 -> 2 -> 1 -> 3) -> (0 <-> 5) -> 6
+    let layout=layout_links(LinkRequest {sheets:7,focus:1,links:[31,23,15,10,14,5,35,41]})?
+    assert layout.group[3]==1 && layout.group[2]==1 && layout.group[1]==1
+    assert layout.group[5]==0 && layout.group[0]==0
+    assert layout.rank[4]==0 && layout.rank[2]==1 && layout.rank[3]==1
+    assert layout.rank[0]==2 && layout.rank[5]==2 && layout.rank[6]==3
+    assert layout.upstream[4]==3 && layout.upstream[3]==2 && layout.upstream[2]==1
+    assert layout.downstream[3]==1 && layout.downstream[2]==2 && layout.downstream[6]==5
+    assert layout.downstream[4]==7 && layout.upstream[0]==7
+}
+
+test "a full workbook can be one chain or one group" {
+    let links: Vec<u64>=[]
+    for i in 1..MAX_TABS { links.push((i-1)*MAX_TABS+i) }
+    let k=MAX_TABS-1
+    let line=layout_links(LinkRequest {sheets:MAX_TABS,focus:k,links:links.clone()})?
+    assert line.rank[k]==k && line.upstream[0]==k
+    links.push(k*MAX_TABS)
+    let looped=layout_links(LinkRequest {sheets:MAX_TABS,focus:0,links})?
+    for i in 0..MAX_TABS { assert looped.group[i]==0 && looped.rank[i]==0 }
+    assert looped.upstream[1]==k && looped.downstream[1]==1
+}
+
+test "invalid worksheet links are rejected before indexing" {
+    assert !(try layout_links(LinkRequest {sheets:0,focus:0,links:[]})).is_ok()
+    assert !(try layout_links(LinkRequest {sheets:MAX_TABS+1,focus:0,links:[]})).is_ok()
+    assert !(try layout_links(LinkRequest {sheets:2,focus:2,links:[]})).is_ok()
+    assert !(try layout_links(LinkRequest {sheets:2,focus:1,links:[3]})).is_ok()
+    assert !(try layout_links(LinkRequest {sheets:2,focus:1,links:[4]})).is_ok()
+    let single=layout_links(LinkRequest {sheets:1,focus:0,links:[]})?
+    assert single.rank[0]==0 && single.upstream[0]==0 && single.downstream[0]==0
+}

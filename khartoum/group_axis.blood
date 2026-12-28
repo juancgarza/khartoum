@@ -1,0 +1,178 @@
+namespace khartoum
+
+// A group is a path of typed field values. Node zero is the entire axis.
+// Each record stores one leaf index per axis. Parent IDs give the subtotals
+// without comparing an input record to every output cell.
+priv struct GroupNode {
+    parent: u64 = 0, level: u64 = 0, first: u64 = 0,
+    label: Value = Value {},
+}
+
+priv struct GroupPath { nodes: Vec<u64> }
+
+priv struct GroupAxis {
+    width: u64 = 0, totals: u64 = 0, above: bool = false,
+    table: bool = false, sort: Vec<i64> = [], measure: u64 = 0,
+    nodes: Vec<GroupNode> = [], paths: Vec<GroupPath> = [], records: Vec<u64> = [],
+}
+
+priv fn group_token(v: Value) -> str {
+    if !v.units.is_empty() { return "u${remap_units(v,comparison_key(v.text))}" }
+    if v.string { return "s${comparison_key(v.text)}" }
+    if v.logical { return if v.number==0.0 { "b0" } else { "b1" } }
+    if v.numeric {
+        let n = v.number
+        return if n==0.0 { "n0" } else { "n$n" }
+    }
+    if !v.error.is_empty() { return "e${v.error}" }
+    "z"
+}
+
+priv fn group_sort_spec(mut sheet: Sheet,mut axis: GroupAxis,args: Vec<str>,index: u64,values: u64,depth: u64) fails { Fault } {
+    if index>=args.len() || args[index].is_empty() { return }
+    let src = operand(mut sheet,args[index],depth)?
+    let n = src.area.size()
+    let bad = Fault { code: "#VALUE!" }
+    if (src.area.width()>1 && src.area.height()>1) || n>axis.width { fail bad }
+    let seen: Set<u64> = Set.new()
+    for j in 0..n {
+        let by = as_integer(fetch(mut sheet,src,j,depth)?)?
+        let key = (if by<0 { -by } else { by }).to_u64()
+        if key==0 || key>axis.width+values || seen.contains(key) { fail bad }
+        if key>axis.width {
+            if n!=1 { fail bad }
+            axis.measure = key-axis.width
+        }
+        let _ = seen.insert(key)
+        axis.sort.push(by)
+    }
+}
+
+priv fn make_group_axis(mut sheet: Sheet,src: Operand,records: Vec<u64>,args: Vec<str>,index: u64,values: u64,table: bool,depth: u64) -> GroupAxis fails { Fault } {
+    let axis = GroupAxis { table }
+    axis.nodes.push(GroupNode {})
+    if src.omitted {
+        axis.paths.push(GroupPath { nodes: [0] })
+        for _ in records { axis.records.push(0) }
+        return axis
+    }
+    axis.width = src.area.width()
+    let total = int_at(mut sheet,args,index,1,depth)?
+    axis.above = total<0
+    axis.totals = (if total<0 { -total } else { total }).to_u64()
+    if axis.totals>axis.width || (table && axis.totals>1) { fail Fault { code: "#VALUE!" } }
+    group_sort_spec(mut sheet,mut axis,args,index+1,values,depth)?
+    let ids: Map<str,u64> = Map.new()
+    for row in records {
+        let path: Vec<u64> = [0]
+        let parent: u64 = 0
+        for col in 0..axis.width {
+            let v = item(mut sheet,src,row*axis.width+col,depth)
+            let key = "$parent:${group_token(v)}"
+            let id = ids.get(key) ?? axis.nodes.len()
+            if id==axis.nodes.len() {
+                axis.nodes.push(GroupNode { parent,level: col+1,label: v,first: axis.paths.len() })
+                ids.insert(move key,id)
+            }
+            parent = id
+            path.push(id)
+        }
+        let leaf = axis.nodes[parent].first
+        if leaf==axis.paths.len() { axis.paths.push(GroupPath { nodes: path }) }
+        axis.records.push(leaf)
+    }
+    axis
+}
+
+priv fn group_label(axis: GroupAxis,node: u64,field: u64,formula_locale: str) -> Value {
+    if node==0 && field==0 { return string_value(total_name(formula_locale,axis.totals>1)) }
+    if field>=axis.nodes[node].level { return string_value("") }
+    let id = axis.paths[axis.nodes[node].first].nodes[field+1]
+    axis.nodes[id].label.clone()
+}
+
+// A summary needs some combination of leaves, visible subtotal levels,
+// totals for sorting and the denominator of a two-argument reduction.
+priv fn group_members(axis: GroupAxis,row: u64,other_sort: bool,relative: i64,column: bool) -> Vec<u64> {
+    let path = axis.records[row]
+    let ids: Vec<u64> = [axis.paths[path].nodes[axis.width]]
+    if axis.width==0 { return ids }
+    let parent_needed = (column && relative==3) || (!column && relative==4)
+    let total_needed = other_sort || relative==2 || (column && relative==1) || (!column && relative==0)
+    let through = if axis.measure>0 && !axis.table { axis.width } else { axis.totals }
+    for level in 0..axis.width {
+        if level<through || (level==0 && total_needed) || (parent_needed && (level+1==axis.width || level+1<axis.totals)) {
+            ids.push(axis.paths[path].nodes[level])
+        }
+    }
+    ids
+}
+
+priv struct GroupSortField { key: Value, direction: i64 }
+priv struct GroupSortRow { index: u64, fields: Vec<GroupSortField> = [] }
+
+priv fn group_compare(a: GroupSortRow,b: GroupSortRow) -> std.Ordering {
+    for j in 0..a.fields.len() {
+        let x = a.fields[j].key
+        let y = b.fields[j].key
+        if blank(x)!=blank(y) { return if blank(x) { std.Ordering.Greater } else { std.Ordering.Less } }
+        let delta = compare(x,y)*a.fields[j].direction
+        if delta!=0 { return if delta<0 { std.Ordering.Less } else { std.Ordering.Greater } }
+    }
+    if a.index<b.index { std.Ordering.Less } else if a.index>b.index { std.Ordering.Greater } else { std.Ordering.Equal }
+}
+
+priv fn group_order(mut sheet: Sheet,mut data: GroupData,axis: GroupAxis,column: bool,depth: u64) -> Vec<u64> fails { Fault } {
+    if axis.width==0 { return [0] }
+    let order: Vec<u64> = []
+    let directions: Vec<i64> = []
+    for _ in 0..axis.width { directions.push(1) }
+    if axis.measure==0 {
+        for spec in axis.sort {
+            let field = (if spec<0 { -spec } else { spec }).to_u64()-1
+            if spec<0 { directions[field] = -1 }
+            if axis.table { order.push(field) }
+        }
+    }
+    for field in 0..axis.width {
+        if !axis.table || !order.contains(field) { order.push(field) }
+    }
+    let rows: Vec<GroupSortRow> = []
+    for index in 0..axis.paths.len() {
+        let row = GroupSortRow { index }
+        if axis.measure>0 && axis.table {
+            let id = axis.paths[index].nodes[axis.width]
+            let key = group_rank(mut sheet,mut data,id,column,axis.measure-1,depth)?
+            row.fields.push(GroupSortField { key,direction: if axis.sort[0]<0 { -1 } else { 1 } })
+        }
+        for field in order {
+            let id = axis.paths[index].nodes[field+1]
+            if axis.measure>0 && !axis.table {
+                let key = group_rank(mut sheet,mut data,id,column,axis.measure-1,depth)?
+                row.fields.push(GroupSortField { key,direction: if axis.sort[0]<0 { -1 } else { 1 } })
+            }
+            row.fields.push(GroupSortField { key: axis.nodes[id].label.clone(),direction: directions[field] })
+        }
+        rows.push(move row)
+    }
+    rows.sort_by { a,b => group_compare(a,b) }
+    let out: Vec<u64> = []
+    for i in 0..rows.len() {
+        let current = rows[i].index
+        if axis.above {
+            for level in 0..axis.totals {
+                let id = axis.paths[current].nodes[level]
+                if i==0 || axis.paths[rows[i-1].index].nodes[level]!=id { out.push(id) }
+            }
+        }
+        out.push(axis.paths[current].nodes[axis.width])
+        if !axis.above {
+            for j in 0..axis.totals {
+                let level = axis.totals-1-j
+                let id = axis.paths[current].nodes[level]
+                if i+1==rows.len() || axis.paths[rows[i+1].index].nodes[level]!=id { out.push(id) }
+            }
+        }
+    }
+    out
+}

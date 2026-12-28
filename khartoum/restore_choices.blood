@@ -1,0 +1,95 @@
+namespace khartoum
+
+// A bit in a trial number selects the current version of that input.
+// A bit in allowed marks an input the operator will consider restoring.
+// Only the caller holding the verified pair of workbooks supplies outcomes.
+@derive(std.Json)
+priv struct RestoreTarget {
+    inputs: u64,
+    allowed: u64,
+    max_edits: u64,
+    results: Vec<str>,
+    goal: str,
+    relation: str,
+    tolerance: str = "",
+}
+
+@derive(std.Json)
+priv struct RestoreChoices {
+    considered: u64 = 0,
+    matches: Vec<u64> = [],
+    low: u64,
+    high: u64,
+}
+
+priv fn restore_choices(q: RestoreTarget) -> RestoreChoices fails { Fault } {
+    if q.inputs>5 || q.max_edits<1 || q.max_edits>5 {
+        fail Fault {code:"Check up to five inputs and allow one to five edits."}
+    }
+    let size=1u64<<q.inputs
+    if q.results.len()!=size || q.allowed>=size {
+        fail Fault {code:"Supply a verified result for every combination."}
+    }
+    let goal=rounding_number(q.goal)?
+    let tolerance=revision_tolerance(q.tolerance)?
+    let exact=q.relation=="equal"
+    if !exact && ((q.relation!="at_least" && q.relation!="at_most") || tolerance!=0.0) {
+        fail Fault {code:"Choose an exact target with optional tolerance, a minimum or a maximum."}
+    }
+    let current=size-1
+    let choices=RestoreChoices {low:current,high:current}
+    let values: Vec<f64>=[]
+    for entry in q.results { values.push(rounding_number(entry)?) }
+    let costs: Vec<u64>=[]
+    let distances: Vec<f64>=[]
+    // Visit candidates in increasing order of the bitset of restored
+    // inputs. Retain this deterministic order for exact ties.
+    for restored in 0..size {
+        if (restored&q.allowed)!=restored { continue }
+        let bits=restored
+        let edits: u64=0
+        while bits!=0 { edits+=bits%2; bits/=2 }
+        if edits>q.max_edits { continue }
+        let trial=current-restored
+        let value=values[trial]
+        choices.considered+=1
+        if value<values[choices.low] { choices.low=trial }
+        if value>values[choices.high] { choices.high=trial }
+        let distance=std.f64.abs(value-goal)
+        if exact && distance>tolerance { continue }
+        if q.relation=="at_least" && value<goal { continue }
+        if q.relation=="at_most" && value>goal { continue }
+        // Recheck candidates in this order against validation rules and
+        // the visible error count. A numerical hit alone is never an edit.
+        let at=choices.matches.len()
+        costs.push(edits)
+        distances.push(distance)
+        choices.matches.push(trial)
+        while at>0 {
+            let prev=at-1
+            if costs[prev]<edits || (costs[prev]==edits && distances[prev]<=distance) { break }
+            costs[at]=costs[prev]
+            distances[at]=distances[prev]
+            choices.matches[at]=choices.matches[prev]
+            at=prev
+        }
+        costs[at]=edits
+        distances[at]=distance
+        choices.matches[at]=trial
+    }
+    choices
+}
+
+@export("restore_choices")
+pub fn choose_restorations(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    if input.len()>8192 { return 0 }
+    let text=std.text.from_utf8_slice(input) ?? {return 0}
+    let result=try {
+        let request=std.json.decode<RestoreTarget>(text) ?? {fail Fault {code:"Expected a target and verified results."}}
+        std.json.encode(restore_choices(request)?)
+    } catch {Fault {code} => "\x01$code"}
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

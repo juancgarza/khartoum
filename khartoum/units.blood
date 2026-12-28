@@ -1,0 +1,189 @@
+namespace khartoum
+
+// Excel unit symbols are case sensitive. Resolve the entire symbol first
+// so tokens such as "min", "mmHg", "Pa" and "u" win over prefixes.
+// Coefficients use Excel's conventions (including its rounded mmHg and
+// older atomic constants) for interoperability with existing workbooks.
+priv struct Unit { kind: str = "", scale: f64 = 1.0, add: f64 = 0.0 }
+
+priv fn simple_unit(s: str, prefixed: bool) -> Unit {
+    if s=="K" || s=="kel" { return Unit {kind:"temperature"} }
+    if s=="g" { return Unit {kind:"mass"} }
+    if s=="u" { return Unit {kind:"mass",scale:1.660538782e-24} }
+    if s=="m" { return Unit {kind:"length"} }
+    if s=="ang" { return Unit {kind:"length",scale:1e-10} }
+    if s=="ly" { return Unit {kind:"length",scale:9460730472580800.0} }
+    if s=="parsec" || s=="pc" { return Unit {kind:"length",scale:3.0856775812815532e16} }
+    if s=="ar" { return Unit {kind:"area",scale:100.0} }
+    if s=="l" || s=="L" || s=="lt" { return Unit {kind:"volume",scale:0.001} }
+    if s=="uk_pt" { return Unit {kind:"volume",scale:0.00056826125} }
+    if s=="bit" { return Unit {kind:"data"} }
+    if s=="byte" { return Unit {kind:"data",scale:8.0} }
+    if s=="m/s" || s=="m/sec" { return Unit {kind:"speed"} }
+    if s=="m/h" || s=="m/hr" { return Unit {kind:"speed",scale:1.0/3600.0} }
+    if s=="mph" { return Unit {kind:"speed",scale:0.44704} }
+    if s=="Pa" || s=="p" { return Unit {kind:"pressure"} }
+    if s=="atm" || s=="at" { return Unit {kind:"pressure",scale:101325.0} }
+    if s=="mmHg" { return Unit {kind:"pressure",scale:133.322} }
+    if s=="N" { return Unit {kind:"force"} }
+    if s=="dyn" || s=="dy" { return Unit {kind:"force",scale:1e-5} }
+    if s=="pond" { return Unit {kind:"force",scale:0.00980665} }
+    if s=="J" { return Unit {kind:"energy"} }
+    if s=="e" { return Unit {kind:"energy",scale:1e-7} }
+    if s=="c" { return Unit {kind:"energy",scale:4.184} }
+    if s=="cal" { return Unit {kind:"energy",scale:4.1868} }
+    if s=="eV" || s=="ev" { return Unit {kind:"energy",scale:1.602176487e-19} }
+    if s=="Wh" || s=="wh" { return Unit {kind:"energy",scale:3600.0} }
+    if s=="W" || s=="w" { return Unit {kind:"power"} }
+    if s=="T" { return Unit {kind:"magnetism"} }
+    if s=="ga" { return Unit {kind:"magnetism",scale:0.0001} }
+    if prefixed { return Unit {} }
+
+    if s=="C" || s=="cel" { return Unit {kind:"temperature",add:273.15} }
+    if s=="F" || s=="fah" { return Unit {kind:"temperature",scale:5.0/9.0,add:273.15-32.0*5.0/9.0} }
+    if s=="Rank" { return Unit {kind:"temperature",scale:5.0/9.0} }
+    if s=="Reau" { return Unit {kind:"temperature",scale:1.25,add:273.15} }
+    if s=="sg" { return Unit {kind:"mass",scale:14593.902937206363} }
+    if s=="lbm" { return Unit {kind:"mass",scale:453.59237} }
+    if s=="ozm" { return Unit {kind:"mass",scale:28.349523125} }
+    if s=="grain" { return Unit {kind:"mass",scale:0.06479891} }
+    if s=="cwt" || s=="shweight" { return Unit {kind:"mass",scale:45359.237} }
+    if s=="uk_cwt" || s=="lcwt" || s=="hweight" { return Unit {kind:"mass",scale:50802.34544} }
+    if s=="stone" { return Unit {kind:"mass",scale:6350.29318} }
+    if s=="ton" { return Unit {kind:"mass",scale:907184.74} }
+    if s=="uk_ton" || s=="LTON" || s=="brton" { return Unit {kind:"mass",scale:1016046.9088} }
+    if s=="mi" { return Unit {kind:"length",scale:1609.344} }
+    if s=="Nmi" { return Unit {kind:"length",scale:1852.0} }
+    if s=="in" { return Unit {kind:"length",scale:0.0254} }
+    if s=="ft" { return Unit {kind:"length",scale:0.3048} }
+    if s=="yd" { return Unit {kind:"length",scale:0.9144} }
+    if s=="ell" { return Unit {kind:"length",scale:1.143} }
+    if s=="Picapt" || s=="Pica" { return Unit {kind:"length",scale:0.0254/72.0} }
+    if s=="pica" { return Unit {kind:"length",scale:0.0254/6.0} }
+    if s=="survey_mi" { return Unit {kind:"length",scale:5280.0*1200.0/3937.0} }
+    if s=="s" || s=="sec" { return Unit {kind:"time"} }
+    if s=="mn" || s=="min" { return Unit {kind:"time",scale:60.0} }
+    if s=="hr" { return Unit {kind:"time",scale:3600.0} }
+    if s=="day" || s=="d" { return Unit {kind:"time",scale:86400.0} }
+    if s=="yr" { return Unit {kind:"time",scale:31557600.0} }
+    if s=="uk_acre" || s=="acre" { return Unit {kind:"area",scale:4046.8564224} }
+    if s=="us_acre" { return Unit {kind:"area",scale:43560.0*1200.0*1200.0/(3937.0*3937.0)} }
+    if s=="ha" { return Unit {kind:"area",scale:10000.0} }
+    if s=="Morgen" { return Unit {kind:"area",scale:2500.0} }
+    if s=="tsp" { return Unit {kind:"volume",scale:4.92892159375e-6} }
+    if s=="tspm" { return Unit {kind:"volume",scale:5e-6} }
+    if s=="tbs" { return Unit {kind:"volume",scale:1.478676478125e-5} }
+    if s=="oz" { return Unit {kind:"volume",scale:2.95735295625e-5} }
+    if s=="cup" { return Unit {kind:"volume",scale:0.0002365882365} }
+    if s=="pt" || s=="us_pt" { return Unit {kind:"volume",scale:0.000473176473} }
+    if s=="qt" { return Unit {kind:"volume",scale:0.000946352946} }
+    if s=="uk_qt" { return Unit {kind:"volume",scale:0.0011365225} }
+    if s=="gal" { return Unit {kind:"volume",scale:0.003785411784} }
+    if s=="uk_gal" { return Unit {kind:"volume",scale:0.00454609} }
+    if s=="barrel" { return Unit {kind:"volume",scale:0.158987294928} }
+    if s=="bushel" { return Unit {kind:"volume",scale:0.03523907016688} }
+    if s=="GRT" || s=="regton" { return Unit {kind:"volume",scale:2.8316846592} }
+    if s=="MTON" { return Unit {kind:"volume",scale:1.13267386368} }
+    if s=="admkn" { return Unit {kind:"speed",scale:1853.184/3600.0} }
+    if s=="kn" { return Unit {kind:"speed",scale:1852.0/3600.0} }
+    if s=="psi" { return Unit {kind:"pressure",scale:6894.757293168362} }
+    if s=="Torr" { return Unit {kind:"pressure",scale:101325.0/760.0} }
+    if s=="lbf" { return Unit {kind:"force",scale:4.4482216152605} }
+    if s=="HPh" || s=="hh" { return Unit {kind:"energy",scale:2684519.537696173} }
+    if s=="flb" { return Unit {kind:"energy",scale:1.3558179483314003} }
+    if s=="BTU" || s=="btu" { return Unit {kind:"energy",scale:1055.05585262} }
+    if s=="HP" || s=="h" { return Unit {kind:"power",scale:745.6998715822702} }
+    if s=="PS" { return Unit {kind:"power",scale:735.49875} }
+    Unit {}
+}
+
+// Apply a prefix before raising a length to a power, so a cubic
+// centimetre is a millionth of a cubic metre. Accept both cm3 and cm^3.
+priv fn scaled_unit(text: str, scale: f64) -> Unit {
+    let square = text.ends_with("2")
+    let cube = text.ends_with("3")
+    if square || cube {
+        let end = text.len()-1
+        if end>0 && text.byte(end-1)==94 { end-=1 }
+        let root = text[..end]
+        if root!="ang" && root!="m" {
+            if scale!=1.0 || root.contains(" ") || !matches(" ft in ly mi Nmi Pica Picapt yd ",root) { return Unit {} }
+        }
+        let size = scale*simple_unit(root,false).scale
+        if square { return Unit {kind:"area",scale:size*size} }
+        return Unit {kind:"volume",scale:size*size*size}
+    }
+    let unit = simple_unit(text,scale!=1.0)
+    unit.scale *= scale
+    unit
+}
+
+priv fn find_unit(symbol: str) -> Unit fails { Fault } {
+    let unavailable = Fault {code:"#N/A"}
+    if symbol.is_empty() || symbol.len()>16 { fail unavailable }
+    let direct = scaled_unit(symbol,1.0)
+    if !direct.kind.is_empty() { return direct }
+    // Longest prefixes first. A binary prefix is valid for information.
+    if symbol.len()>2 && symbol.byte(1)==105 {
+        let binary = "kMGTPEZY"
+        for i in 0..binary.len() {
+            if symbol.byte(0)!=binary.byte(i) && !(i==0 && symbol.byte(0)==75) { continue }
+            let unit = simple_unit(symbol[2..],true)
+            if unit.kind!="data" { break }
+            unit.scale *= std.f64.pow(1024.0,(i+1).to_f64())
+            return unit
+        }
+    }
+    if symbol.starts_with("da") {
+        let unit = scaled_unit(symbol[2..],10.0)
+        if !unit.kind.is_empty() { return unit }
+    }
+    let prefixes = "YZEPTGMkhedcmunpfazy"
+    let factors: Vec<f64> = [1e24,1e21,1e18,1e15,1e12,1e9,1e6,1e3,1e2,1e1,1e-1,1e-2,1e-3,1e-6,1e-9,1e-12,1e-15,1e-18,1e-21,1e-24]
+    for i in 0..prefixes.len() {
+        if prefixes.byte(i)!=symbol.byte(0) { continue }
+        let unit = scaled_unit(symbol[1..],factors[i])
+        if !unit.kind.is_empty() { return unit }
+        break
+    }
+    fail unavailable
+}
+
+priv fn measurement(value: Value, from_unit: Value, to_unit: Value, rules: DateInput) -> Value fails { Fault } {
+    if value.logical { fail Fault {code:"#VALUE!"} }
+    let n = number_in(value,rules)?
+    if !from_unit.error.is_empty() { fail Fault {code:from_unit.error.clone()} }
+    if !to_unit.error.is_empty() { fail Fault {code:to_unit.error.clone()} }
+    let a = find_unit(formula_string(from_unit))?
+    let b = find_unit(formula_string(to_unit))?
+    if a.kind!=b.kind { fail Fault {code:"#N/A"} }
+    if a.add==b.add { return checked_number(n*(a.scale/b.scale))? }
+    checked_number((n*a.scale+a.add-b.add)/b.scale)?
+}
+
+test "CONVERT distinguishes aliases, exponents, prefixed and offset units" {
+    let s = Sheet.new()
+    assert s.eval("=CONVERT(1,\"uk_gal\",\"uk_pt\")")=="8"
+    assert s.eval("=CONVERT(7,\"cm^3\",\"mL\")=7")=="TRUE"
+    assert s.eval("=CONVERT(4,\"km2\",\"ha\")")=="400"
+    assert s.eval("=CONVERT(1,\"ft^3\",\"in3\")=1728")=="TRUE"
+    assert s.eval("=CONVERT(2,\"Kibyte\",\"bit\")")=="16384"
+    assert s.eval("=CONVERT(2,\"Yibyte\",\"Zibyte\")")=="2048"
+    assert s.eval("=CONVERT(1,\"Pica\",\"pica\")=1/12")=="TRUE"
+    assert s.eval("=CONVERT(32,\"fah\",\"C\")")=="0"
+    assert s.eval("=CONVERT(100,\"C\",\"Reau\")")=="80"
+    assert s.eval("=CONVERT(18,\"Rank\",\"K\")")=="10"
+    assert s.eval("=CONVERT(2,\"T\",\"ga\")")=="20000"
+    assert s.eval("=CONVERT(3,\"mmHg\",\"Pa\")=399.966")=="TRUE"
+    assert s.eval("=CONVERT(760,\"Torr\",\"atm\")=1")=="TRUE"
+    assert s.eval("=CONVERT(1,\"ly\",\"m\")>9e15")=="TRUE"
+    assert s.eval("=CONVERT(1,\"dy\",\"uN\")=10")=="TRUE"
+    assert s.eval("=CONVERT(1,\"daPa\",\"p\")")=="10"
+    assert s.eval("=CONVERT(1,\"km/hr\",\"m/sec\")=1/3.6")=="TRUE"
+    assert s.eval("=CONVERT(1,\"m^2\",\"m^3\")")=="#N/A"
+    assert s.eval("=CONVERT(1,\"kft\",\"m\")")=="#N/A"
+    assert s.eval("=CONVERT(1,\"KiW\",\"W\")")=="#N/A"
+    assert s.eval("=CONVERT(1,\"分\",\"hr\")")=="#N/A"
+    assert s.eval("=CONVERT(1,1/0,\"ft\")")=="#DIV/0!"
+    assert s.eval("=CONVERT(TRUE,\"m\",\"m\")")=="#VALUE!"
+}

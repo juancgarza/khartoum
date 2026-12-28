@@ -1,0 +1,149 @@
+namespace khartoum
+
+priv struct RowList { positions: Vec<u64> = [] }
+
+priv fn data_append(a: DataFrame,b: DataFrame) -> DataFrame fails { Fault } {
+    let out = DataFrame { columns: a.columns.clone() }
+    let index: Map<str,u64> = Map.new()
+    for j in 0..b.columns.len() {
+        let key = case_key(b.columns[j])
+        index.insert(key.clone(),j)
+        let found = false
+        for label in a.columns { if case_key(label)==key { found = true } }
+        if !found { out.columns.push(b.columns[j].clone()) }
+    }
+    let w = out.columns.len()
+    frame_budget(w,frame_rows(a)+frame_rows(b))?
+    let fields: Vec<u64> = []
+    for label in out.columns { fields.push(index.get(case_key(label)) ?? b.columns.len()) }
+    for i in 0..frame_rows(a) {
+        for j in 0..w {
+            out.cells.push(if j<a.columns.len() { a.cells[i*a.columns.len()+j].clone() } else { "" })
+        }
+    }
+    for i in 0..frame_rows(b) {
+        for col in fields {
+            out.cells.push(if col<b.columns.len() { b.cells[i*b.columns.len()+col].clone() } else { "" })
+        }
+    }
+    out
+}
+
+priv fn emit_join(mut out: DataFrame,mut size: u64,a: DataFrame,b: DataFrame,ai: u64,bi: u64,include_a: bool,expand: Vec<u64>) fails { Fault } {
+    frame_budget(out.columns.len(),frame_rows(out)+1)?
+    if include_a {
+        for j in 0..a.columns.len() {
+            let value = if ai<a.cells.len() { a.cells[ai+j].clone() } else { "" }
+            data_cost(mut size,value)?
+            out.cells.push(move value)
+        }
+    }
+    for j in expand {
+        let value = if bi<b.cells.len() { b.cells[bi+j].clone() } else { "" }
+        data_cost(mut size,value)?
+        out.cells.push(move value)
+    }
+}
+
+// Cross joins pair every row with every row in the other table. Check
+// the whole result size up front, then account for repeated strings as
+// each row is emitted. An empty input still has a well-defined schema.
+priv fn data_cross(a: DataFrame,b: DataFrame,step: DataStep) -> DataFrame fails { Fault } {
+    data_args(step,0,1,1)?
+    if !step.fields.is_empty() || step.args.len()!=1 { fail Fault { code:"A cross join has no matching keys." } }
+    let expand = data_indices(b,step.labels)?
+    frame_budget(a.columns.len()+expand.len(),frame_rows(a)*frame_rows(b))?
+    let out = DataFrame { columns:a.columns.clone() }
+    for j in expand { out.columns.push("${step.args[0]}${b.columns[j]}") }
+    frame_check(out)?
+    let size: u64 = 0
+    if b.cells.is_empty() { return out }
+    for i in 0..frame_rows(a) {
+        for j in 0..frame_rows(b) {
+            emit_join(mut out,mut size,a,b,i*a.columns.len(),j*b.columns.len(),true,expand)?
+        }
+    }
+    out
+}
+
+// Preserve source ordering for repeats. Match tuples with length-prefixed
+// type tags, so a text "1" does not accidentally join to a numeric 1.
+priv fn data_combine(a: DataFrame,b: DataFrame,fields: Vec<u64>,step: DataStep) -> DataFrame fails { Fault } {
+    if step.op=="append" { return data_append(a,b)? }
+    if step.op=="cross" { return data_cross(a,b,step)? }
+    if step.op=="parameter" { return data_parameter(a,b,fields,step)? }
+    data_args(step,1,fields.len()+1,0)?
+    let mode = step.mode.clone()
+    if !matches(" left right full inner leftAnti rightAnti leftSemi rightSemi ",mode) {
+        fail Fault { code: "Choose a join type." }
+    }
+    let left_only = mode=="leftAnti" || mode=="leftSemi"
+    let right_only = mode=="rightAnti" || mode=="rightSemi"
+    // An expanded nested anti join has nulls on the opposite side.
+    // A flat anti join returns only the unmatched source columns.
+    let expanded_anti = step.op=="join" && !step.labels.is_empty() && (mode=="leftAnti" || mode=="rightAnti")
+    let prefix = step.args[0].clone()
+    let secondary: Vec<str> = []
+    for i in 0..fields.len() { secondary.push(step.args[i+1].clone()) }
+    let right = data_indices(b,secondary)?
+    let expand: Vec<u64> = []
+    let out = DataFrame {}
+    if !right_only || expanded_anti { out.columns = a.columns.clone() }
+    if (!left_only || expanded_anti) && step.op!="joinSummary" {
+        if !step.labels.is_empty() && (!right_only || expanded_anti) { expand = data_indices(b,step.labels)? }
+        else {
+            for j in 0..b.columns.len() {
+                // Table.Join keeps a common inner key only once. Outer
+                // joins require distinct names for the two key columns.
+                let shared = false
+                if step.op=="joinFlat" && mode=="inner" {
+                    for k in 0..fields.len() {
+                        if right[k]==j && a.columns[fields[k]]==b.columns[j] { shared = true }
+                    }
+                }
+                if !shared { expand.push(j) }
+            }
+        }
+        for j in expand {
+            let label = b.columns[j].clone()
+            out.columns.push(if right_only && !expanded_anti { label.clone() } else { "$prefix$label" })
+        }
+    }
+    frame_check(out)?
+    let index: Map<str,u64> = Map.new()
+    let matches_by_key: Vec<RowList> = []
+    let size: u64 = 0
+    for i in 0..frame_rows(b) {
+        let offset = i*b.columns.len()
+        let key = data_key(b,offset,right,step.ignore_case)
+        let slot = index.get(key) ?? matches_by_key.len()
+        if slot==matches_by_key.len() {
+            index.insert(move key,slot)
+            matches_by_key.push(RowList {})
+        }
+        matches_by_key[slot].positions.push(offset)
+    }
+    if step.op=="joinSummary" { return data_join_measures(a,b,fields,step,index,matches_by_key)? }
+    let used: Set<u64> = Set.new()
+    for i in 0..frame_rows(a) {
+        let offset = i*a.columns.len()
+        let key = data_key(a,offset,fields,step.ignore_case)
+        if (try index.get(key)) is .Ok(slot) {
+            if mode=="rightAnti" || mode=="rightSemi" || mode=="right" || mode=="full" { let _ = used.insert(slot) }
+            if mode=="leftSemi" { emit_join(mut out,mut size,a,b,offset,b.cells.len(),true,expand)? }
+            if left_only || right_only { continue }
+            for item in matches_by_key[slot].positions { emit_join(mut out,mut size,a,b,offset,item,true,expand)? }
+        } else if mode=="left" || mode=="leftAnti" || mode=="full" {
+            emit_join(mut out,mut size,a,b,offset,b.cells.len(),true,expand)?
+        }
+    }
+    if right_only || mode=="right" || mode=="full" {
+        for i in 0..frame_rows(b) {
+            let offset = i*b.columns.len()
+            let key = data_key(b,offset,right,step.ignore_case)
+            let slot = index.get(key) ?? { fail Fault { code: "Join index changed." } }
+            if used.contains(slot)==(mode=="rightSemi") { emit_join(mut out,mut size,a,b,a.cells.len(),offset,!right_only || expanded_anti,expand)? }
+        }
+    }
+    out
+}

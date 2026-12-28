@@ -1,0 +1,126 @@
+namespace khartoum
+
+// Most whole-column expressions end with a repeated value. ROW(A:A)
+// and a long SEQUENCE instead have a constant difference between rows.
+// A nonzero step is only valid for a one-column matrix. Its last stored
+// value is the first term of the progression, and is counted exactly once.
+priv fn column_step(sheet: Sheet,src: Operand) -> f64 {
+    if src.value.matrix==0 || src.area.width()!=1 { return 0.0 }
+    sheet.arrays[src.value.matrix-1].step
+}
+
+priv fn column_matrix(mut sheet: Sheet,h: u64,data: Vec<Value>,step: f64) -> Value fails { Fault } {
+    let n=data.len()
+    let v=matrix_rows(mut sheet,1,h,data)?
+    if step!=0.0 && h>n && data[n-1].numeric {
+        if !std.f64.is_finite(data[n-1].number+step*(h-n).to_f64()) { fail Fault {code:"#NUM!"} }
+        sheet.arrays[v.matrix-1].step=step
+    }
+    v
+}
+
+priv fn column_count(sheet: Sheet,src: Operand,h: u64) -> u64 fails { Fault } {
+    if src.area.height()==1 { return 1 }
+    if src.area.height()!=h { fail Fault {code:"#SIZE!"} }
+    physical_rows(sheet,src)
+}
+
+// A series' boolean value only changes at zero. Include the zero
+// and the following row when they occur in the varying suffix.
+priv fn truth_rows(sheet: Sheet,src: Operand) -> u64 {
+    let n=physical_rows(sheet,src)
+    let step=column_step(sheet,src)
+    if step==0.0 { return n }
+    let first=sheet.arrays[src.value.matrix-1].data[n-1].number
+    let offset=std.f64.round(-first/step)
+    if offset<0.0 || offset>(src.area.height()-n).to_f64() || first+offset*step!=0.0 { return n }
+    std.num.min(src.area.height(),n+offset.to_u64()+1)
+}
+
+// Compare the first and last terms, then bisect the ordered suffix.
+// Use three-way ordering so equality can still match the crossing row.
+priv fn comparison_rows(mut sheet: Sheet,a: Operand,b: Operand,n: u64,h: u64,depth: u64) -> u64 {
+    let lo=n-1
+    let hi=h-1
+    let last=compare(broadcast(mut sheet,a,0,hi,depth),broadcast(mut sheet,b,0,hi,depth))
+    if compare(broadcast(mut sheet,a,0,lo,depth),broadcast(mut sheet,b,0,lo,depth))==last { return n }
+    while hi-lo>1 {
+        let mid=(lo+hi)/2
+        let sign=compare(broadcast(mut sheet,a,0,mid,depth),broadcast(mut sheet,b,0,mid,depth))
+        if sign==last { hi=mid } else { lo=mid }
+    }
+    hi+1
+}
+
+// Addition, subtraction and constant scaling preserve an arithmetic
+// progression. In particular, a mask that is false beyond the data turns
+// a long series into a short prefix ending with repeated zeros.
+priv fn column_binary(mut sheet: Sheet,a: Operand,b: Operand,op: u8,equal: bool,different: bool,depth: u64) -> Value fails { Fault } {
+    let x=column_step(sheet,a)
+    let y=column_step(sheet,b)
+    let h=std.num.max(a.area.height(),b.area.height())
+    if a.area.width()!=1 || b.area.width()!=1 { fail Fault {code:"#SIZE!"} }
+    let n=std.num.max(column_count(sheet,a,h)?,column_count(sheet,b,h)?)
+    let comparison=op==60 || op==61 || op==62
+    if comparison {
+        if x!=0.0 && y!=0.0 { fail Fault {code:"#SIZE!"} }
+        n=comparison_rows(mut sheet,a,b,n,h,depth)
+    }
+    let _=array_size(1,n)?
+    let step=if comparison { 0.0 } else if op==43 { x+y } else if op==45 { x-y } else if op==42 && (x==0.0 || y==0.0) {
+        let v=if x==0.0 { broadcast(mut sheet,a,0,n-1,depth) } else { broadcast(mut sheet,b,0,n-1,depth) }
+        let factor=number_in(v,date_input(sheet)) ?? 0.0
+        factor*(x+y)
+    } else if op==47 && y==0.0 {
+        let v=broadcast(mut sheet,b,0,n-1,depth)
+        let factor=number_in(v,date_input(sheet)) ?? 0.0
+        if factor==0.0 { 0.0 } else { x/factor }
+    } else { fail Fault {code:"#SIZE!"} }
+    let data: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let l=broadcast(mut sheet,a,0,i,depth)
+        let r=broadcast(mut sheet,b,0,i,depth)
+        let v=try { binary(l,r,op,equal,different,date_input(sheet))? }
+            catch { Fault {code} => Value {error:code} }
+        data.push(v)
+    }
+    column_matrix(mut sheet,h,data,step)?
+}
+
+// The mask is constant beyond its stored rows. Only the selected arm
+// supplies a progression in that suffix. Inactive errors stay inactive.
+priv fn column_if(mut sheet: Sheet,op: str,mask: Operand,yes: Operand,no: Operand,h: u64,depth: u64) -> Value fails { Fault } {
+    let rows=column_count(sheet,mask,h)?
+    if op=="IF" { rows=truth_rows(sheet,mask) }
+    let n=std.num.max(rows,std.num.max(column_count(sheet,yes,h)?,column_count(sheet,no,h)?))
+    let _=array_size(1,n)?
+    let data: Vec<Value> = Vec.with_capacity(n)
+    let step=0.0
+    for i in 0..n {
+        let v=try {
+            let probe=broadcast(mut sheet,mask,0,i,depth)
+            let source=if op!="IF" {
+                if caught_error(probe,op) { yes } else { mask }
+            } else if truth(probe)? { yes } else { no }
+            if i+1==n { step=column_step(sheet,source) }
+            broadcast(mut sheet,source,0,i,depth)
+        } catch { Fault {code} => Value {error:code} }
+        data.push(v)
+    }
+    column_matrix(mut sheet,h,data,step)?
+}
+
+priv fn include_progression(mut stats: Stats,first: f64,step: f64,count: u64) {
+    let n=count.to_f64()
+    let last=first+step*(n-1.0)
+    let mean=first+step*((n-1.0)*0.5)
+    let spread=n*(n-1.0)*(n+1.0)/12.0*step*step
+    // Merge the mean as a group, then add its within-group variation.
+    // PRODUCT uses the individual values and never takes this path.
+    include_copies(mut stats,mean,count)
+    stats.low=std.f64.min(stats.low,std.f64.min(first,last))
+    stats.high=std.f64.max(stats.high,std.f64.max(first,last))
+    stats.variance_sum+=spread
+    stats.squares+=spread
+    stats.present+=count
+}

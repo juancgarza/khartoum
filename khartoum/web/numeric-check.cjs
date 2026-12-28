@@ -49,8 +49,17 @@ a.evaluateEdits(0,[[0,1,'2','-2']]);
 assert(!a.numeric);
 assert.equal(a.getFormattedCellValue(0,2,6),'#DIV/0!');
 verify(a);verify(b);
-for(const text of ['='.concat('('.repeat(150),'2',')'.repeat(150)),'='+'ABS('.repeat(150)+'0'+')'.repeat(150)]){
-  const result=runBloodWorkbook(engine,'T\tData\n0\t'+text,46000);
-  assert.match(result,/#DEPTH!/);
+// Both the fast graph and the general evaluator must be usable after a
+// depth error. A Wasm trap here would also break the next calculation.
+for(const head of ['(','ABS(','IF(TRUE,','SUM(','LET(x,1,','MAX(']){
+  for(const levels of [64,150]){
+    const text='='+head.repeat(levels)+'2'+')'.repeat(levels);
+    const result=[...bloodResults(runBloodWorkbook(engine,'T\tData\n0\t'+text+'\n1\t=6*7',46000))];
+    const actual=result.find(c=>c.id===0);
+    assert.deepEqual([actual.type,actual.text],levels===64?[1,'2']:[16,'#DEPTH!'],head+levels);
+    assert.equal(result.find(c=>c.id===1).text,'42');
+  }
 }
+verify(b);
+console.log('Nested functions and post-error recalculation passed.');
 console.log(checked+' typed outputs matched the general Blood evaluator.');

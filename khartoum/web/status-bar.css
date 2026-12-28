@@ -1,0 +1,32 @@
+#app #stats{display:flex;align-items:center;max-width:54vw;min-width:0;margin-inline-start:4px;gap:4px}
+#app #stats:empty{display:none}
+#stats .status-message{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#stats .status-values{display:flex;overflow-x:auto;scrollbar-width:none;gap:2px}
+#stats button{flex:none;padding:5px 7px;font:12px var(--mono);gap:7px;color:var(--muted)}
+#stats button strong{font-size:13px;letter-spacing:0;font-weight:600;color:var(--strong)}
+#stats button:hover strong,.status-panel [data-metric]:hover{color:var(--accent)}
+#stats button.status-more{padding:5px}
+#stats .status-more svg,.status-panel svg{width:15px;height:15px}
+.panel.status-panel{width:min(406px,95vw)}
+.status-panel .status-range{letter-spacing:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent);font:600 14px var(--mono)}
+.status-panel .caption{flex:none}
+.status-panel .metric-rows{border-block:1px solid var(--edge)}
+.status-panel .metric-rows .row{justify-content:space-between;padding:5px 0}
+.status-panel .metric-rows .row+.row{border-top:1px solid var(--line)}
+.status-panel .metric-rows .check{font-size:14px;gap:9px;min-height:32px;cursor:pointer}
+.status-panel [data-metric]{font:13px var(--mono);color:var(--strong);padding:8px;gap:10px}
+.status-panel [data-metric] strong{font-size:14px;font-weight:600;letter-spacing:0;overflow:hidden;text-overflow:ellipsis}
+.status-panel [data-metric] svg{color:var(--muted);flex:none}
+.status-panel .metric-none{padding-right:9px;color:var(--muted)}
+.status-panel .status-hint{min-height:3em;overflow-wrap:anywhere}
+@media(max-width:1100px){#app #stats{max-width:43vw}}
+@media(max-width:850px){
+  #app #stats{max-width:34px;flex:none;margin:0}
+  #stats .status-values,#stats .status-message{display:none}
+  #stats button.status-more{height:32px;width:32px;padding:8px}
+}
+@media(max-width:420px){
+  .panel.status-panel{padding:14px}
+  .status-panel .metric-rows .check{font-size:12px;gap:5px}
+  .status-panel [data-metric]{font-size:12px;gap:5px;padding:8px 3px}
+}

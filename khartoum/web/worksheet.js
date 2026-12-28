@@ -11,10 +11,11 @@ function icon(name) {
 document
   .querySelectorAll("[data-icon]")
   .forEach((i) => (i.outerHTML = icon(i.dataset.icon)));
+const worksheetModule = new WebAssembly.Module(
+  Uint8Array.from(atob("WASM_BASE64"), (c) => c.charCodeAt(0)),
+);
 const engine = new WebAssembly.Instance(
-  new WebAssembly.Module(
-    Uint8Array.from(atob("WASM_BASE64"), (c) => c.charCodeAt(0)),
-  ),
+  worksheetModule,
   {env:{kh_sheet_request:worksheetRequest}},
 ).exports;
 engine.__wasm_call_ctors();
@@ -25,28 +26,15 @@ const view = $("viewport"),
   edit = $("editor"),
   menu = $("menu"),
   modal = $("modal");
-const seq = (n) => Array.from({ length: n }, (_, i) => i),
-  col = (x) =>
-    x >= 26
-      ? col(Math.floor(x / 26) - 1) + col(x % 26)
-      : String.fromCharCode(65 + x),
-  ref = (x, y) => col(x) + (y + 1);
-const parse = s=>csvRows(s,"\t");
-const tsv = (rows) => rows.map((r) => r.join("\t")).join("\n") + "\n";
-const sheet = (name, rows = [[""]]) => ({
-  name,
-  rows,
-  styles: {},
-  charts: false,
+const measureContext=document.createElement('canvas').getContext('2d');
+const tips = document.createElement("div");
+tips.id = "suggestions";
+tips.hidden = true;
+document.body.append(tips);
+window.addEventListener('beforeunload',e=>{
+  if(storageState.volatile||dirty){e.preventDefault();e.returnValue=''}
 });
-const key = "khartoum.workbook.v1"+(demoProfile?".demo":snapshotSuffix()),
-  money = (n) =>
-    n.toLocaleString("en-US", {
-      style: "currency",
-      currency: "USD",
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2,
-    });
+const key = "khartoum.workbook.v1"+(demoProfile?".demo":snapshotSuffix());
 function demo() {
   const rows = [
     ["Category", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "H1 total"],
@@ -126,10 +114,6 @@ let book = demoProfile?exampleWorkbook():demo(),
   dirty = false,
   rows = 50,
   cols = 20;
-const current = () => book.sheets[book.index],
-  raw = (x, y) => current().rows[y]?.[x] ?? "",
-  styleAt = (x, y) => current().styles[ref(x, y)] || EMPTY_STYLE;
-const numeric = (v) => v !== undefined && v !== "" && Number.isFinite(+v);
 function notice(s) {
   clearTimeout(timer);
   $("toast").textContent = s;
@@ -139,81 +123,113 @@ function notice(s) {
 function compute() {
   calculateWorkbook();
 }
-function rect() {
-  return [
-    Math.min(a.x, b.x),
-    Math.min(a.y, b.y),
-    Math.max(a.x, b.x),
-    Math.max(a.y, b.y),
-  ];
-}
 function each(fn) {
+  if(forAreas(fn))return;
   const [l, t, r, d] = rect();safeArea(l,t,r,d);
   for (let y = t; y <= d; y++) for (let x = l; x <= r; x++) fn(x, y);
 }
 function format(patch) {
-  change(() =>
-    visibleArea((x, y) => {
-      const id = ref(x, y);
-      Object.assign((current().styles[id] ??= {}), patch);
-    }),true,
-  );
+  changeSheets(()=>updateSelectionStyles(style=>Object.assign(style,patch),{
+    runs:(x,y)=>changeRunDefaults(x,y,patch)
+  }),true);
 }
 function paint(td, x, y, printing=false) {
   const v=valueAt(x,y),st=placeConditional(td,x,y,styleAt(x,y)),n=numberAt(x,y,v),num=n!==null;
   td.className=num?'num':errorsByValue[v]?'err':'';
-  const formulaMode=current().showFormulas&&/^[=+@]/.test(raw(x,y));
-  const text=formulaMode?raw(x,y):renderedValue(v,n,st);
+  const formulaMode=current().showFormulas&&!concealedCell(current(),x,y)&&/^[=+@]/.test(raw(x,y));
+  const label=!formulaMode&&!num&&st.numFmt&&model.getCellType(book.index,y+1,x+1)===2;
+  const text=formulaMode?editorFormula(raw(x,y),x,y):num?showNumberSeparators(renderedValue(v,n,st),st):
+    label?formattedLabel(v,st):v;
   if(formulaMode)td.classList.add('show-formula');
   if(/^=SPARKLINE\(/i.test(raw(x,y))&&!formulaMode)td.classList.add('spark');
   const span = document.createElement("span");
-  span.textContent=st.hideValue?'':text;
+  span.textContent=st.hideValue||current().hideZeros&&!formulaMode&&n===0?'':text;
   span.className=st.wrap||text.includes('\n')?'wrapped':'';
   td.replaceChildren(span);
   const note=current().notes?.[ref(x,y)];
   td.classList.toggle('noted',!!note);
-  td.title=note||errorsByValue[v]||text;
-  if(st.glyph){
-    const glyph=element('i','glyph',st.glyph);glyph.style.color=st.glyphColor;td.prepend(glyph);
-  }
-  paintControl(td,span,x,y,st,v);linkInCell(td,x,y);
+  if(!printing&&validationMarkers.get(current())?.has(ref(x,y)))td.classList.add('invalid-entry');
+  const pending=!formulaMode&&isStaleResult(x,y);
+  td.title=(pending?'Pending calculation · F9\n':'')+(note||errorsByValue[v]||text);
+  td.classList.toggle('stale',pending&&book.calculation?.mark!==false);
+  paintConditional(td,st);
+  if(!formulaMode)paintControl(td,span,x,y,st,v);
+  linkInCell(td,x,y);
+  if(!formulaMode&&!printing)paintRecord(td,x,y);
+  if(!formulaMode)paintPicture(td,span,x,y,printing);
   const fill=num && Number.isFinite(st.above) && n > st.above ? "#ffe49e" : st.bg || "";
-  const fg=num && n < 0 && ["accounting","currency"].includes(st.format) ? "#bd4b45" : st.color || "";
+  const ink=!formulaMode&&formatInk(st,n,label);
+  const fg=ink||(!st.numFmt&&num&&n<0&&["accounting","currency"].includes(st.format)?"#bd4b45":st.color||"");
   Object.assign(td.style, {
     background:fill,
     color:printing&&!fill?fg:displayColor(fg,fill),
     fontWeight: st.bold ? "650" : "",
     fontStyle: st.italic ? "italic" : "",
-    textDecoration: [st.underline?"underline":"",st.strike?"line-through":""].join(" ").trim(),
+    textDecoration: [st.underline?"underline":"",st.strike||pending&&book.calculation?.mark!==false?"line-through":""].join(" ").trim(),
+    textDecorationStyle:String(st.underline).startsWith('double')?'double':'',
     alignItems:({top:"flex-start",bottom:"flex-end"})[st.vertical]||"",
-    textAlign: st.align || "",
+    textAlign: st.align==='centerContinuous'?'center':st.align || "",
     fontSize: st.size ? st.size + "px" : "",
     fontFamily: st.font || "",
     boxShadow:edgeShadow(st),...(st.bar?{backgroundImage:st.bar}:{}),
   });
+  if(!printing&&current().pivotViews?.length)paintPivotLabel(td,span,x,y);
+  const table=tableAt(x,y);
+  if(table)paintTableCell(td,table,x,y,printing);
+  const runs=current().runs?.[ref(x,y)];
+  if(runs&&!formulaMode&&span.textContent===v&&span.parentNode===td&&runs.at(-1)?.end===v.length){
+    td.style.textDecoration='';paintTextRuns(span,v,runs,st,printing);
+  }
+  if(!formulaMode&&span.parentNode===td&&needsAlignment(st)){
+    td.classList.add('aligned-text');
+    paintAlignment(td,span,st,cellLayoutBox(x,y,printing),num);
+  }
+  if(st.edges||st.fillPattern)cellDecorations(td,st);
+  markIssue(td,x,y,printing);markThread(td,x,y,printing);
+  if(!formulaMode&&current().sparklines?.length)paintSpark(td,x,y,printing);
 }
 function render() {
+  resetSparks();
   const s = current();
+  zoom=s.zoom||100;
   $("title").textContent = book.name;
   document.title = book.name + " · Khartoum";
   if(window.khartoumUI)window.khartoumUI.tabs($("tabs"),{
     sheets:book.sheets,index:book.index,icon,bindTab,
-    choose:(i,btn)=>attempt(()=>i===book.index?tabMenu(btn,i):switchTo(i))
+    choose:(i,btn,e)=>attempt(()=>chooseSheetTab(i,btn,e))
   });
   else $("tabs").replaceChildren(
     ...book.sheets.flatMap((s,i)=>s.hidden?[]:[tabButton(s,i)]),
   );
-  renderDataLink();updateUndo();layout();highlight();
+  pivotFieldPane?.sync();navigationPane?.sync();
+  paintSheetSelection();renderDataLink();updateUndo();layout();highlight();refreshAuditing();
 }
+$("sheetCount").onclick=sheetCountMenu;
+$("calculation").onclick=calculationPanel;
+$("stats").closest('footer').addEventListener('contextmenu',e=>{
+  if(e.target.closest('#tabs,#list,#add,#groupedSheets,#calculation,#pivotFields,#quickAnalysis,#zoom,#sheetCount'))return;
+  e.preventDefault();attempt(statusPanel);
+});
+$("pivotFields").onclick=()=>attempt(()=>pivotFieldsPanel());
+$("quickAnalysis").onclick=()=>attempt(quickAnalysis);
+$("pageMode").onclick=()=>attempt(toggleBreakPreview);
 function highlight() {
+  explanationPane?.sync();
+  const report=pivotAt();
+  $('pivotFields').hidden=!report||!!report.filterOnly||pivotFieldPane?.isOpen(report);
+  showCalculationStatus();
+  updateBreakPage();
   highlightCharts();
   paintSelection();
   const [l,t,r,d]=rect();
-  $("address").value = ref(l, t) + (r === l && t === d ? "" : ":" + ref(r, d));
+  const mask=activeAreas();
+  $("address").value = (mask&&book.r1c1?mask.rectangles?.map(displayedAddress).join(","):mask?.text)||(activeBand()?bandAddress():displayedAddress([l,t,r,d]));
+  $("address").title=mask?mask.ids.length.toLocaleString('en-US')+' cells selected · '+displayedAddress([a.x,a.y,a.x,a.y]):book.r1c1?'Name or range · R1C1':'Name or cell range';
   $("address").style.width=Math.min(210,Math.max(87,$("address").value.length*8+26))+"px";
-  bar.value = raw(a.x, a.y);
+  const inputStatus=worksheetStatus();
   dirty = false;
-  $("stats").textContent=selectionStats();
+  renderStatusBar(inputStatus,mask);
+  $("quickAnalysis").hidden=!!(mask||activeBand()||current().chartSheet||groupedSheets().length||l===r&&t===d);
   const st = styleAt(a.x, a.y);
   for (const prop of ["bold", "italic", "underline", "border","strike","wrap"])
     $(prop).classList.toggle("on", !!st[prop]);
@@ -221,7 +237,10 @@ function highlight() {
     $(f).classList.toggle("on", st.format === f);
   $("merge").classList.toggle("on",!!mergeAt(a.x,a.y));
   $("formatSelect").firstChild.textContent=formatLabels[st.format]||(st.numFmt?"Custom":"General");
-  $("size").value = st.size || 13;
+  const size=$("size"),points=Number(st.size)||13;
+  if(!Array.from(size.options).some(o=>Number(o.value)===points))
+    size.add(new Option(points,points),Array.from(size.options).find(o=>Number(o.value)>points)||null);
+  size.value=points;
   const font=$("font");
   if(st.font&&!Array.from(font.options).some(o=>o.value===st.font))font.add(new Option(st.font,st.font));
   font.value=st.font||(document.documentElement.dataset.face==="sans"?"Arial":"OpenMono");
@@ -232,6 +251,7 @@ function select(x, y, extend = false, reveal = true) {
   x = Math.max(0, Math.min(maxCols-1, x));
   y = Math.max(0, Math.min(maxRows-1, y));
   const merge=mergeAt(x,y);if(merge&&!extend)[x,y]=merge;
+  if(!selectableCell(current(),x,y))return;
   b = {x,y};
   if(!extend)a={...b};
   if(reveal)revealCell(x,y);
@@ -431,14 +451,15 @@ function nameCheck(s, idx = -1) {
   )
     throw Error("A sheet with this name already exists");
 }
-function add(s) {
-  if (book.sheets.length >= 128)
-    throw Error("This workbook already has 128 sheets.");
+function add(s) {return addCheckedSheet(s)}
+function addCheckedSheet(s,verify=null,now=null) {
+  if (book.sheets.length >= maxSheets)
+    throw Error("This workbook already has "+maxSheets+" sheets.");
   rememberTab();
   change(() => {
     book.sheets.push(s);
     book.index = book.sheets.length - 1;
-  });
+  },false,null,verify,now);
   switchTo(book.index);
 }
 $("add").onclick = () =>
@@ -453,8 +474,23 @@ $("add").onclick = () =>
     "Create",
   );
 $("list").onclick=()=>showAllSheets($("list"));
+function removeActiveSheet(){
+  const i=book.index;
+  adjustQueryParams(i,null);
+  for(const tab of book.sheets)if(tab.plots)tab.plots=tab.plots.filter(p=>p.sheet!==current().name);
+  for(const table of current().tables||[])rewriteTable(table,'remove');
+  if(current().tables?.length)model=freshModel();
+  for(const item of current().customViews||[])if(item.active)removeCustomView(item.id);
+  model.deleteSheet(i);
+  repairSparkGroups();
+  book.sheets.splice(i,1);
+  refreshFormulas();
+  book.index=book.sheets.findIndex(tab=>!tab.hidden);
+}
 function tabMenu(el, i) {
   const opts = [
+    ...groupingOptions(),
+    protectionItems()[0],
     [
       "Rename",
       () =>
@@ -462,12 +498,11 @@ function tabMenu(el, i) {
           nameCheck(v, i);
           change(() => {
             for(const tab of book.sheets){
+              for(const p of tab.plots||[])if(p.sheet===current().name)p.sheet=v;
               if(tab.pivot?.sheet===current().name)tab.pivot.sheet=v;
-              for(const rule of tab.validations||[]){
-                if(rule.kind!=='range'||!rule.source.includes('!'))continue;
-                if(sourceArea(rule.source).i===i)rule.source=sheetPrefix(v)+rule.source.slice(rule.source.lastIndexOf('!')+1);
-              }
+              for(const view of tab.pivotViews||[])if(view.source.sheet===current().name)view.source.sheet=v;
             }
+            for(const c of book.slicerCaches||[])for(const r of c.reports||[])if(r.sheet===current().name)r.sheet=v;
             adjustQueryParams(i,v);
             model.renameSheet(i, v);
             current().name = v;
@@ -481,23 +516,18 @@ function tabMenu(el, i) {
       () =>
         ask("Duplicate sheet", current().name + " copy", (v) => {
           nameCheck(v);
-          add({ ...structuredClone(current()), name: v });
+          add(duplicateTableSheet(current(),v));
         }),
       "Copy",
     ],
   ];
+  if(current().chartSheet)opts.push(['Show as worksheet',showChartGrid,'Sheet']);
   opts.push(...tabOptions(el,i));
   if (book.sheets.some((s,k)=>k!==i&&!s.hidden))
     opts.push([
       "Delete sheet",
       () => {
-        change(() => {
-          adjustQueryParams(i,null);
-          model.deleteSheet(i);
-          book.sheets.splice(i, 1);
-          refreshFormulas();
-          book.index = book.sheets.findIndex(tab=>!tab.hidden);
-        });
+        change(removeActiveSheet);
         switchTo(book.index);
         notice("Sheet removed. Undo to restore.");
       },
@@ -529,13 +559,19 @@ function download(filename, content, type = "text/tab-separated-values") {
 $("file").onclick = () =>
   popup($("file"), [
     ["Open workbook…", openBook, "FolderOpen"],
+    ...(book.importKind||book.importWarnings?.length?[["Workbook import…", reportImport, "FileSpreadsheet"]]:[]),
     ...(originalSnapshot?[["Open original snapshot…",openOriginal,"RotateCcw"]]:[]),
     ["Local workbooks…",()=>localLibrary(false),"FolderOpen"],
+    ["Example gallery…",exampleGallery,"BookOpen"],
+    ["Tack Room example",openTackRoom,"ChartColumn"],
+    ["Grandstand pivot example",openGrandstand,"TableProperties"],
     ["Save a version…",versionPrompt,"FileClock"],
     ["Version history…",()=>localLibrary(true),"History"],
     ["Compare with file…",chooseComparison,"ArrowLeftRight"],
+    ["Excel compatibility…",()=>compatibilityDialog(),"FileSpreadsheet"],
     ["Make a copy…",duplicateWorkbook,"Copy"],
     ["Print / PDF…",printDialog,"Printer"],
+    ["Page setup…",()=>pageDialog(),"Settings2"],
     [
       "New workbook",
       () =>
@@ -577,7 +613,10 @@ $("file").onclick = () =>
 $("export").onclick = () =>
   popup($("export"), [
     ["Excel workbook (.xlsx)", () => excelDownload(), "FileSpreadsheet"],
+    ...hasExportQueries()?[["Excel with Power Query…",exportPowerQueryDialog,"TableColumnsSplit"]]:[],
     ["Excel values only (.xlsx)", () => excelDownload(true), "FileSpreadsheet"],
+    ["Excel template (.xltx)", () => excelDownload(false,true), "FileSpreadsheet"],
+    ["Excel compatibility…",()=>compatibilityDialog(),"ArrowLeftRight"],
     ["Portable workbook (.html)…",portableDialog,"PackageOpen"],
     ["Print / PDF…",printDialog,"Printer"],
     [
@@ -603,6 +642,7 @@ $("export").onclick = () =>
       "Table2",
     ],
   ]);
+$("agent").onclick=()=>agentWorkbench();
 $("macro").onclick=()=>recording?setRecording(false):showMacroEditor();
 const tools = $("tools");
 function tool(id, label, img, fn) {
@@ -694,38 +734,7 @@ for (const [p, img] of [
     applyNumberFormat(styleAt(a.x, a.y).format === p ? "general" : p),
   );
 divider();
-tool("sum", "Insert function", "Sigma", (el) =>
-  popup(
-    el,
-    ["SUM", "AVERAGE", "COUNT", "MIN", "MAX"].map((op) => [
-      op,
-      () => {
-        const [l, t, r, d] = rect();
-        const range = l !== r || t !== d;
-        if (!range && !t) {
-          startEdit("=" + op + "(");
-          return;
-        }
-        const target = range ? d + 1 : t;
-        if (target >= maxRows || raw(l, target)) {
-          notice("Choose a range with a blank cell below it.");
-          return;
-        }
-        const formula =
-          "=" +
-          op +
-          "(" +
-          ref(l, range ? t : 0) +
-          ":" +
-          ref(r, range ? d : t - 1) +
-          ")";
-        writeCells(() => set(l, target, formula));
-        select(l, target);
-        focusGrid();
-      },
-    ]),
-  ),
-);
+tool("sum","AutoSum","Sigma",autoSumMenu).title="AutoSum (Alt+=)";
 tool(
   "chartsBtn",
   "Insert a chart",
@@ -733,13 +742,18 @@ tool(
   () => chartDialog(),
 );
 function scale(n) {
-  zoom = Math.min(150, Math.max(60, n));
-  layout();
+  zoom = Math.min(400, Math.max(10, Math.round(n)));
+  if(zoom===100)delete current().zoom;else current().zoom=zoom;
+  layout();save();
 }
 $("minus").onclick = () => scale(zoom - 10);
 $("plus").onclick = () => scale(zoom + 10);
 $("scale").onclick = () => scale(100);
-function startEdit(initial = raw(a.x, a.y)) {
+function startEdit(initial) {
+  if(formatBrush)stopPainter();
+  if(!editableCell(current(),a.x,a.y)){notice(ref(a.x,a.y)+' is locked on this protected sheet.');return}
+  const changed=initial!=null&&(initial!==raw(a.x,a.y)||groupedSheets().length>1);
+  initial=initial==null?displayedSource(a.x,a.y):typeAsText(a.x,a.y)?initial:editorFormula(initial);
   revealCell(a.x,a.y);
   const c=cellBox(a.x,a.y);
   edit.hidden = false;
@@ -750,7 +764,7 @@ function startEdit(initial = raw(a.x, a.y)) {
     height: c.offsetHeight + "px",
   });
   edit.value = bar.value = initial;
-  dirty = initial !== raw(a.x, a.y);
+  dirty = changed;
   edit.focus();
   edit.setSelectionRange(initial.length, initial.length);updateEditor(edit);
 }
@@ -761,7 +775,7 @@ $("address").onkeydown = (e) => {
     return;
   }
   if (e.key !== "Enter") return;
-  try{goTo(e.target.value);focusGrid()}catch(err){notice(err.message);highlight()}
+  try{goToInput(e.target.value);focusGrid()}catch(err){notice(err.message);highlight()}
 };
 window.addEventListener("resize", layout);
 window.addEventListener("keydown", (e) => {

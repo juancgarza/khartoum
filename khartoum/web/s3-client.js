@@ -1,12 +1,4 @@
 "use strict";
-const awsEncode=s=>encodeURIComponent(s).replace(/[!'()*]/g,c=>"%"+c.charCodeAt(0).toString(16).toUpperCase());
-function objectPath(bucket,key=""){
-  if(!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket))throw Error("Enter a valid bucket name.");
-  if(key==="."||key==="..")throw Error("Use the SDK for a key consisting only of a dot segment.");
-  // Encode the whole key as one segment, including slashes, so browsers do not
-  // normalize user-controlled path components during fetch.
-  return "/"+bucket+(key?"/"+awsEncode(key):"");
-}
 const s3Text=(node,name)=>node?.getElementsByTagName(name)[0]?.textContent??"";
 const s3Rows=(node,name)=>Array.from(node.getElementsByTagName(name));
 const asXml=text=>new DOMParser().parseFromString(text,"application/xml");

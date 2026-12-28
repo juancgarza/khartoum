@@ -1,0 +1,80 @@
+#sheetBody{display:contents}
+#sheetBody.fields-open{display:flex;flex:1;min-height:0;min-width:0;overflow:hidden}
+#sheetBody.fields-open #viewport{min-width:0}
+#pivotFields{flex:none;font:600 12px var(--sans);gap:5px;color:var(--accent);background:var(--pale)}
+#pivotFields:hover{background:var(--active)}
+#pivotFields[hidden],#pivotFieldList [hidden],.pivot-measure-settings [hidden]{display:none!important}
+#pivotFieldList{
+  width:clamp(330px,27vw,410px);flex:none;min-height:0;display:flex;flex-direction:column;
+  background:var(--panel);border-left:1px solid var(--edge);color:var(--ink);font:13px var(--sans)
+}
+#pivotFieldList>.row{padding:11px 10px 0 16px;gap:3px}
+#pivotFieldList h2{margin:0;letter-spacing:-.025em;font:650 16px var(--sans);color:var(--strong)}
+#pivotFieldList small{font:12px/1.4 var(--sans);color:var(--muted)}
+#pivotFieldList button{font-size:12px}
+#pivotFieldList .pfl-source{font:11px var(--mono);margin:2px 16px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
+#pivotFieldList .check{display:flex;align-items:center;gap:8px;cursor:pointer;white-space:nowrap;font-size:12px}
+#pivotFieldList .check input{flex:none;cursor:pointer}
+#pivotFieldList .row{gap:5px}
+#pivotFieldList svg{width:15px;height:15px}
+#pivotFieldList :is(input[type=search],select){padding:7px 9px;background:var(--surface);border:1px solid var(--edge);border-radius:5px;min-width:0;flex:1}
+#pivotFieldList :is(button,input,select):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#pivotFieldList [aria-pressed=true]{background:var(--pale);color:var(--accent)}
+.pfl-body{padding:0 14px 12px;min-height:0;overflow:auto;flex:1;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(128px,1fr) auto;gap:13px}
+.pfl-chooser{display:flex;flex-direction:column;gap:7px;min-height:0}
+.pfl-list,.pfl-zone{
+  overflow:auto;min-height:0;scrollbar-width:thin;scrollbar-color:var(--edge) transparent;
+  border:1px solid var(--line);border-radius:5px;background:var(--surface);padding:4px
+}
+.pfl-list{flex:1}
+.pfl-entry{display:flex;align-items:center;border-radius:4px;cursor:grab}
+.pfl-entry .check{flex:1;min-width:0;padding:7px}
+.pfl-entry:hover,.pfl-entry:focus-within{background:var(--raised)}
+.pfl-entry .check>span{font-size:13px;overflow:hidden;text-overflow:ellipsis;cursor:grab}
+.pfl-entry .check input:checked+span{color:var(--strong);font-weight:600}
+.pfl-entry .check em{color:var(--accent);margin-right:4px}
+.pfl-entry button{color:var(--muted)}
+.pfl-entry button:hover{background:var(--active);color:var(--accent)}
+.pfl-empty{display:block;text-align:center;padding:14px}
+.pfl-areas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 9px;padding:11px 0 12px}
+.pfl-label{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;margin-bottom:6px;color:var(--ink)}
+.pfl-label .studio-icon{color:var(--muted)}
+.pfl-zone{height:clamp(76px,10.2dvh,133px);border-style:solid}
+.pfl-zone:empty{border:1px dashed var(--edge);background:var(--panel)}
+.pfl-board>.row{justify-content:space-between}
+.pfl-board>.row select{max-width:53%;font-size:12px}
+.pfl-chip{gap:3px;border-radius:4px;padding:7px 3px;cursor:grab;font-weight:500;background:var(--raised);width:100%}
+.pfl-chip:hover,.pfl-chip:focus-visible{background:var(--hover);color:var(--strong)}
+.pfl-chip+.pfl-chip{margin-top:4px}
+.pfl-chip .studio-icon{color:var(--muted)}
+.pfl-chip span:nth-child(2){flex:1;text-align:left;text-overflow:ellipsis;overflow:hidden}
+.pfl-chip.pfl-axis{color:var(--accent);background:var(--pale)}
+.pfl-dragging .pfl-hover{box-shadow:inset 0 0 0 1px var(--accent);background:var(--pale)}
+.pfl-before{box-shadow:0 -2px 0 var(--accent)}
+.pfl-apply{padding:10px 14px 12px;border-top:1px solid var(--line)}
+.pfl-apply .pfl-status{display:block;margin-bottom:7px;overflow-wrap:anywhere;max-height:54px;overflow:auto}
+#pivotFieldList .pfl-status.fault{color:var(--danger)}
+.pfl-apply .primary{padding:9px 14px}
+.pivot-measure-settings .pivot-base{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.pivot-measure-settings .pivot-base select,.pivot-caption select{width:100%;min-width:0}
+@media(max-width:1000px){#pivotFields span{display:none}}
+@media(max-width:740px){
+  #sheetBody.fields-open{flex-direction:column}
+  #pivotFieldList{width:100%;height:min(75%,555px);border-top:1px solid var(--edge);border-left:none}
+  #pivotFieldList>.row{padding:4px 9px 2px 13px}
+  #pivotFieldList h2{font-size:15px}
+  #pivotFieldList .pfl-source{display:none}
+  .pfl-body{grid-template-rows:minmax(118px,1fr) auto;gap:6px;padding:2px 10px 7px}
+  .pfl-areas{gap:7px;padding:7px 0}
+  .pfl-label{margin-bottom:3px}
+  .pfl-zone{height:67px}
+  .pfl-apply{padding:6px 11px}
+  .pfl-apply .pfl-status{margin-bottom:4px}
+  .pfl-apply .primary{padding:7px 12px}
+  .pfl-chip{padding:5px 3px}
+}
+@media(max-height:560px) and (max-width:740px){
+  #pivotFieldList{height:100%}
+  #sheetBody.fields-open #paneFrame:not(.divided)>#viewport{flex:0;visibility:hidden}
+}
+@media print{#pivotFieldList{display:none}}

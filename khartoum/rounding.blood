@@ -1,0 +1,58 @@
+namespace khartoum
+
+// An exact decimal input can be a few binary ulps either side of an
+// integer or tie after scaling. Compare only at worksheet precision at
+// the rounding decision, preserving the unrounded value everywhere else.
+priv fn whole_at_precision(x: f64) -> f64 {
+    let n = std.f64.round(x)
+    if std.f64.abs(x-n)<=std.f64.abs(n)*1e-15 { n } else { x }
+}
+
+priv fn decimal_round(op: str,x: f64,places: f64) -> f64 fails { Fault } {
+    if x==0.0 || places>308.0 { return x }
+    if places < -308.0 {
+        if op=="ROUNDUP" { fail Fault {code:"#NUM!"} }
+        return 0.0
+    }
+    let scale = std.f64.pow(10.0,std.f64.abs(places))
+    let magnitude = std.f64.abs(x)
+    let scaled = if places<0.0 { magnitude/scale } else { magnitude*scale }
+    if scaled>=1e15 { return x }
+    let units = std.f64.floor(scaled)
+    if op=="ROUND" {
+        let tie = units+0.5
+        if scaled>=tie || same_number(scaled,tie) { units+=1.0 }
+    } else if op=="ROUNDUP" {
+        if scaled==0.0 { units=1.0 }
+        else { units=std.f64.ceil(whole_at_precision(scaled)) }
+    } else { units=std.f64.floor(whole_at_precision(scaled)) }
+    let result = if places<0.0 { units*scale } else { units/scale }
+    if x<0.0 { -result } else { result }
+}
+
+test "rounding preserves decimal ties and treats extreme precision as a no-op" {
+    let s = Sheet.new()
+    assert s.eval("=ROUND(1.005,2)")=="1.01"
+    assert s.eval("=ROUND(-9.995,2)")=="-10"
+    assert s.eval("=ROUND(-0.00001,2)&\" tickets\"")=="0 tickets"
+    assert s.eval("=ROUND(1.00499999999,2)")=="1"
+    assert s.eval("=ROUNDUP(0.1+0.2,1)")=="0.3"
+    assert s.eval("=ROUNDUP(0.300000000001,1)")=="0.4"
+    assert s.eval("=ROUNDDOWN(8.94-8,2)")=="0.94"
+    assert s.eval("=TRUNC(-(0.1+0.7),1)")=="-0.8"
+    assert s.eval("=ROUND(123.456,-400)")=="0"
+    assert s.eval("=ROUNDUP(-1,-400)")=="#NUM!"
+    assert s.eval("=ROUND(1E307*10,5)=1E308")=="TRUE"
+    assert s.eval("=INT((0.1+0.7)*10)")=="8"
+    assert s.eval("=MOD(1125900000000,1)")=="#NUM!"
+    assert s.eval("=MOD(-17,3)")=="1"
+    assert s.eval("=MROUND(10,)")=="#N/A"
+    assert s.eval("=MROUND(1.45,0.1)")=="1.5"
+    assert s.eval("=MROUND(-1.45,-0.1)")=="-1.5"
+    assert s.eval("=MROUND(0.499999999999995,1)")=="1"
+    assert s.eval("=MROUND(0.499999999999994,1)")=="0"
+    assert s.eval("=MROUND(6.05,0.1)")=="6"
+    assert s.eval("=MROUND(7.05,0.1)=7.1")=="TRUE"
+    assert s.eval("=QUOTIENT(TRUE,1)")=="#VALUE!"
+    assert s.eval("=ISODD(FALSE)")=="#VALUE!"
+}

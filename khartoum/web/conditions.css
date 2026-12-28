@@ -1,0 +1,51 @@
+.rule-icon{width:17px;height:17px;min-width:13px;min-height:13px;flex:none;align-self:center;display:block;pointer-events:none}
+.with-rule-icon{gap:4px}
+.with-rule-icon.icon-only{justify-content:center}
+.with-rule-icon.icon-only>span{display:none}
+.rule-border{border:1px solid;box-sizing:border-box;position:absolute;top:1px;bottom:1px;pointer-events:none}
+.panel.condition-panel{width:min(530px,96vw);padding:18px}
+.condition-panel .condition-fields{display:flex;flex-direction:column;gap:10px}
+.condition-panel :is(.row,.condition-fields) [hidden]{display:none!important}
+.condition-panel .range-hint{margin-top:-8px}
+.condition-panel .condition-preview,.condition-panel .bar-sample{
+  background:var(--panel);display:flex;align-items:center;justify-content:center;flex:1;
+  gap:6px;min-height:38px;border-radius:5px;border:1px solid var(--edge);font-size:14px;color:var(--ink)
+}
+.condition-panel .bar-sample{gap:1px;background:var(--edge);overflow:hidden}
+.condition-panel .bar-example{
+  flex:1;position:relative;background:var(--surface);min-height:32px;display:grid;align-items:center;text-align:right;
+  padding:0 9px;font-variant-numeric:tabular-nums
+}
+.condition-panel .scale-sample{height:24px;border-radius:4px;border:1px solid var(--edge)}
+.condition-panel .condition-preview .rule-icon{height:21px;width:21px}
+.condition-panel .rule-palette input,.condition-panel .cutoff input[type=color]{flex:none;width:48px}
+.condition-panel :is(.row,.rule-flags):has(>.check){justify-content:space-between}
+.condition-panel .row:has(>.check:first-child){flex-wrap:wrap}
+.condition-panel .row input:disabled{opacity:.44}
+.condition-panel .cutoff select{width:42%;flex:0 0 auto}
+.condition-panel .cutoff select:only-child,.condition-panel .cutoff select:has(+input[hidden]){flex:1}
+.condition-panel .cutoff input{flex:1}
+.condition-extra summary{color:var(--accent);font-size:13px;font-weight:600;cursor:pointer}
+.condition-extra[open]>*+*{margin-top:9px}
+.condition-panel .icon-level{display:grid;grid-template-columns:25px minmax(0,1fr);gap:8px;align-items:center;margin-bottom:7px}
+.condition-panel .level-icon{display:grid;place-items:center;grid-row:1/-1}
+.condition-panel .icon-level>.row select:first-child{width:56px}
+.condition-panel .icon-level>select{grid-column:2;padding:6px 9px}
+.condition-panel .icon-thresholds{background:var(--panel);border-radius:5px;padding:12px 10px 5px}
+.condition-panel .rule-list .row{gap:3px}
+.condition-panel .rule-name{overflow-wrap:anywhere;padding:7px 3px}
+.condition-panel .rule-name[aria-current]{color:var(--accent)}
+.condition-panel .rule-list button:not(.rule-name){padding:5px}
+@media(max-width:540px){
+  .panel.condition-panel{padding:12px}
+  .condition-panel section{gap:9px}
+  .condition-panel .row{gap:6px}
+  .condition-panel .check{font-size:11px;gap:3px}
+  .condition-panel :is(input,select){font-size:13px}
+  .condition-panel .rule-palette input,.condition-panel .cutoff input[type=color]{width:31px;height:32px;padding:2px}
+  .condition-panel .condition-preview{gap:3px}
+  .condition-panel .cutoff :is(input,select){padding:7px 4px}
+  .condition-panel .icon-level>.row select:first-child{width:43px}
+  .condition-panel .icon-thresholds{padding:9px 5px 2px}
+  .condition-panel .icon-level{grid-template-columns:19px minmax(0,1fr);gap:5px}
+}

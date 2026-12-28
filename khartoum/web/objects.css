@@ -1,0 +1,86 @@
+.panel.object-panel{width:min(520px,95vw)}
+.object-panel .row>.field{min-width:0;flex:1}
+.object-panel .row>.field:first-child:last-child{flex-basis:100%}
+.object-panel .object-hint{border-left:2px solid var(--tint-line);padding:8px 12px;background:var(--surface)}
+.object-panel .remove-object{color:var(--danger)}
+.object-panel .caption{margin-bottom:5px}
+.object-panel .field:has(.caption) input{min-width:0}
+.sheet-object{position:absolute;pointer-events:auto;outline:none;font:13px/1.2 var(--sans);color:var(--strong)}
+.sheet-object:is(:focus-within,:hover){z-index:5;outline:1px dotted var(--accent)}
+.sheet-object .object-tools{display:flex;position:absolute;top:0;left:100%;border:1px solid var(--edge);
+  background:var(--panel);box-shadow:0 2px 6px var(--shadow);border-radius:4px;color:var(--ink);opacity:0;pointer-events:none}
+.sheet-object .object-tools button,.sheet-object .object-grip{height:25px;min-width:24px;display:grid;place-items:center;padding:3px}
+.sheet-object .object-grip{cursor:move;touch-action:none;font-size:18px;line-height:1}
+.sheet-object .object-size{opacity:0;pointer-events:none;right:-7px;bottom:-7px;width:13px;height:13px}
+.sheet-object:is(:focus-within,:hover) :is(.object-tools,.object-size,.object-size:after){
+  opacity:1;pointer-events:auto}
+.sheet-object .object-size:after{right:2px;bottom:2px}
+.sheet-object.object-group{pointer-events:none}
+.sheet-object.object-group:focus-within{z-index:0}
+.control-body{height:100%;width:100%;display:flex;align-items:center;overflow:hidden;gap:0;accent-color:var(--accent)}
+.control-body label{display:flex;align-items:center;height:100%;width:100%;min-width:0;cursor:pointer;gap:5px}
+.control-body span{overflow:hidden;max-height:100%;overflow-wrap:anywhere}
+.control-body input[type=radio],.control-body input[type=checkbox]{cursor:pointer;margin:1px;flex:none;width:15px;height:15px}
+.control-body label:has(span){background:var(--surface);padding:0 5px}
+.control-body label:not(:has(span)){justify-content:center}
+.control-body select,.control-body button,.control-Label,.control-Scroll{height:100%;width:100%;padding:0 6px;
+  justify-content:center;background:var(--raised);border:1px solid var(--edge);border-radius:3px;text-overflow:ellipsis;overflow:hidden}
+.control-body select option{padding:3px 5px}
+.control-body button:hover{background:var(--active)}
+.control-Label{justify-content:flex-start;white-space:pre-line;border:0}
+.control-GBox{align-items:start;border-radius:3px;overflow:visible;border:1px solid var(--edge)}
+.control-GBox span{margin:-8px 0 0 6px;padding:1px 4px;color:var(--ink);background:var(--surface);pointer-events:auto}
+.control-Spin{flex-direction:column;min-width:12px}
+.control-Spin button{flex:1;height:50%;min-height:0;border-radius:0;padding:0;line-height:1;font-size:12px}
+.control-Spin button+button{border-top:none}
+.control-Scroll{position:relative;padding:0 5px;overflow:visible}
+.control-Scroll.vertical{flex-direction:column-reverse;padding:5px 0}
+.control-Scroll input{min-width:0;min-height:0;height:100%;width:100%;margin:0;cursor:pointer}
+.control-Scroll.vertical input{writing-mode:vertical-lr;direction:rtl}
+.control-Scroll output{display:none;position:absolute;top:-29px;left:0;color:var(--on-accent);background:var(--accent);
+  padding:4px 7px;border-radius:3px;pointer-events:none;font:12px var(--mono)}
+.control-Scroll:focus-within output,.control-Scroll:active output{display:block}
+.paper-object{pointer-events:none;--strong:#181818;--surface:white;--raised:#f8f8f8;--edge:#444;--ink:#181818}
+.paper-object :disabled{opacity:1;color:#181818}
+@media(max-width:470px){
+  .object-panel{padding:14px}
+  .object-panel .caption{font-size:11px}
+  .object-panel .row{gap:6px}
+  .object-panel form>.row:last-child button{padding:6px 8px;font-size:12px}
+  .object-panel .remove-object svg{display:none}
+}
+.shape-frame{cursor:move;touch-action:none}
+.shape-content{position:relative;display:block;width:100%;height:100%}
+.shape-content svg{position:absolute;inset:0;overflow:visible;width:100%;height:100%;pointer-events:none}
+.shape-text{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden;white-space:pre-line;
+  font:14px/1.15 var(--sans);overflow-wrap:anywhere;pointer-events:none}
+.shape-text span{max-height:100%;overflow:hidden;white-space:pre-wrap;user-select:none}
+.panel.shape-panel{width:min(760px,95vw);overflow:hidden}
+.panel.shape-panel form{display:flex;flex-direction:column;max-height:calc(92dvh - 44px)}
+.panel.shape-panel form>.row,.panel.shape-panel .problem{flex:none}
+.panel.shape-panel section{overflow:auto;overscroll-behavior:contain;padding:2px 4px;margin-inline:-3px}
+.shape-panel .shape-more[open]{padding-bottom:3px}
+.shape-panel .shape-settings .field[hidden]{display:none}
+.shape-panel section{display:grid;grid-template-columns:230px minmax(0,1fr);gap:18px;align-items:start}
+.shape-preview{position:sticky;top:0;padding:12px;border:1px solid var(--edge);border-radius:4px;background:var(--surface);
+  display:grid;gap:10px;z-index:1}
+.shape-swatch{position:relative;min-height:154px;display:flex;align-items:center;justify-content:center;overflow:hidden;background:var(--panel);
+  background-image:linear-gradient(to right,var(--line) 1px,transparent 1px),linear-gradient(to bottom,var(--line) 1px,transparent 1px);
+  background-size:32px 24px}
+.shape-swatch .shape-content{position:absolute}
+.shape-panel .shape-styles{flex-wrap:wrap;gap:6px 12px}
+.shape-preview .shape-caption{text-align:center;overflow-wrap:anywhere;font:11px var(--mono)}
+.shape-settings,.shape-more[open]{display:flex;flex-direction:column;gap:11px;min-width:0}
+.shape-panel .shape-settings [hidden],.picture-panel .drawing-link[hidden]{display:none!important}
+.drawing-link[open]{display:grid;gap:9px}
+.drawing-link summary,.shape-more summary{color:var(--accent);font:12px var(--mono);cursor:pointer}
+.shape-panel .field .check{margin-top:5px}
+.shape-panel .field textarea{height:62px;min-height:52px;resize:vertical}
+@media(max-width:680px){
+  .shape-panel section{display:flex;gap:12px;align-items:stretch}
+  .shape-panel section>*{flex:none}
+  .shape-preview{position:static;padding:7px}
+  .shape-swatch{min-height:110px}
+  .shape-panel .row>.field select{padding:8px 3px}
+  .shape-panel .field .check{font-size:11px}
+}

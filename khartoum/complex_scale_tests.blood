@@ -1,0 +1,40 @@
+namespace khartoum
+
+test "complex division and magnitude retain scale on very large and very small inputs" {
+    let s=Sheet.new()
+    assert s.eval("=IMDIV(\"1e200+2e200i\",\"1e200-2e200i\")")=="-0.6+0.8i"
+    assert s.eval("=IMDIV(\"1e-200+2e-200i\",\"1e-200-2e-200i\")")=="-0.6+0.8i"
+    assert s.eval("=IMDIV(\"1e308+1e308i\",\"1e308+1e308i\")")=="1"
+    assert s.eval("=IMDIV(\"1e-200-2e-200j\",\"0j\")")=="#NUM!"
+    assert s.eval("=ROUND(IMABS(\"3e200-4e200i\")/1e200,10)")=="5"
+    assert s.eval("=ROUND(IMABS(\"3e-200-4e-200j\")/1e-200,10)")=="5"
+    assert s.eval("=IMSQRT(\"1e200\")")=="1E+100"
+    assert s.eval("=IMSQRT(\"1e-200\")")=="1E-100"
+    assert s.eval("=IMSQRT(\"1+2E-100j\")")=="1+1E-100j"
+    assert s.eval("=IMSQRT(\"-1-2E-100i\")")=="1E-100-i"
+    assert s.eval("=IMCONJUGATE(\"-3E-8-5E+16j\")")=="-0.00000003+50000000000000000j"
+    assert s.eval("=COMPLEX(2.5E-5,-2.5E-6)")=="0.000025-0.0000025i"
+    assert s.eval("=IMCONJUGATE(\"2.5E-5+2.5E-6i\")")=="0.000025-0.0000025i"
+    assert s.eval("=IMCONJUGATE(\"-1E-19+1E-20j\")")=="-0.0000000000000000001-1E-20j"
+    assert s.eval("=COMPLEX(1E20,1E21)")=="100000000000000000000+1E+21i"
+    assert s.eval("=COMPLEX(1.23456789012345E-5,-1.23456789012345E-6)")=="0.0000123456789012345-1.23456789012345E-06i"
+    assert s.eval("=IMCONJUGATE(\"1.25E+30-3.75E-305i\")")=="1.25E+30+3.75E-305i"
+}
+
+test "reciprocal functions and tangents keep tiny components without overflow" {
+    let s=Sheet.new()
+    assert s.eval("=IMSECH(25698432)")=="0"
+    assert s.eval("=IMCSCH(-1E100)")=="0"
+    assert s.eval("=IMCSCH(0)")=="#NUM!"
+    assert s.eval("=IMCSC(0)")=="#NUM!"
+    assert s.eval("=IMCOT(0)")=="#NUM!"
+    assert s.eval("=IMCOT(\"1E-200i\")")=="-1E+200i"
+    assert s.eval("=IMTAN(\"5+12i\")")=="-4.10750577733132E-11+1.00000000006335i"
+    assert s.eval("=IMCOT(\"5+12i\")")=="-4.10750577681088E-11-0.999999999936648i"
+    assert s.eval("=IMTAN(\"1+400j\")")=="j"
+    assert s.eval("=IMCOT(\"1-400j\")")=="j"
+    assert s.eval("=IMTAN(134217728)")=="#NUM!"
+    assert s.eval("=IMSIN(-134217728)")=="#NUM!"
+    assert s.eval("=IMSEC(134217728)")=="#NUM!"
+    assert s.eval("=IMCOSH(1000)")=="#NUM!"
+}

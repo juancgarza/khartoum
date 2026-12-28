@@ -120,7 +120,7 @@ test "text formulas operate on Unicode scalar boundaries" {
     assert fx(mut s, r#"REPT("go",3)"#) == "gogogo"
     assert fx(mut s, r#"VALUE("$1,500.20")"#) == "1500.2"
     assert fx(mut s, r#"VALUE("20%")"#) == "0.2"
-    assert fx(mut s, r#"REPT("A",1000000000)"#) == "#SIZE!"
+    assert fx(mut s, r#"REPT("A",1000000000)"#) == "#VALUE!"
 }
 
 test "Excel serials, the compatibility leap day and boundary weeks" {
@@ -173,7 +173,7 @@ test "loan payments, timing and amortization reconcile" {
     assert fx(mut s,"ROUND(PV(A1,B1,D1),4)") == "10000"
     assert fx(mut s,"ABS(FV(A1,B1,D1,C1))<1e-9") == "TRUE"
     assert fx(mut s,"PMT(0,5,100)") == "-20"
-    assert fx(mut s,"PMT(0,0,100)") == "#DIV/0!"
+    assert fx(mut s,"PMT(0,0,100)") == "#NUM!"
     assert fx(mut s,"ROUND(NOMINAL(EFFECT(6%,12),12),6)") == "0.06"
     assert fx(mut s,"SLN(1000,100,5)") == "180"
 }
@@ -209,4 +209,26 @@ test "LET scopes and lambda calls do not leak across cells or failed formulas" {
     assert s.get("C1")? == "6"
     s.set("A1","7")?
     assert s.get("C1")? == "12"
+}
+
+test "error criteria include or exclude exactly the requested error" {
+    let s = Sheet.from_tsv("#N/A\t1\n#REF!\t2\n5\t3\n#NAME?\t4\n8\t5")?
+    assert s.eval("=SUMIF(A1:A5,\"<>#N/A\")")=="#REF!"
+    assert s.eval("=SUMIF(A1:A5,\"#REF!\",B1:B5)")=="2"
+    assert s.eval("=COUNTIF(A1:A5,\"=#name?\")")=="1"
+    assert s.eval("=COUNTIF(A1:A5,\"<>#N/A\")")=="4"
+    assert s.eval("=SUMIFS(A1:A5,A1:A5,\"<>#N/A\",A1:A5,\"<>#REF!\",A1:A5,\"<>#NAME?\")")=="13"
+    assert s.eval("=COUNTIF(A1:A5,\"*\")")=="0"
+}
+
+test "unary plus preserves an address's text and signs apply to extracted fields" {
+    let s = Sheet.from_tsv("Hay\n'0025\nTRUE\n=ENTITY(\"Cost\",\"Value\",36)")?
+    assert s.eval("=+A1")=="Hay"
+    assert s.eval("=+A2")=="0025"
+    assert s.eval("=TYPE(+A2)")=="2"
+    assert s.eval("=+A2+1")=="26"
+    assert s.eval("=+A3")=="TRUE"
+    assert s.eval("=-A4.Value")=="-36"
+    assert s.eval("=-3^2")=="9"
+    assert s.eval("=+A1&\"stack\"")=="Haystack"
 }

@@ -1,0 +1,123 @@
+namespace khartoum
+
+priv fn xml_selector(s: str,mut at: u64) -> str fails { Fault } {
+    if s[at..].starts_with("text()") { at += 6
+        return "#text" }
+    let attr = at<s.len() && s.byte(at)==64
+    if attr { at += 1 }
+    let key = ""
+    if at<s.len() && s.byte(at)==42 { key = "*"
+        at += 1 }
+    else { key = xml_name(s,mut at)? }
+    if attr { "@$key" } else { key }
+}
+
+priv fn xml_conditions(s: str,mut at: u64) -> Vec<XmlTest> fails { Fault } {
+    let predicates: Vec<XmlTest> = []
+    xml_skip(s,mut at)
+    while at<s.len() && s.byte(at)==91 {
+        at += 1
+        let start = at
+        let quote: u8 = 0
+        while at<s.len() {
+            let c = s.byte(at)
+            if quote!=0 { if c==quote { quote = 0 } }
+            else if c==34 || c==39 { quote = c }
+            else if c==93 { break }
+            at += 1
+        }
+        if at>=s.len() || predicates.len()>=32 { fail xml_error() }
+        predicates.push(xml_condition(s[start..at].clone())?)
+        at += 1
+        xml_skip(s,mut at)
+    }
+    predicates
+}
+
+priv fn xml_filter(nodes: Vec<XmlNode>,items: Vec<u64>,predicates: Vec<XmlTest>) -> Vec<u64> fails { Fault } {
+    let result = items.clone()
+    for rule in predicates {
+        if result.is_empty() { break }
+        let next: Vec<u64> = []
+        for i in 0..result.len() {
+            if xml_test(nodes,result[i],rule,i+1,result.len())?!=rule.negate { next.push(result[i]) }
+        }
+        result = next
+    }
+    result
+}
+
+priv fn xml_step(nodes: Vec<XmlNode>,ids: Vec<u64>,deep: bool,key: str,predicates: Vec<XmlTest>) -> Vec<u64> fails { Fault } {
+    let eligible: Set<u64> = Set.new()
+    for id in ids { let _ = eligible.insert(id) }
+    let out: Vec<u64> = []
+    // Traversing each parent exactly once also handles overlapping subtrees.
+    // Positional predicates on //item apply to siblings, not all matches.
+    for parent in 0..nodes.len() {
+        if deep && parent>0 && eligible.contains(nodes[parent].parent) { let _ = eligible.insert(parent) }
+        if !eligible.contains(parent) || nodes[parent].children.is_empty() { continue }
+        let group: Vec<u64> = []
+        for id in nodes[parent].children {
+            let name = nodes[id].name.clone()
+            if name==key || (key=="*" && name!="#text" && !name.starts_with("@")) || (key=="@*" && name.starts_with("@")) {
+                group.push(id)
+            }
+        }
+        if group.is_empty() { continue }
+        if predicates.is_empty() {
+            for id in group { out.push(id) }
+        } else {
+            let matching = xml_filter(nodes,group,predicates)?
+            for id in matching { out.push(id) }
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn xml_query(nodes: Vec<XmlNode>,s: str) -> Vec<u64> fails { Fault } {
+    if s.is_empty() || s.len()>4096 || s.len()*nodes.len()>16000000 { fail xml_error() }
+    let ids: Vec<u64> = [0]
+    let group = s.starts_with("(")
+    let at: u64 = if group { 1 } else { 0 }
+    if s[at..].starts_with("./") { at += 1 }
+    let steps: u64 = 0
+    while at<s.len() {
+        xml_skip(s,mut at)
+        if at>=s.len() || s.byte(at)==41 { break }
+        if steps>=64 { fail xml_error() }
+        let deep = false
+        if s.byte(at)==47 {
+            at += 1
+            if at<s.len() && s.byte(at)==47 { deep = true
+                at += 1 }
+        } else if steps>0 { fail xml_error() }
+        xml_skip(s,mut at)
+        let key = xml_selector(s,mut at)?
+        let predicates = xml_conditions(s,mut at)?
+        ids = xml_step(nodes,ids,deep,key,predicates)?
+        steps += 1
+    }
+    if group {
+        if at>=s.len() || s.byte(at)!=41 { fail xml_error() }
+        at += 1
+        ids = xml_filter(nodes,ids,xml_conditions(s,mut at)?)?
+    }
+    if at!=s.len() || steps==0 || ids.is_empty() { fail xml_error() }
+    ids
+}
+
+priv fn filter_xml(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,2,2)?
+    let text = text_at(mut sheet,args,0,depth)?
+    let path = text_at(mut sheet,args,1,depth)?
+    let nodes = xml_document(text)?
+    let ids = xml_query(nodes,path.trim())?
+    let out: Vec<Value> = []
+    for id in ids {
+        let raw = nodes[id].text.clone()
+        if (try std.num.parse_f64(raw.trim())) is .Ok(n) { out.push(number(n)) }
+        else { out.push(string_value(raw)) }
+    }
+    matrix(mut sheet,1,out)?
+}

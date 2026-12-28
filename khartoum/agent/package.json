@@ -1,0 +1,30 @@
+{
+  "name": "khartoum-agent",
+  "description": "Local, read-only workbook tools and reviewable what-if proposals for Khartoum",
+  "private": true,
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "build": "node build.cjs",
+    "test": "npm run build && node --test --test-concurrency=1 test/*.test.cjs",
+    "check:workbooks": "node check-workbooks.cjs",
+    "check:review": "node check-review.cjs",
+    "start": "node dist/khartoum.cjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "@xmldom/xmldom": "0.9.12",
+    "fflate": "0.8.4",
+    "ssf": "0.11.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "acorn": "8.19.2",
+    "esbuild": "0.28.2",
+    "eslint-scope": "9.1.3"
+  }
+}

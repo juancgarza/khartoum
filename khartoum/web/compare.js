@@ -2,10 +2,10 @@
 // Cell inputs and calculated text have different meanings. Compare two
 // workbooks as inputs, and a CSV export against worksheet values. Reopening
 // the baseline in the live model would invalidate undo and run recalculation.
-const comparisonFile=/\.(khartoum|xlsx|html|csv|tsv)$/i;
-function comparisonSource(name,bytes,label=name){
+const comparisonFile=name=>officeFile(name)||/\.(khartoum|html|csv|tsv)$/i.test(name);
+async function comparisonSource(name,bytes,label=name){
   if(bytes.length>64*1024*1024)throw Error("Choose a file up to 64 MiB.");
-  if(!comparisonFile.test(name))throw Error("Choose a workbook, CSV or TSV file.");
+  if(!comparisonFile(name))throw Error("Choose a workbook, CSV or TSV file.");
   const decode=()=>new TextDecoder("utf-8",{fatal:true}).decode(bytes);
   if(/\.(csv|tsv)$/i.test(name)){
     if(bytes.length>16*1024*1024)throw Error("Choose a delimited file up to 16 MiB.");
@@ -13,21 +13,25 @@ function comparisonSource(name,bytes,label=name){
     if(rows.length>maxRows||rows.some(row=>row.length>maxCols))throw Error("File exceeds the worksheet dimensions.");
     return {label,table:sheet(name.slice(0,-4),rows)};
   }
-  const file=/\.xlsx$/i.test(name)?fromExcel(bytes,name.slice(0,-5)):
+  const file=officeFile(name)?await openOfficeFile(name,bytes):
     /\.html$/i.test(name)?openPortableFile(decode()):JSON.parse(decode());
-  return comparisonBook(label,file);
+  const result=comparisonBook(label,file);
+  // A native snapshot omits original Excel result caches. Keep the selected
+  // file bytes in this dialog so strict evidence can survive the handoff.
+  if(/\.(xlsx|khartoum)$/i.test(name))result.file=new File([bytes],name);
+  return result;
 }
 function comparisonBook(label,data){
   return {label,workbook:validateWorkbook(decodeBook(data))};
 }
 function chooseComparison(){
   const input=$("upload");
-  input.accept=".xlsx,.khartoum,.html,.csv,.tsv";input.value="";
+  input.accept=workbookPicker+",.csv,.tsv";input.value="";
   input.onchange=async()=>{
     const f=input.files[0];if(!f)return;
     try{
       if(f.size>64*1024*1024)throw Error("Choose a file up to 64 MiB.");
-      compareCells(comparisonSource(f.name,new Uint8Array(await f.arrayBuffer())));
+      compareCells(await comparisonSource(f.name,new Uint8Array(await f.arrayBuffer())));
     }catch(e){notice(e.message||"Could not compare files.")}
   };
   input.click();
@@ -141,7 +145,19 @@ function compareCells(before,after=null,parent=null,previewCSV=null){
     }catch(e){ui.message.textContent=e.message}
   },"primary","Sheet");
   const pager=group(size,back,next);
-  ui.footer.replaceChildren(pager,flexSpace(),csv,addReport);
+  const records=!isTable&&!after&&!previewCSV?action('Compare records…',()=>{
+    ui.dialog.close();parent?.close();
+    agentWorkbench('versions',{versionBefore:before});
+  },'outline','ArrowLeftRight'):null;
+  const range=records?action('Compare a range…',()=>{
+    ui.dialog.close();parent?.close();
+    agentWorkbench('rangeCompare',{changeEarlier:before});
+  },'outline','Grid2X2'):null;
+  const explain=records&&auditSource(auditId())?action('Explain a change…',()=>{
+    ui.dialog.close();parent?.close();
+    agentWorkbench('changes',{changeEarlier:before});
+  },'outline','ChartColumn'):null;
+  ui.footer.replaceChildren(pager,flexSpace(),...[explain,range,records].filter(Boolean),csv,addReport);
   ui.content.append(sides,scope,filter,list);
   function draw(){
     const term=search.value.toLowerCase().trim();

@@ -41,7 +41,11 @@ priv fn draw(mut sheet: Sheet, cur: Cursor, w: u64, h: u64) -> str {
     let x0 = cur.x / cols * cols
     let y0 = cur.y / rows * rows
     let name = "${column(cur.x)}${cur.y + 1}"
-    let raw = sheet.cells.get(cur.y * 16384 + cur.x) ?? ""
+    let id=cur.y*16384+cur.x
+    let raw = sheet.cells.get(id) ?? ""
+    if sheet.spill_owners.lookup(id) is .Some(owner) {
+        raw="Spill from ${column(owner%16384)}${owner/16384+1}   /E edits source"
+    }
     let dirty = if cur.dirty { "*" } else { " " }
     let out = "\x1b[H\x1b[0;97;40m\x1b[2J\x1b[7m"
     out.push(field(" KHARTOUM$dirty   $name  $raw", w, false))
@@ -78,6 +82,7 @@ priv fn editor(mut sheet: Sheet, path: str) needs { std.sys.Fs, std.sys.Tty } fa
     let history: Vec<Sheet> = []
     let buf = std.bytes.Bytes.new()
     while true {
+        prepare_grid(mut sheet)?
         let size = std.sys.Tty.winsize(fd)?
         std.sys.Fs.write_all(fd, draw(mut sheet, cur, size.cols.to_u64(), size.rows.to_u64()))?
         buf.clear()
@@ -107,6 +112,7 @@ priv fn editor(mut sheet: Sheet, path: str) needs { std.sys.Fs, std.sys.Tty } fa
                 continue
             }
             let id = cur.y * 16384 + cur.x
+            if sheet.grid.dirty { prepare_grid(mut sheet)? }
             if cur.mode == "COMMAND" {
                 cur.mode = ""
                 let cmd = upper(c)
@@ -124,10 +130,17 @@ priv fn editor(mut sheet: Sheet, path: str) needs { std.sys.Fs, std.sys.Tty } fa
                     } else { cur.note = "Nothing to undo" }
                 }
                 if cmd == 69 {
+                    let origin=sheet.spill_owners.get(id) ?? id
+                    cur.x=origin%16384
+                    cur.y=origin/16384
                     cur.mode = "EDIT"
-                    cur.draft = sheet.cells.get(id) ?? ""
+                    cur.draft = sheet.cells.get(origin) ?? ""
                 }
                 if cmd == 66 {
+                    if sheet.spill_owners.contains(id) {
+                        cur.note="Change the source of the spill with /E."
+                        continue
+                    }
                     remember(mut history, sheet)
                     sheet.set("${column(cur.x)}${cur.y + 1}", "")?
                     cur.dirty = true
@@ -164,6 +177,10 @@ priv fn editor(mut sheet: Sheet, path: str) needs { std.sys.Fs, std.sys.Tty } fa
                     continue
                 }
                 if c < 32 || c > 126 { continue }
+                if sheet.spill_owners.contains(id) {
+                    cur.note="Change the source of the spill with /E."
+                    continue
+                }
                 cur.mode = "INPUT"
             }
             if c == 13 || c == 10 {
@@ -208,5 +225,18 @@ priv fn editor(mut sheet: Sheet, path: str) needs { std.sys.Fs, std.sys.Tty } fa
 
 priv fn remember(mut history: Vec<Sheet>, sheet: Sheet) {
     if history.len() >= 20 { history = history.slice(1, 20) }
-    history.push(Sheet { cells: sheet.cells.clone(), rows: sheet.rows, cols: sheet.cols, now: sheet.now, cache: Map.new(), spill_owners: Map.new(), prior_spills: Map.new(), reverse: Map.new(), deps: Map.new() })
+    let snapshot = Sheet.new()
+    if sheet.grid.enabled { snapshot.enable_spills() }
+    snapshot.cells = sheet.cells.clone()
+    snapshot.rows = sheet.rows
+    snapshot.cols = sheet.cols
+    snapshot.now = sheet.now
+    snapshot.day_first = sheet.day_first
+    snapshot.tables = sheet.tables.clone()
+    snapshot.hidden_rows = sheet.hidden_rows.clone()
+    snapshot.filtered_rows = sheet.filtered_rows.clone()
+    snapshot.cell_info = sheet.cell_info.clone()
+    snapshot.formats = sheet.formats.clone()
+    snapshot.precision = sheet.precision.clone()
+    history.push(move snapshot)
 }

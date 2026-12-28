@@ -1,0 +1,19 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "summarize",
+      "args": {
+        "table": "BoxOffice",
+        "question": "Which Section sold the most Seats?"
+      }
+    },
+    {
+      "tool": "summarize",
+      "args": {
+        "table": "BoxOffice",
+        "question": "Which Section had the highest Gross?"
+      }
+    }
+  ]
+}

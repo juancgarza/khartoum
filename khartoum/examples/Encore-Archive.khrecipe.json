@@ -1,0 +1,11 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "check_excel",
+      "args": {
+        "requireMatch": true
+      }
+    }
+  ]
+}

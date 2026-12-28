@@ -1,0 +1,77 @@
+namespace khartoum
+
+test "structured columns are real references with tracked dependencies" {
+    let s = Sheet.from_tsv("Item\tUnits\tUnit price\tTotal\nHay\t2\t3\t=[@Units]*[@[Unit price]]\nFeed\t4\t5\t=Sales[[#This Row],[Units]]*Sales[@[Unit price]]\nTotal\t\t\t=SUBTOTAL(109,[Total])")?
+    s.add_table("Sales","A1:D4",true)?
+    assert s.get("D2")?=="6"
+    assert s.get("D3")?=="20"
+    assert s.get("D4")?=="26"
+    assert s.eval("=INDEX(Sales[Item],2)")=="Feed"
+    assert s.eval("=ISREF(Sales[Units])")=="TRUE"
+    assert s.eval("=INDEX(Sales[#Headers],3)")=="Unit price"
+    assert s.eval("=SUM(sales[[#Totals],[TOTAL]])")=="26"
+    assert s.eval("=SUM(Sales[[Units]:[Unit price]])")=="14"
+    assert s.eval("=SUM(Sales[[#Data],[#Totals],[Total]])")=="52"
+    assert s.eval("=ROWS(Sales[[#Headers],[#Data]])")=="3"
+    assert s.eval("=ROWS(Sales[#All])")=="4"
+    assert s.eval("=ROWS(Sales)")=="2"
+    assert s.eval("=COLUMNS(Sales[])")=="4"
+    assert s.eval("=SUMIF(Sales[Item],\"Hay\",Sales[Total])")=="6"
+    s.set("B2","7")?
+    assert s.get("D4")?=="41"
+    assert s.eval("=VLOOKUP(\"Hay\",Sales[],4,0)")=="21"
+    assert s.eval("=SUM(Sales[Missing])")=="#REF!"
+    assert s.eval("=SUM(Sales[[#Headers],[#Totals]])")=="#VALUE!"
+    assert s.eval("=Sales[@Item]")=="#VALUE!"
+    assert s.eval("=SUM(Missing[Units])")=="#NAME?"
+    assert s.eval("=SUM(Sales[Units)")=="#REF!"
+}
+
+test "escaped names and bracket contents survive expression parsing" {
+    let s = Sheet.from_tsv("A1\tPrice, USD\tCommission (%)\t#\tHost's [cost]\tCode: Zone\t'@key\n2\t3\t4\t5\t6\t7\t8")?
+    s.add_table("Ledger","A1:G2",false)?
+    assert s.eval("=SUM(Ledger[A1],Ledger[Price, USD],Ledger[Commission (%)])")=="9"
+    assert s.eval("=SUM(Ledger['#],Ledger[Host''s '[cost']],Ledger[Code: Zone],Ledger['@key])")=="26"
+    assert s.eval("=SUM(Ledger[[#Totals],[A1]])")=="#REF!"
+    assert s.eval("=SUM(Ledger[#Data])+1")=="36"
+    assert s.eval("=SUM(Ledger[A1])+SUM(Ledger[A1])")=="4"
+    assert s.eval("=SUM(Ledger[A1]*3)")=="6"
+}
+
+test "table regions block spills even across unused data cells" {
+    let r = calculate_book("T\tData\nT\tReport\nB1\t32770\t1\t0\tParts\tUnits\tPrice\n1\tUnits\n2\tPrice\n16385\t3\n32769\t4\n16384\t=SEQUENCE(1,3)\n16386\t=SEQUENCE(2)\n17179869184\t=SUM(Parts[Units])\n17179869185\t=Parts[Units]",0.0)?
+    assert r.contains("16384\t16\t1\t1\t#SPILL!")
+    assert r.contains("16386\t16\t1\t1\t#SPILL!")
+    assert r.contains("17179869184\t1\t1\t1\t7\n")
+    assert r.contains("17179869185\t1\t1\t2\t3\n")
+    assert r.contains("17179885569\t1\t0\t0\t4\n")
+}
+
+test "subtotal sees filters, distinguishes hidden rows and ignores nested totals" {
+    let r = calculate_book("T\tData\nT\tReport\nF\t1\nH\t2\n0\t10\n16384\t20\n32768\t40\n49152\t=SUBTOTAL(9,A1:A3)\n17179869184\t=SUBTOTAL(9,Data!A1:A4)\n17179869185\t=SUBTOTAL(109,Data!A1:A4)\n17179869186\t=SUM(Data!A1:A4)",0.0)?
+    assert r.contains("17179869184\t1\t1\t1\t50\n")
+    assert r.contains("17179869185\t1\t1\t1\t10\n")
+    assert r.contains("17179869186\t1\t1\t1\t120\n")
+}
+
+test "AGGREGATE handles hidden rows, error values, nested formulas and array ranks" {
+    let s = Sheet.from_tsv("1\n3\n3\n9\n=1/0\n=ROUND(SUBTOTAL(9,A1:A4),0)\n=IF(TRUE,4,\"SUBTOTAL(9)\")")?
+    let _ = s.hidden_rows.insert(3)
+    assert s.eval("=AGGREGATE(9,0,A1:A7)")=="#DIV/0!"
+    assert s.eval("=AGGREGATE(9,2,A1:A7)")=="20"
+    assert s.eval("=AGGREGATE(9,3,A1:A7)")=="11"
+    assert s.eval("=AGGREGATE(9,6,A1:A7)")=="36"
+    assert s.eval("=AGGREGATE(9,7,A1:A7)")=="27"
+    assert s.eval("=AGGREGATE(12,2,A1:A5)")=="3"
+    assert s.eval("=AGGREGATE(13,2,A1:A5)")=="3"
+    assert s.eval("=AGGREGATE(14,6,A1:A5,2)")=="3"
+    assert s.eval("=AGGREGATE(15,6,A1:A5,1)")=="1"
+    assert s.eval("=AGGREGATE(16,6,A1:A5,0.25)")=="2.5"
+    assert s.eval("=AGGREGATE(17,6,A1:A5,1)")=="2.5"
+    assert s.eval("=AGGREGATE(18,6,A1:A5,0.25)")=="1.5"
+    assert s.eval("=AGGREGATE(19,6,A1:A5,1)")=="1.5"
+    assert s.eval("=AGGREGATE(14,3,A1:A5/(A1:A5>1),1)")=="9"
+    assert s.eval("=AGGREGATE(14,2,A1:A5)")=="#VALUE!"
+    assert s.eval("=AGGREGATE(20,4,A1:A5)")=="#VALUE!"
+    assert s.eval("=AGGREGATE(1,8,A1:A5)")=="#VALUE!"
+}

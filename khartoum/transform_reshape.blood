@@ -1,0 +1,177 @@
+namespace khartoum
+
+priv fn data_unpivot(frame: DataFrame,fields: Vec<u64>,step: DataStep) -> DataFrame fails { Fault } {
+    data_args(step,0,0,2)?
+    let keep = data_complement(frame,fields)
+    let values = fields.clone()
+    if step.mode=="others" {
+        values = move keep
+        // Table.UnpivotOtherColumns specifies a set of identifiers.
+        // Keep those columns in source order even for a reordered list.
+        keep = data_complement(frame,values)
+    }
+    if values.is_empty() { fail Fault { code: "Choose columns to unpivot." } }
+    let out = DataFrame {}
+    for j in keep { out.columns.push(frame.columns[j].clone()) }
+    out.columns.push(step.labels[0].clone())
+    out.columns.push(step.labels[1].clone())
+    frame_check(out)?
+    let size: u64 = 0
+    let w = frame.columns.len()
+    for row in 0..frame_rows(frame) {
+        for field in values {
+            let value = frame.cells[row*w+field].clone()
+            if value.is_empty() { continue }
+            frame_budget(out.columns.len(),frame_rows(out)+1)?
+            for j in keep {
+                let copy = frame.cells[row*w+j].clone()
+                data_cost(mut size,copy)?
+                out.cells.push(move copy)
+            }
+            let label = "s${frame.columns[field]}"
+            data_cost(mut size,label)?
+            data_cost(mut size,value)?
+            out.cells.push(move label)
+            out.cells.push(move value)
+        }
+    }
+    out
+}
+
+priv fn data_reduce(frame: DataFrame,rows: RowList,field: u64,op: str) -> str fails { Fault } {
+    let n = rows.positions.len()
+    if op=="rows" { return "n$n" }
+    if n==0 { return "" }
+    if op=="single" && n>1 { fail Fault { code: "Multiple values for one pivot cell. Select an aggregation." } }
+    if op=="first" || op=="single" { return frame.cells[rows.positions[0]+field].clone() }
+    if op=="last" { return frame.cells[rows.positions[n-1]+field].clone() }
+    let stats = Stats {}
+    let distinct: Set<str> = Set.new()
+    let extreme = ""
+    let ordered: Vec<f64> = []
+    for pos in rows.positions {
+        let raw = frame.cells[pos+field].clone()
+        if raw.is_empty() { continue }
+        stats.present += 1
+        if op=="count" { continue }
+        if op=="unique" { let _ = distinct.insert(raw.clone())
+            continue }
+        if raw.starts_with("e") { return raw }
+        if op=="min" || op=="max" {
+            let order = data_order(raw,extreme,false)
+            if extreme.is_empty() || (op=="min" && order<0) || (op=="max" && order>0) { extreme = move raw }
+            continue
+        }
+        let value = data_value(raw)
+        if !value.numeric { return "e#VALUE!" }
+        include_number(mut stats,value.number)
+        if op=="median" { ordered.push(value.number) }
+    }
+    if op=="count" { return "n${stats.present}" }
+    if op=="unique" { return "n${distinct.len()}" }
+    if op=="min" || op=="max" { return extreme }
+    if stats.n==0 { return "" }
+    if op=="sum" { return data_number(stats.sum) }
+    if op=="average" { return data_number(stats.mean) }
+    if op=="median" {
+        ordered.sort_by { a,b => if a<b { std.Ordering.Less } else if a>b { std.Ordering.Greater } else { std.Ordering.Equal } }
+        return data_raw(order_value("MEDIAN",ordered,number(0.5))?)
+    }
+    if op=="stddev" {
+        if stats.n<2 { return "e#DIV/0!" }
+        return data_number(std.f64.sqrt(stats.variance_sum/(stats.n-1).to_f64()))
+    }
+    fail Fault { code: "Unknown aggregate · $op" }
+}
+
+// Use first occurrence to order both the row groups and the new columns.
+// Pivot intersections have sparse member lists even for a wide output.
+priv fn data_reshape(frame: DataFrame,fields: Vec<u64>,step: DataStep) -> DataFrame fails { Fault } {
+    if step.op=="unpivot" { return data_unpivot(frame,fields,step)? }
+    let pivot = step.op=="pivot"
+    let w = frame.columns.len()
+    let keys = fields.clone()
+    let measures: Vec<u64> = []
+    let operations: Vec<str> = []
+    if pivot {
+        data_args(step,2,0,0)?
+        keys = data_complement(frame,fields)
+        measures.push(fields[1])
+    } else {
+        data_args(step,0,2,1)?
+        if step.labels.len()>32 || step.args.len()!=step.labels.len()*2 { fail Fault { code: "Specify 1–32 measures." } }
+        for i in 0..step.labels.len() {
+            let op = step.args[i*2].clone()
+            let field = if op=="rows" { 0 } else { data_column(frame,step.args[2*i+1])? }
+            operations.push(move op)
+            measures.push(field)
+        }
+    }
+    let out = DataFrame {}
+    for j in keys { out.columns.push(frame.columns[j].clone()) }
+    if !pivot { for label in step.labels { out.columns.push(label.clone()) } }
+    let groups: Map<str,u64> = Map.new()
+    let headings: Map<str,u64> = Map.new()
+    if pivot {
+        for label in step.labels {
+            headings.insert(label.clone(),out.columns.len()-keys.len())
+            out.columns.push(label.clone())
+        }
+        if !step.labels.is_empty() { frame_check(out)? }
+    }
+    let first: Vec<u64> = []
+    let slots: Map<u64,u64> = Map.new()
+    let members: Vec<RowList> = []
+    let previous = ""
+    let local = !pivot && step.mode=="local"
+    for i in 0..frame_rows(frame) {
+        let offset = i*w
+        let key = data_key(frame,offset,keys,step.ignore_case)
+        let row = groups.get(key) ?? first.len()
+        if local {
+            if previous!=key { row = first.len() }
+            previous = key.clone()
+        }
+        if row==first.len() {
+            groups.insert(move key,row)
+            first.push(offset)
+        }
+        let col: u64 = 0
+        if pivot {
+            let label = data_text(frame.cells[offset+fields[0]])
+            if label.is_empty() { fail Fault { code: "Remove missing pivot labels." } }
+            col = headings.get(label) ?? headings.len()
+            if col==headings.len() {
+                if !step.labels.is_empty() { continue }
+                headings.insert(label.clone(),col)
+                out.columns.push(move label)
+            }
+        }
+        frame_budget(out.columns.len(),first.len())?
+        let id = row*256+col
+        let slot = slots.get(id) ?? members.len()
+        if slot==members.len() {
+            slots.insert(id,slot)
+            members.push(RowList {})
+        }
+        members[slot].positions.push(offset)
+    }
+    frame_check(out)?
+    if first.is_empty() && !pivot && keys.is_empty() && step.mode=="scalar" {
+        out.cells.push("n0")
+    }
+    let size: u64 = 0
+    for i in 0..first.len() {
+        for j in keys { out.cells.push(frame.cells[first[i]+j].clone()) }
+        for j in 0..out.columns.len()-keys.len() {
+            let id = i*256+(if pivot { j } else { 0 })
+            if (try slots.get(id)) is .Ok(slot) {
+                let v = if pivot { data_reduce(frame,members[slot],measures[0],step.mode)? }
+                    else { data_reduce(frame,members[slot],measures[j],operations[j])? }
+                data_cost(mut size,v)?
+                out.cells.push(move v)
+            } else { out.cells.push("") }
+        }
+    }
+    out
+}

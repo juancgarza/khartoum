@@ -1,0 +1,150 @@
+namespace khartoum
+
+test "text timestamps participate in arithmetic without changing the stored value" {
+    let s = Sheet.new()
+    s.now = 45658.0
+    s.set("A1","'22:30")?
+    assert s.eval("=ISTEXT(A1)")=="TRUE"
+    assert s.eval("=SUM(A1)")=="0"
+    assert s.eval("=TEXT(MOD(A1-TIME(0,30,0)+1,1),\"hh:mm\")")=="22:00"
+    assert s.eval("=TIMEVALUE(\"7/13/23 4:30 PM\")=TIME(16,30,0)")=="TRUE"
+    assert s.eval("=DATEVALUE(\"7/13/23 4:30 PM\")=DATE(2023,7,13)")=="TRUE"
+    assert s.eval("=VALUE(\"2020-02-29T18:00:00\")=DATE(2020,2,29)+0.75")=="TRUE"
+    assert s.eval("=ROUND(VALUE(\"3:00:01.5\")*86400,2)")=="10801.5"
+    assert s.eval("=VALUE(\"20%\")+\"35%\"")=="0.55"
+    assert s.eval("=YEAR(DATEVALUE(\"7/13\"))")=="2025"
+    assert s.eval("=TEXT(\"hello\",\"mmm\")")=="hello"
+    assert s.eval("=DATEVALUE(\"13:00\")")=="0"
+    assert s.eval("=DATEVALUE(\"25:00\")")=="1"
+    assert s.eval("=TIMEVALUE(\"24:00\")")=="0"
+    assert s.eval("=TIMEVALUE(\"23:59:60\")")=="0"
+    assert s.eval("=TIMEVALUE(\"4 pm\")=TIME(16,0,0)")=="TRUE"
+    assert s.eval("=TIMEVALUE(\"4 : 35 \")=TIME(4,35,0)")=="TRUE"
+    assert s.eval("=TIMEVALUE(\"4:35pm\")")=="#VALUE!"
+    assert s.eval("=DATEVALUE(\"4 - Feb - 2026 25:00\")=DATE(2026,2,5)")=="TRUE"
+    assert s.eval("=DATEDIF(\"31/01/2025\",\"2025-02-28\",\"D\")")=="#VALUE!"
+    assert s.eval("=WEEKNUM(0)")=="0"
+    assert s.eval("=WEEKNUM(0,2)")=="1"
+    assert s.eval("=WEEKNUM(TRUE)")=="#VALUE!"
+    assert s.eval("=WEEKDAY(TRUE)")=="1"
+    s.day_first = true
+    assert s.eval("=DATEDIF(\"31/01/2025\",\"2025-02-28\",\"D\")")=="28"
+    assert s.eval("=DATEVALUE(\"01/31/2025\")")=="#VALUE!"
+    assert s.eval("=TIMEVALUE(\"12:61\")")=="#VALUE!"
+    assert s.eval("=TIMEVALUE(\"00:01 PM\")")=="#VALUE!"
+}
+
+test "English month names and two digit years in dates and criteria" {
+    let s = Sheet.new()
+    assert s.eval("=DAY(EOMONTH(1&\"Feb\"&2016,0))")=="29"
+    assert s.eval("=TEXT(EDATE(\"1Oct 21\",1),\"mmm yy\")")=="Nov 21"
+    assert s.eval("=DAY(EOMONTH(\"May 2022\",0))")=="31"
+    assert s.eval("=YEAR(\"31-DEC-29\")")=="2029"
+    assert s.eval("=YEAR(\"31-Dec-30\")")=="1930"
+    assert s.eval("=DATEVALUE(\"February 29, 2000\")=DATE(2000,2,29)")=="TRUE"
+    assert s.eval("=DATEVALUE(\"1Jan1899\")")=="#VALUE!"
+    assert s.eval("=DATEVALUE(\"29-Feb-2100\")")=="#VALUE!"
+    assert s.eval("=DATEVALUE(\"2024-2-30\")")=="#VALUE!"
+    assert s.eval("=DATEVALUE(\"Jan-10-2025 junk\")")=="#VALUE!"
+    assert s.eval("=DATEVALUE(\"Jan--23-2024\")")=="#VALUE!"
+    assert s.eval("=DATEVALUE(\"2/29/1900\")")=="60"
+    s.set("A1","'3-1-21")?
+    s.set("A2","44256")?
+    assert s.eval("=COUNTIF(A1:A2,DATE(2021,3,1))")=="2"
+    assert s.eval("=COUNTIF(A1:A2,\"3/1/21\")")=="2"
+}
+
+test "workbook date order applies to formulas, criteria, literals and arithmetic" {
+    let cells = "T\tData\n0\t'04/05/24 02:45\n1\t=TEXT(A1,\"mmm\")\n2\t=MONTH(A1+0)\n3\t04/05/2024\n4\t=MONTH(D1)\n5\t=COUNTIF(A1:A1,DATE(2024,5,4)+TIME(2,45,0))\n"
+    let first = calculate_book(cells,45658.0)?
+    assert first.contains("1\t2\t1\t1\tApr\n2\t1\t1\t1\t4\n")
+    assert first.contains("4\t1\t1\t1\t4\n5\t1\t1\t1\t0\n")
+    let second = calculate_book("D\tDMY\n$cells",45658.0)?
+    assert second.contains("1\t2\t1\t1\tMay\n2\t1\t1\t1\t5\n")
+    assert second.contains("4\t1\t1\t1\t5\n5\t1\t1\t1\t1\n")
+}
+
+test "approximate MATCH skips empty lookups including the blank tail of a whole column" {
+    let s = Sheet.new()
+    s.set("A3","100")?
+    s.set("A4","200")?
+    assert s.eval("=MATCH(C2,A:A)")=="#N/A"
+    assert s.eval("=MATCH(0,A1:A10)")=="#N/A"
+    assert s.eval("=MATCH(130,A:A)")=="3"
+    s.set("A2","0")?
+    assert s.eval("=MATCH(0,A:A)")=="2"
+    assert s.eval("=MATCH(C2,A:A)")=="2"
+}
+
+test "date order decides a numeric SUMIFS against a textual date, including the wildcard field" {
+    for first in [false,true] {
+        let s=Sheet.new()
+        s.day_first=first
+        s.set("A1","'3-1-21")?
+        s.set("A2","'3-1-21")?
+        s.set("A3","44256")?
+        s.set("B1","14")?
+        s.set("B2","23")?
+        s.set("B3","9")?
+        s.set("C1","Evening show")?
+        s.set("C2","Matinee")?
+        s.set("C3","Late show")?
+        s.set("D1","show")?
+        let expected=if first { "9" } else { "23" }
+        assert s.eval("=SUMIFS(B1:B3,A1:A3,DATE(2021,3,1),C1:C3,\"*\"&D1&\"*\")")==expected
+        // Check the same fixture through the numeric index.
+        s.set("A200","0")?
+        assert s.eval("=SUMIFS(B1:B200,A1:A200,DATE(2021,3,1),C1:C200,\"*\"&D1&\"*\")")==expected
+        assert s.eval("=ISTEXT(A1)")=="TRUE"
+    }
+}
+
+test "the calculation time supplies omitted years in criteria, TEXT arrays and leap dates" {
+    for t in [44256.5f64,45351.5] {
+        let s=Sheet.new()
+        s.now=t
+        s.set("A1","'01-Sep")?
+        s.set("B1","'02-Sep")?
+        s.set("A2","7")?
+        s.set("B2","13")?
+        s.set("A3","Jan")?
+        s.set("A4","=DATE(2021,1,15)")?
+        s.set("A5","=DATE(2024,1,15)")?
+        s.set("B4","100")?
+        s.set("B5","120")?
+        let old=t<45000.0
+        let expected=if old { "7" } else { "0" }
+        assert s.eval("=SUMPRODUCT((TEXT(A1:B1,\"dddd\")=\"Wednesday\")*A2:B2)")==expected
+        let seats=if old { "100" } else { "120" }
+        assert s.eval("=SUMIFS(B4:B5,A4:A5,\">=\"&(1&A3),A4:A5,\"<\"&EDATE(1&A3,1))")==seats
+        assert s.eval("=HOUR(NOW())")=="12"
+        assert s.eval("=YEAR(TODAY())=YEAR(DATEVALUE(\"1Jan\"))")=="TRUE"
+        let leap=if old { "#VALUE!" } else { "29" }
+        assert s.eval("=DAY(DATEVALUE(\"29 Feb\"))")==leap
+    }
+}
+
+test "month headings joined to zero and two part month year dates" {
+    let s=Sheet.new()
+    s.now=45658.0
+    for name in MONTH_NAMES.split(" ") {
+        s.set("A1",name)?
+        assert s.eval("=MONTH(A1&0)=MONTH(1&A1)")=="TRUE"
+        assert s.eval("=YEAR(A1&0)")=="2000"
+        assert s.eval("=DAY(A1&0)")=="1"
+        assert s.eval("=YEAR(1&A1)")=="2025"
+    }
+    assert s.eval("=DATEVALUE(\"Jan00\")=DATE(2000,1,1)")=="TRUE"
+    assert s.eval("=DATEVALUE(\"February 0\")=DATE(2000,2,1)")=="TRUE"
+    assert s.eval("=DATEVALUE(\"12/99\")=DATE(1999,12,1)")=="TRUE"
+    assert s.eval("=DATEVALUE(\"1/30\")=DATE(2025,1,30)")=="TRUE"
+    assert s.eval("=DATEVALUE(\"11/95\")=DATE(1995,11,1)")=="TRUE"
+    assert s.eval("=DATEVALUE(\"1/0\")=DATE(2000,1,1)")=="TRUE"
+    assert s.eval("=DATEVALUE(\"13/99\")")=="#VALUE!"
+    assert s.eval("=DATEVALUE(\"February 0 2025\")")=="#VALUE!"
+    assert s.eval("=DATEVALUE(\"2025-02-00\")")=="#VALUE!"
+    assert s.eval("=DATEVALUE(\"Jan000\")")=="#VALUE!"
+    s.day_first=true
+    assert s.eval("=MONTH(\"March\"&0)")=="3"
+    assert s.eval("=DATEVALUE(\"31/12\")=DATE(2025,12,31)")=="TRUE"
+}

@@ -1,0 +1,65 @@
+namespace khartoum
+
+// TABLE registers a rectangle that already includes its headings. Optional
+// TOTALS marks an existing last row. Neither host moves or replaces data.
+priv fn table_macro_name(name: str) -> bool {
+    if name.is_empty() || chars_count(name)>255 || (try address(name)).is_ok() { return false }
+    let key = uppercase(name)
+    if key=="TRUE" || key=="FALSE" || key=="R" || key=="C" { return false }
+    if key.starts_with("R") && key.len()>=4 && digit(key.byte(1)) {
+        let at: u64 = 1
+        while at<key.len() && digit(key.byte(at)) { at += 1 }
+        if at+1<key.len() && key.byte(at)==67 {
+            at += 1
+            while at<key.len() && digit(key.byte(at)) { at += 1 }
+            if at==key.len() { return false }
+        }
+    }
+    let first = true
+    for scalar in name.chars() {
+        let c = scalar.to_u64()
+        if c>=128 {
+            if case_lookup(UCD_LETTERS,c)==0 { return false }
+        } else if !letter(c.to_u8()) && c!=95 && c!=92 && (first || (!digit(c.to_u8()) && c!=46)) { return false }
+        first = false
+    }
+    true
+}
+
+// Validate after variable substitution, before sending a request to the host.
+priv fn macro_table_line(tail: str) -> str fails { Fault } {
+    let bad = Fault { code: "Use TABLE Name A1:D10 with optional TOTALS for an existing totals row." }
+    let parts: Vec<str> = []
+    for token in tail.split(" ") {
+        if !token.is_empty() {
+            if parts.len()==3 { fail bad }
+            parts.push(token.clone())
+        }
+    }
+    if parts.len()<2 || (parts.len()==3 && parts[2]!="TOTALS") { fail bad }
+    if !table_macro_name(parts[0]) { fail Fault { code: "Invalid table name" } }
+    let endpoints = parts[1].split(":")
+    if endpoints.len()!=2 { fail bad }
+    let start = address(endpoints[0])?
+    let end = address(endpoints[1])?
+    if end%16384<start%16384 || end/16384<start/16384+parts.len()-1 {
+        fail Fault { code: "Choose an upper-left to lower-right range with headings and at least one data row." }
+    }
+    "TABLE ${std.text.join(parts," ")}"
+}
+
+priv fn macro_table(mut book: Book,name: str,raw: str) fails { Fault } {
+    let args = raw.split(" ")
+    let area = parse_region(args[0])?
+    if area.size()>book.remaining { fail Fault { code: "Macro write limit reached" } }
+    for i in 0..area.width() {
+        let heading = book.current.cells.get(area.key(i)) ?? ""
+        let v = literal(heading)
+        if !v.string || heading.starts_with("=") || heading.starts_with("@") || heading.starts_with("+") ||
+            v.text.trim().is_empty() || v.text.trim()!=v.text || chars_count(v.text)>255 {
+            fail Fault { code: "Use plain, nonempty text headings in the first row." }
+        }
+    }
+    book.current.add_table(name,args[0],args.len()==2)?
+    book.remaining -= area.size()
+}

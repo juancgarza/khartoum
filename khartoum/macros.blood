@@ -29,7 +29,11 @@ priv fn translate(raw: str, dx: u64, dy: u64) -> str fails { Fault } {
     let at: u64 = 0
     while at < raw.len() {
         let start = at
-        if raw.byte(at) == 34 || raw.byte(at) == 39 {
+        if raw.byte(at) == 91 {
+            // A table heading such as [Q1] is text, even when it looks
+            // like an A1 reference. Preserve nested and escaped brackets.
+            at = bracket_end(raw,at)?
+        } else if raw.byte(at) == 34 || raw.byte(at) == 39 {
             let quote = raw.byte(at)
             at += 1
             while at < raw.len() {
@@ -47,7 +51,7 @@ priv fn translate(raw: str, dx: u64, dy: u64) -> str fails { Fault } {
             while at < raw.len() && digit(raw.byte(at)) { at += 1 }
             let exponent = start > 0 && upper(raw.byte(start)) == 69 && digit(raw.byte(start-1))
             let named = start > 0 && (raw.byte(start-1) == 95 || (raw.byte(start-1) == 46 && !(start >= 3 && raw.byte(start-3) == 46 && raw.byte(start-2) == 46)))
-            if !exponent && !named && digits > letters && at > digits && (at == raw.len() || (raw.byte(at) != 33 && raw.byte(at) != 40 && !letter(raw.byte(at)) && raw.byte(at) != 95)) {
+            if !exponent && !named && digits > letters && at > digits && (at == raw.len() || (raw.byte(at) != 33 && raw.byte(at) != 40 && raw.byte(at) != 91 && !letter(raw.byte(at)) && raw.byte(at) != 95)) {
                 let token = raw[start..at].clone().replace("$$", "")
                 let cell = address(token)?
                 let x = cell % 16384 + (if lock_x { 0 } else { dx })
@@ -61,7 +65,7 @@ priv fn translate(raw: str, dx: u64, dy: u64) -> str fails { Fault } {
             }
         } else {
             at += 1
-            while at < raw.len() && !letter(raw.byte(at)) && raw.byte(at) != 36 && raw.byte(at) != 34 && raw.byte(at) != 39 { at += 1 }
+            while at < raw.len() && !letter(raw.byte(at)) && raw.byte(at) != 36 && raw.byte(at) != 34 && raw.byte(at) != 39 && raw.byte(at) != 91 { at += 1 }
         }
         out.push(raw[start..at].clone())
     }
@@ -85,6 +89,26 @@ priv fn step(mut book: Book, line: str) fails { Fault } {
         let text = std.json.decode<str>(raw) ?? { fail Fault { code: "TEXT requires a quoted string" } }
         book.remaining -= 1
         book.current.set(target, text)?
+        return
+    }
+    if matches(" TABLE SOLVE GOALSEEK FREEZE ",op) { prepare_grid(mut book.current)? }
+    if op == "TABLE" {
+        macro_table(mut book,target,raw)?
+        return
+    }
+    if op == "SOLVE" {
+        macro_solve(mut book,rest)?
+        return
+    }
+    if op == "GOALSEEK" {
+        if book.remaining==0 { fail Fault { code: "Macro write limit reached" } }
+        let spec = raw.split(" ")
+        if spec.len()!=2 { fail Fault { code: "Use GOALSEEK result target input" } }
+        let value = std.num.parse_f64(spec[0]) ?? { fail Fault { code: "Use a numeric goal" } }
+        let request = SeekGoal { output: address(target)?,target: value,changing: address(spec[1])? }
+        let hit = goal_seek(mut book.current,request)?
+        book.current.set(spec[1],display(number(hit.x)))?
+        book.remaining -= 1
         return
     }
     if op == "ASSERT" {
@@ -137,8 +161,11 @@ priv fn automate(original: Sheet, script: str, selection: str) -> Sheet fails { 
             if line.is_empty() { break }
             reply = ""
             if line.starts_with("EVAL ") {
+                prepare_grid(mut book.current)?
                 let expression = line[5..].trim()
                 let at: u64 = if expression.starts_with("=") { 1 } else { 0 }
+                let arrays = book.current.arrays.len()
+                defer { release_matrices(mut book.current,arrays) }
                 let value = calculate(mut book.current, expression, at, 0)
                 if !value.error.is_empty() { fail Fault { code: value.error } }
                 reply = display(value)
@@ -150,5 +177,16 @@ priv fn automate(original: Sheet, script: str, selection: str) -> Sheet fails { 
         }
     }
     if !selection.is_empty() { select_sheet(mut book, selection, false)? }
+    // The terminal has no cross-sheet column-rename transaction. Never
+    // return a table whose saved headings disagree with the source row.
+    for table in book.current.tables {
+        if !table.header { continue }
+        for i in 0..table.area.width() {
+            let cell = book.current.cells.get(table.area.key(i)) ?? ""
+            if display(literal(cell))!=table.labels[i] {
+                fail Fault { code: "Set the column headings before creating a terminal table." }
+            }
+        }
+    }
     book.current
 }

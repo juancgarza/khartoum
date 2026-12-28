@@ -1,0 +1,47 @@
+namespace khartoum
+
+// Manual recalculation keeps the last calculation separate from the
+// editable source. In particular, FORMULATEXT must still see a formula and
+// a new reference to a deferred data table must see its full array.
+priv struct HeldFormula {
+    id: u64,
+    width: u64 = 0,
+    value: Value = Value {},
+    array: Vec<Value> = [],
+}
+
+priv fn held_result(field: str,line: str,tabs: u64) -> HeldFormula fails { Fault } {
+    let bad = Fault { code: "Invalid deferred result." }
+    let array = field.starts_with("MA")
+    let start: u64 = if array { 2 } else { 1 }
+    let id = std.num.parse_u64(field[start..]) ?? { fail bad }
+    if id/TAB_SIZE>=tabs { fail bad }
+    if !array { return HeldFormula { id,value: cached_scalar(line)? } }
+    let pieces = line.split("\t")
+    if pieces.len()<4 { fail bad }
+    let width = std.num.parse_u64(pieces[0]) ?? { fail bad }
+    let height = std.num.parse_u64(pieces[1]) ?? { fail bad }
+    let n = array_size(width,height)?
+    if pieces.len()!=2+2*n { fail bad }
+    let values: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = pieces[3+2*i].replace("\x01t","\t")
+        values.push(cached_scalar("${pieces[2+2*i]}\t$v")?)
+    }
+    HeldFormula { id,width,array: move values }
+}
+
+priv fn hold_values(mut sheet: Sheet,held: Vec<HeldFormula>) fails { Fault } {
+    if held.is_empty() { return }
+    sheet.needs_full = true
+    for item in held {
+        let id = item.id
+        let source = sheet.cells.get(id) ?? ""
+        if !source.starts_with("=") || sheet.cache.contains(id) { fail Fault { code: "Expected one deferred formula per cell." } }
+        let v = if item.width==0 { item.value.clone() } else { matrix(mut sheet,item.width,item.array)? }
+        if v.matrix!=0 { v = place_spill(mut sheet,id,v) }
+        sheet.cache.insert(id,move v)
+    }
+    // Every deferred child is already materialized before any reads.
+    sheet.new_spill = false
+}

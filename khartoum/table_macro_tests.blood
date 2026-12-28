@@ -1,0 +1,39 @@
+namespace khartoum
+
+test "a table macro registers a live calculated column and an existing totals row" {
+    let source = Sheet.from_tsv("Venue\tQ1\tQ2\tTotal\nOpera\t12\t14\nLoft\t15\t16\nDaily")?
+    let script = r#"LET last = 4
+TABLE  Tickets2027  A1:D${last} TOTALS
+FILL D2:D3 =Tickets2027[@Q1]+[@Q2]+B2
+SET D4 =SUBTOTAL(109,[Total])
+ASSERT D2 38
+ASSERT D3 46
+ASSERT D4 84
+ASSERT =SUM(Tickets2027[Total])=84"#
+    let output = automate(source,script,"")?
+    assert output.get("D4")?=="84"
+    assert output.eval("ROWS(Tickets2027[#All])")=="4"
+    assert output.eval("ROWS(Tickets2027)")=="2"
+    output.set("B2","22")?
+    assert output.get("D4")?=="104"
+    assert output.eval("SUM(Tickets2027[[#Totals],[Total]])")=="104"
+    assert source.get("D2")?==""
+    assert source.tables.is_empty()
+}
+
+test "table creation fails safely on bad headings, ranges, budgets and overlaps" {
+    let s = Sheet.from_tsv("Name\tUnits\tunits\nHay\t1\t2\nGrain\t3\t4")?
+    for cmd in ["TABLE A1 A1:B3","TABLE R17C3 A1:B3","TABLE TRUE A1:B3","TABLE T A1:C3",
+        "TABLE T A1:B2 TOTALS","TABLE T B1:A3","TABLE T A1:B50001","TABLE T A1:D3",
+        "TABLE T A1:B3 ADD","TABLE T A1:B3\nSET A1 Item","TABLE T A1:B3\nTABLE More B1:C3","SET A1 =B1\nTABLE T A1:B3"] {
+        assert !(try automate(s,cmd,"")).is_ok()
+    }
+    let copy = automate(s,"TABLE Órdenes A1:B3\nSET D1 =SUM(Órdenes[Units])","")?
+    assert copy.get("D1")?=="4"
+    assert s.tables.is_empty()
+}
+
+test "macro translation keeps structured headings intact" {
+    assert translate("=Table1[[#Data],[Q1]]+B3",2,5)?=="=Table1[[#Data],[Q1]]+D8"
+    assert translate("=[@[A1]]*C3+[[#This Row],[Cost ']]]",0,1)?=="=[@[A1]]*C4+[[#This Row],[Cost ']]]"
+}

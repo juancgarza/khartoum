@@ -1,0 +1,74 @@
+namespace khartoum
+
+// The runtime passes opaque handles, never image bytes. An IMAGE formula
+// cannot initiate I/O. A host may explicitly bind a previously loaded URL.
+// An unbound source is reported once, even if many cells use the same URL.
+@derive(std.Json)
+priv struct PictureInfo {
+    key: str = "",
+    source: str = "",
+    sizing: u64 = 0,
+    height: u64 = 0,
+    width: u64 = 0,
+}
+
+priv fn picture_cell(mut sheet: Sheet,picture: PictureInfo,alt: str) -> Value fails { Fault } {
+    let label = if alt.is_empty() { "Picture" } else { alt.clone() }
+    with_record(mut sheet,Value { entity: true,text: label },CellRecord { picture: picture.clone() })?
+}
+
+priv fn picture_size(v: Value,low: u64,high: u64) -> u64 fails { Fault } {
+    let n = as_number(v)?
+    if !std.f64.is_finite(n) || n<low.to_f64() || n>high.to_f64() || std.f64.floor(n)!=n { fail Fault { code: "#VALUE!" } }
+    n.to_u64()
+}
+
+priv fn image_item(mut sheet: Sheet,values: Vec<Value>) -> Value fails { Fault } {
+    let invalid = Fault { code: "#VALUE!" }
+    if !values[0].string || (!values[1].string && !blank(values[1])) { fail invalid }
+    let source = values[0].text.clone()
+    if source.len()<=8 || source.len()>32767 || !uppercase(source).starts_with("HTTPS://") ||
+        source.byte(8)==47 || source.contains("\n") || source.contains("\r") || source.contains("\t") { fail invalid }
+    let picture = PictureInfo { source: source.clone() }
+    if !blank(values[2]) { picture.sizing = picture_size(values[2],0,3)? }
+    if !blank(values[3]) { picture.height = picture_size(values[3],1,2147483647)? }
+    if !blank(values[4]) { picture.width = picture_size(values[4],1,2147483647)? }
+    if (picture.sizing==3)!=(picture.height>0 || picture.width>0) { fail invalid }
+    if sheet.image_sources.lookup(source) is .Some(key) {
+        if key=="-" { fail Fault { code: "#CONNECT!" } }
+        if key.is_empty() { fail Fault { code: "#BLOCKED!" } }
+        picture.key = key.clone()
+        return picture_cell(mut sheet,picture,values[1].text)?
+    }
+    if sheet.image_requests.len()>=8192 { fail Fault { code: "#SIZE!" } }
+    sheet.record_bytes += source.len()
+    if sheet.record_bytes>67108864 { fail Fault { code: "#SIZE!" } }
+    sheet.image_requests.push(source.clone())
+    sheet.image_sources.insert(move source,"")
+    fail Fault { code: "#BLOCKED!" }
+}
+
+priv fn image_function(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,1,5)?
+    sheet.needs_full = true
+    let inputs = Inputs {}
+    for i in 0..5 {
+        let src = if i>=args.len() || args[i].is_empty() { Operand { value: Value {} } }
+                  else { operand(mut sheet,args[i],depth)? }
+        add_input(mut inputs,src)
+    }
+    let n = input_size(inputs)?
+    if n==1 {
+        let values = input_values(mut sheet,inputs,0,depth)?
+        return image_item(mut sheet,values)?
+    }
+    let out: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let result = try {
+            let values = input_values(mut sheet,inputs,i,depth)?
+            image_item(mut sheet,values)?
+        } catch { Fault { code } => Value { error: code } }
+        out.push(result)
+    }
+    matrix(mut sheet,inputs.width,out)?
+}

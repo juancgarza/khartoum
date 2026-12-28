@@ -1,0 +1,24 @@
+{
+  "format": "khartoum.proposal/v1",
+  "workbook": "Encore",
+  "edits": [
+    {
+      "address": "Inputs!C6",
+      "from": 12,
+      "to": 15
+    }
+  ],
+  "watch": [
+    {
+      "address": "Settlement!E5",
+      "from": {
+        "type": "number",
+        "value": 1080
+      },
+      "to": {
+        "type": "number",
+        "value": 1350
+      }
+    }
+  ]
+}

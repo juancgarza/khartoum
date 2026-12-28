@@ -1,0 +1,108 @@
+namespace khartoum
+
+// A format changes a value only on the way into a worksheet cell. Never
+// round temporaries in the formula, the source string or the formula itself.
+// The same record stream can be evaluated again at full precision.
+priv struct PrecisionRule {
+    numeric: bool=false,
+    places: i64=0,
+    stride: u64=0,
+    denominator: i64=0,
+    fixed: bool=false,
+}
+
+priv struct DisplayPrecision {
+    enabled: bool=false,
+    bands: Map<u64,str>,
+    rules: Map<str,PrecisionRule>,
+}
+
+// ZQ enables the workbook option. A band key is local to its sheet.
+// 0 is the workbook style, 1..16384 are columns, then come the rows.
+// Emit a whole-column or row style once, even for a million-cell spill.
+priv fn precision_record(mut sheet: Sheet,field: str,raw: str) fails { Fault } {
+    let invalid=Fault {code:"Invalid displayed precision option"}
+    if field=="ZQ" {
+        if sheet.precision.enabled || raw!="1" { fail invalid }
+        sheet.precision.enabled=true
+        return
+    }
+    let id=std.num.parse_u64(field[2..]) ?? {fail invalid}
+    if !sheet.precision.enabled || raw.len()>1024 || id/TAB_SIZE>=sheet.tabs.len() ||
+        id%TAB_SIZE>16384+1048576 || sheet.precision.bands.contains(id) { fail invalid }
+    sheet.precision.bands.insert(id,raw.clone())
+}
+
+priv fn precision_mask(sheet: Sheet,id: u64) -> str {
+    if sheet.formats.lookup(id) is .Some(mask) { return mask }
+    if sheet.precision.bands.is_empty() { return "" }
+    let base=id/TAB_SIZE*TAB_SIZE
+    if sheet.precision.bands.lookup(base+16385+id%TAB_SIZE/16384) is .Some(row) { return row }
+    if sheet.precision.bands.lookup(base+1+id%16384) is .Some(col) { return col }
+    sheet.precision.bands.get(base) ?? ""
+}
+
+priv fn precision_rule(mask: str) -> PrecisionRule fails { Fault } {
+    if mask.is_empty() || mask=="@" || uppercase(mask)=="GENERAL" { return PrecisionRule {} }
+    let fields=mask_fields(mask)?
+    for item in fields {
+        if is_calendar_field(item.code) { return PrecisionRule {} }
+    }
+    let layout=number_layout(fields)?
+    if layout.slot==fields.len() { return PrecisionRule {} }
+    let end=layout.end
+    if layout.slash<end && count_slots(fields,0,layout.slash)>0 {
+        if layout.scale!=0 || end!=fields.len() { return PrecisionRule {} }
+        let d=fraction_scale(fields,layout.slash)?
+        return PrecisionRule { numeric:true,denominator:d.amount,fixed:d.fixed }
+    }
+    let places=if layout.point<end { count_slots(fields,layout.point+1,end) } else { 0 }
+    if places>30 { return PrecisionRule {} }
+    if end<fields.len() {
+        let width=count_slots(fields,0,layout.point)
+        if width==0 || width>30 || count_slots(fields,end+1,fields.len())==0 { return PrecisionRule {} }
+        return PrecisionRule { numeric:true,places:places.to_i64(),stride:width }
+    }
+    PrecisionRule { numeric:true,places:places.to_i64()+layout.scale }
+}
+
+priv fn precision_for(mut state: DisplayPrecision,mask: str,x: f64) -> PrecisionRule {
+    // Select the applicable section on the original signed value first.
+    // Cache the compiled numeric rule, never a condition's last outcome.
+    let selected=if mask.contains(";") || mask.contains("[") {
+        let part=number_part(x,mask,"en") ?? { return PrecisionRule {} }
+        part.mask
+    } else { mask.clone() }
+    if state.rules.lookup(selected) is .Some(rule) { return rule }
+    let rule=precision_rule(selected) ?? PrecisionRule {}
+    if state.rules.len()<4096 { state.rules.insert(move selected,rule.clone()) }
+    rule
+}
+
+priv fn precise_amount(x: f64,rule: PrecisionRule) -> f64 {
+    if !rule.numeric || x==0.0 || !std.f64.is_finite(x) { return x }
+    let size=std.f64.abs(x)
+    if rule.denominator>0 {
+        let whole=std.f64.floor(size)
+        let remainder=size-whole
+        let d=if rule.fixed { rule.denominator } else { fraction_denominator(remainder,rule.denominator) }
+        let result=whole+std.f64.round(remainder*d.to_f64())/d.to_f64()
+        return if x<0.0 { -result } else { result }
+    }
+    let places=rule.places.to_f64()
+    if rule.stride>0 {
+        let step=rule.stride.to_f64()
+        places-=std.f64.floor(std.f64.log10(size)/step)*step
+    }
+    let result=decimal_round("ROUND",x,places) ?? x
+    if std.f64.is_finite(result) { result } else { x }
+}
+
+priv fn round_cell(mut sheet: Sheet,id: u64,mut cell: Value) {
+    if !cell.numeric || cell.logical || cell.record!=0 || cell.cube!=0 ||
+        cell.number==0.0 || !cell.error.is_empty() { return }
+    let mask=precision_mask(sheet,id)
+    if mask.is_empty() { return }
+    let rule=precision_for(mut sheet.precision,mask,cell.number)
+    cell.number=precise_amount(cell.number,rule)
+}

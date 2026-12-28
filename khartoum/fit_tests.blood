@@ -1,0 +1,20 @@
+namespace khartoum
+
+test "exact regression without residual degrees of freedom reports an interpolating model" {
+    let s = Sheet.new()
+    assert group_grid(mut s,"LINEST({2,2},{1,9},TRUE,TRUE)")?=="0|2\n0|0\n1|0\n#NUM!|0\n0|0"
+    assert s.eval("=INDEX(LINEST({3;5;8},{1,0,0;0,1,0;0,0,1},0,1),2,4)")=="#N/A"
+    assert s.eval("=INDEX(LINEST({3;5;8},{1,0,0;0,1,0;0,0,1},0,1),5,1)")=="98"
+    assert s.eval("=INDEX(LOGEST({5;7;11},{1,0;0,1;0,0},1,1),5,2)")=="0"
+    assert s.eval("=INDEX(LOGEST({5;7;11},{1,0;0,1;0,0},1,1),4,1)")=="#NUM!"
+}
+
+test "regression validates observation shapes before data and flags" {
+    let s = Sheet.from_tsv("1\t1\t5\n2\t=NA()\t6\n3\t3\t7")?
+    assert s.eval("=TREND({1,2;3,4},{1,2,3,4})")=="#REF!"
+    assert s.eval("=TREND({1,2;3,4},{1,2;3,4})")=="1"
+    assert s.eval("=GROWTH(B1:B3)")=="#VALUE!"
+    assert s.eval("=LINEST(A1:A3,B1:B3)")=="#VALUE!"
+    assert s.eval("=LOGEST(A1:A3,C1:C3,1,B2)")=="#VALUE!"
+    assert s.eval("=LINEST(B1:B3,C1:C2)")=="#REF!"
+}

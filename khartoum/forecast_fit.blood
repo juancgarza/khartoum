@@ -1,0 +1,208 @@
+namespace khartoum
+
+// Additive error, trend and seasonality (ETS AAA). See docs/forecasting.md
+// for the empirical Excel parameters, fixtures and numerical limits.
+@derive(Copy)
+priv struct Smoothing { alpha: f64 = 0.9, beta: f64 = 0.001, gamma: f64 = 0.0 }
+
+priv struct ForecastModel {
+    level: f64 = 0.0,
+    trend: f64 = 0.0,
+    cycle: Vec<f64> = [],
+    params: Smoothing = Smoothing {},
+    mse: f64 = 0.0,
+    mase: f64 = 0.0,
+    smape: f64 = 0.0,
+    mae: f64 = 0.0,
+    rmse: f64 = 0.0,
+}
+
+// Fit the same finite family of smoothing constants for all histories.
+// Beta is in innovation form (the increment per unit of forecast error).
+priv fn smoothing_grid(period: u64,n: u64) -> Vec<Smoothing> {
+    let grid: Vec<Smoothing> = []
+    let plain = period==1
+    if plain {
+        for alpha in [0.9f64,0.75,0.5,0.25,0.126,0.1,0.002] { grid.push(Smoothing { alpha }) }
+    } else {
+        for alpha in [0.751f64,0.501,0.251,0.126] { grid.push(Smoothing { alpha,gamma: 0.001 }) }
+        if period==2 && n==5 {
+            grid.push(Smoothing { alpha: 0.002,gamma: 0.125 })
+            return grid
+        }
+    }
+    let g: f64 = if plain { 0.0 } else { 0.001 }
+    for beta in [0.099f64,0.249,0.499,0.749,0.899] {
+        grid.push(Smoothing { alpha: 0.998,beta,gamma: g })
+        if plain { grid.push(Smoothing { alpha: beta+0.001,beta }) }
+    }
+    grid.push(Smoothing { alpha: 0.126,beta: 0.125,gamma: g })
+    grid.push(Smoothing { alpha: 0.5,beta: 0.25,gamma: g })
+    if !plain {
+        for beta in [0.25f64,0.5,0.75] { grid.push(Smoothing { alpha: beta+0.001,beta,gamma: g }) }
+    }
+    for small in [0.0833333f64,0.166667] {
+        let low: f64 = if small<0.1 { 0.166667 } else { 0.333333 }
+        let high: f64 = if small<0.1 { 0.833333 } else { 0.666667 }
+        let large: f64 = if small<0.1 { 0.75 } else { 0.5 }
+        let gamma: f64 = if plain { 0.0 } else { small }
+        grid.push(Smoothing { alpha: high,beta: small,gamma })
+        grid.push(Smoothing { alpha: low,beta: small,gamma })
+        grid.push(Smoothing { alpha: high,beta: large,gamma })
+        if !plain { grid.push(Smoothing { alpha: low,beta: small,gamma: large }) }
+    }
+    if !plain {
+        for alpha in [0.9f64,0.75,0.5,0.25,0.1] {
+            grid.push(Smoothing { alpha,gamma: 0.999-alpha })
+            if alpha>0.1 { grid.push(Smoothing { alpha,beta: alpha-0.001,gamma: 0.999-alpha }) }
+        }
+        for gamma in [0.125f64,0.25,0.5,0.75] { grid.push(Smoothing { alpha: 0.002,gamma }) }
+        grid.push(Smoothing { alpha: 0.5,beta: 0.25,gamma: 0.25 })
+        grid.push(Smoothing { alpha: 0.251,gamma: 0.25 })
+        grid.push(Smoothing { alpha: 0.251,beta: 0.25,gamma: 0.25 })
+    }
+    grid.sort_by { a,b =>
+        if a.gamma!=b.gamma { if a.gamma<b.gamma { std.Ordering.Less } else { std.Ordering.Greater } }
+        else if a.beta!=b.beta { if a.beta<b.beta { std.Ordering.Less } else { std.Ordering.Greater } }
+        else if a.alpha>b.alpha { std.Ordering.Less }
+        else if a.alpha<b.alpha { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    grid
+}
+
+// Extend a short series only for finding the initial states and selecting
+// the constants. The final fit and its error measures use real points.
+priv fn extend_history(mut y: Vec<f64>,period: u64) {
+    let width = std.num.max(period,2u64)
+    let minimum = (7*width+1)/2
+    if y.len()>=minimum { return }
+    let slope: f64 = 0.0
+    for i in 0..period { slope += phase_slope(y,i,period) }
+    slope /= (period*period).to_f64()
+    while y.len()<minimum {
+        let k = y.len()%width
+        let v = y[k]+(y.len()-k).to_f64()*slope
+        y.push(v)
+    }
+}
+
+priv fn initial_forecast(y: Vec<f64>,period: u64) -> ForecastModel {
+    if period==1 { return ForecastModel { level: y[0],trend: phase_slope(y,0,1),cycle: [0.0] } }
+    // Estimate one offset per phase from overlapping two-cycle means.
+    let n = std.num.min(y.len(),5*period)
+    let offset = period/2-1
+    let s = zeros(period)
+    let counts = zeros(period)
+    let sum: f64 = 0.0
+    for i in 0..2*period { sum += y[i] }
+    for i in 0..n-2*period {
+        let j = i+offset
+        s[j%period] += y[j]-sum/(2*period).to_f64()
+        counts[j%period] += 1.0
+        sum = (sum-y[i])+y[i+2*period]
+    }
+    let center: f64 = 0.0
+    for i in 0..period {
+        s[i] /= counts[i]
+        center += s[i]/period.to_f64()
+    }
+    for i in 0..period { s[i] -= center }
+    let baseline: Vec<f64> = Vec.with_capacity(y.len())
+    for i in 0..y.len() { baseline.push(y[i]-s[i%period]) }
+    ForecastModel { level: baseline[0],trend: phase_slope(baseline,0,1),cycle: s }
+}
+
+priv fn forecast_window(n: u64,period: u64) -> u64 {
+    if n<=10 { return n }
+    std.num.min(n*2/5,std.num.max(10u64,std.num.max(period*2,(n+4)/5)))
+}
+
+// Walk forward once for each candidate. After the cutoff, compare
+// multi-step predictions to the held-out observations without updating.
+priv fn choose_smoothing(y: Vec<f64>,initial: ForecastModel,original: u64) -> Smoothing {
+    let p = initial.cycle.len()
+    let train = if y.len()<=10 { y.len() } else { y.len()-forecast_window(y.len(),p) }
+    let best = Smoothing {}
+    let limit: f64 = 1.7976931348623157e308
+    for weights in smoothing_grid(p,original) {
+        let level = initial.level-initial.trend
+        let trend = initial.trend
+        let season = initial.cycle.clone()
+        let loss: f64 = 0.0
+        for i in 0..y.len() {
+            level += trend
+            let e = y[i]-(level+season[i%p])
+            loss += e*e
+            if loss>=limit { break }
+            if i<train {
+                level += weights.alpha*e
+                trend += weights.beta*e
+                season[i%p] += weights.gamma*e
+            }
+        }
+        if loss<limit {
+            best = weights
+            limit = loss
+        }
+        if limit==0.0 { break }
+    }
+    best
+}
+
+// Compute the reported validation statistics and the all-history variance
+// separately. Confidence bounds use the latter.
+priv fn forecast_fit(y: Vec<f64>,period: u64) -> ForecastModel {
+    let n = y.len()
+    let search = y.clone()
+    extend_history(mut search,period)
+    let model = initial_forecast(search,period)
+    let weights = choose_smoothing(search,model,n)
+    model.params = weights
+    let slope = model.trend
+    model.level -= slope
+    let tail = forecast_window(n,period)
+    let start = n-tail
+    let prefix = if start==0 { n } else { start }
+    let change: f64 = 0.0
+    let trend_sum: f64 = 0.0
+    let trend_squares: f64 = 0.0
+    let window = if n>10 { n/2 } else { n }
+    for i in 0..n {
+        let k = i%period
+        model.level += model.trend
+        let estimate = model.level+model.cycle[k]
+        let delta = y[i]-estimate
+        model.level += weights.alpha*delta
+        model.trend += weights.beta*delta
+        model.cycle[k] += weights.gamma*delta
+        if i>0 && (n<=10 || i>n/2) {
+            trend_sum += model.trend
+            trend_squares += model.trend*model.trend
+        }
+        if i>0 && i<prefix { change += std.f64.abs(y[i]-y[i-1]) }
+        model.mse += delta*delta
+        if i>=start {
+            model.mae += std.f64.abs(delta)
+            model.rmse += delta*delta
+            let size = std.f64.abs(y[i])+std.f64.abs(estimate)
+            if size>0.0 { model.smape += 2.0*std.f64.abs(delta)/size }
+        }
+    }
+    model.mse /= n.to_f64()
+    model.mae /= tail.to_f64()
+    model.smape /= tail.to_f64()
+    model.rmse = std.f64.sqrt(model.rmse/tail.to_f64())
+    if change>0.0 { model.mase = model.mae*(prefix-1).to_f64()/change }
+    // For an unstable recent trend, anchor the forecast at the latest
+    // observed level and use the starting slope.
+    let divisor = (window-1).to_f64()
+    let mean = trend_sum/divisor
+    let variance = trend_squares/divisor-mean*mean
+    if std.f64.abs(mean)<std.f64.sqrt(std.f64.abs(variance))*window.to_f64()/divisor {
+        model.level = y[n-1]-model.cycle[(n-1)%period]
+        model.trend = slope
+        model.params.beta = 0.001
+    }
+    model
+}

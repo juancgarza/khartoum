@@ -1,0 +1,160 @@
+namespace khartoum
+
+priv const GROUP_STATS: str = " SUM AVERAGE COUNT COUNTA COUNTBLANK MIN MAX PRODUCT SUMSQ STDEV STDEVP STDEV.S STDEV.P VAR VARP VAR.S VAR.P "
+priv const GROUP_EXTRA: str = " MEDIAN MODE MODE.SNGL PERCENTOF ARRAYTOTEXT CONCAT MAXA MINA AVERAGEA GEOMEAN HARMEAN AVEDEV DEVSQ SKEW SKEW.P KURT AND OR XOR "
+
+priv struct GroupFunction { name: str, slot: u64 = 0, pair: bool = false }
+priv struct GroupFunctions { list: Vec<GroupFunction> = [], vertical: bool = false, pair: bool = false }
+
+priv fn group_function(mut sheet: Sheet,input: str) -> GroupFunction fails { Fault } {
+    let name = case_key(input)
+    if matches(GROUP_STATS,name) || matches(GROUP_EXTRA,name) {
+        return GroupFunction { pair: name=="PERCENTOF",name }
+    }
+    let slot = bound_name(sheet,name)
+    if slot==0 {
+        let d = definition_of(sheet,name)
+        if d.formula.is_empty() {
+            if !name.starts_with("LAMBDA(") { fail Fault { code: "#NAME?" } }
+            slot = lambda_body(mut sheet,"",input)?
+            name = "LAMBDA"
+        } else { slot = lambda_definition(mut sheet,d)? }
+    }
+    let arity = sheet.bindings[slot-1].params.len()
+    if arity<1 || arity>2 { fail Fault { code: "#VALUE!" } }
+    GroupFunction { name,slot,pair: arity==2 }
+}
+
+// Excel passes functions, not their returned values. Parse the vector here
+// before an ordinary HSTACK/VSTACK would try to calculate SUM as a name.
+priv fn group_functions(mut sheet: Sheet,input: str) -> GroupFunctions fails { Fault } {
+    let pos: u64 = 0
+    let name = word(input,mut pos)
+    let result = GroupFunctions {}
+    let names: Vec<str> = []
+    if (name=="HSTACK" || name=="VSTACK") && take(input,mut pos,40) {
+        result.vertical = name=="VSTACK"
+        names = arguments(input,mut pos)?
+        if pos!=input.len() { fail Fault { code: "#VALUE!" } }
+    } else { names.push(input.clone()) }
+    count_args(names,1,255)?
+    for arg in names {
+        let fun = group_function(mut sheet,arg)?
+        if fun.pair { result.pair = true }
+        result.list.push(move fun)
+    }
+    if result.list.len()==1 { result.vertical = false }
+    result
+}
+
+priv struct GroupBucket { rows: Vec<u64> = [] }
+
+priv struct GroupData {
+    source: Operand, functions: GroupFunctions, stride: u64, relative: i64,
+    index: Map<u64,u64>, buckets: Vec<GroupBucket> = [],
+    sums: Map<u64,Value>, subsets: Map<u64,Operand>, ranks: Map<u64,Value>,
+}
+
+priv fn group_buckets(mut data: GroupData,rows: GroupAxis,cols: GroupAxis,records: Vec<u64>) fails { Fault } {
+    let visits: u64 = 0
+    for i in 0..records.len() {
+        let rs = group_members(rows,i,cols.measure>0,data.relative,false)
+        let cs = group_members(cols,i,rows.measure>0,data.relative,true)
+        visits += rs.len()*cs.len()
+        if visits>2000000 { fail Fault { code: "#SIZE!" } }
+        for r in rs {
+            for c in cs {
+                let id = r*data.stride+c
+                let slot = data.index.get(id) ?? data.buckets.len()
+                if slot==data.buckets.len() {
+                    data.index.insert(id,slot)
+                    data.buckets.push(GroupBucket {})
+                }
+                data.buckets[slot].rows.push(records[i])
+            }
+        }
+    }
+}
+
+// The simple statistics stream through the original cells. In particular,
+// averages and variances of a total are computed from all matching records.
+priv fn group_stat(mut sheet: Sheet,data: GroupData,slot: u64,col: u64,op: str,depth: u64) -> Value fails { Fault } {
+    let stats = Stats {}
+    let w = data.source.area.width()
+    for row in data.buckets[slot].rows {
+        let v = item(mut sheet,data.source,row*w+col,depth)
+        if !v.error.is_empty() && op!="COUNT" && op!="COUNTA" && op!="COUNTBLANK" { fail Fault { code: v.error } }
+        if v.numeric { include_number(mut stats,v.number) }
+        if !blank(v) { stats.present += 1 }
+        if blank(v) || (v.string && v.text.is_empty()) { stats.empty += 1 }
+    }
+    summarize(op,stats)?
+}
+
+priv fn group_sum(mut sheet: Sheet,mut data: GroupData,slot: u64,col: u64,depth: u64) -> Value {
+    let id = slot*data.source.area.width()+col
+    if (try data.sums.get(id)) is .Ok(v) { return v }
+    let v = try { group_stat(mut sheet,data,slot,col,"SUM",depth)? } catch { Fault { code } => Value { error: code } }
+    data.sums.insert(id,v.clone())
+    v
+}
+
+// A custom lambda receives the actual vector, including text, blanks and
+// errors. Keep a one-cell group as an array so SUM and COUNT retain range
+// coercion. A shared denominator is materialized only once.
+priv fn group_subset(mut sheet: Sheet,mut data: GroupData,slot: u64,col: u64,depth: u64) -> Operand fails { Fault } {
+    let w = data.source.area.width()
+    let id = slot*w+col
+    if (try data.subsets.get(id)) is .Ok(src) { return src }
+    let values: Vec<Value> = []
+    for row in data.buckets[slot].rows { values.push(item(mut sheet,data.source,row*w+col,depth)) }
+    let count = values.len()
+    reserve_matrix(mut sheet,count)?
+    let v = values[0].clone()
+    sheet.arrays.push(Matrix { width: 1,height: count,data: move values })
+    v.matrix = sheet.arrays.len()
+    let result = as_operand(sheet,v)
+    data.subsets.insert(id,result.clone())
+    result
+}
+
+priv fn group_calculate(mut sheet: Sheet,mut data: GroupData,id: u64,denominator: u64,col: u64,fn_index: u64,depth: u64) -> Value fails { Fault } {
+    let slot = data.index.get(id) ?? { return string_value("") }
+    let fun = data.functions.list[fn_index].clone()
+    if matches(GROUP_STATS,fun.name) { return group_stat(mut sheet,data,slot,col,fun.name,depth)? }
+    let other = if fun.pair { data.index.get(denominator) ?? { fail Fault { code: "#VALUE!" } } } else { 0 }
+    if fun.name=="PERCENTOF" {
+        let part = group_sum(mut sheet,mut data,slot,col,depth)
+        let base = group_sum(mut sheet,mut data,other,col,depth)
+        if !part.error.is_empty() { return part }
+        if !base.error.is_empty() { return base }
+        if base.number==0.0 { fail Fault { code: "#DIV/0!" } }
+        return checked_number(part.number/base.number)?
+    }
+    let subset = group_subset(mut sheet,mut data,slot,col,depth)?
+    if fun.slot>0 {
+        let args: Vec<Operand> = [subset]
+        if fun.pair { args.push(group_subset(mut sheet,mut data,other,col,depth)?) }
+        let v = apply_lambda(mut sheet,fun.slot,args,depth+1)?
+        if v.matrix>0 { fail Fault { code: "#CALC!" } }
+        return v
+    }
+    let mark = sheet.bindings.len()
+    let old = sheet.scope
+    defer { unbind(mut sheet,mark,old) }
+    bind_operand(mut sheet,"_GROUP_VALUES",subset)
+    call_function(mut sheet,fun.name,["_GROUP_VALUES"],depth+1)?
+}
+
+priv fn group_value(mut sheet: Sheet,mut data: GroupData,id: u64,denominator: u64,col: u64,fn_index: u64,depth: u64) -> Value {
+    try { group_calculate(mut sheet,mut data,id,denominator,col,fn_index,depth)? }
+    catch { Fault { code } => Value { error: code } }
+}
+
+priv fn group_rank(mut sheet: Sheet,mut data: GroupData,node: u64,column: bool,col: u64,depth: u64) -> Value fails { Fault } {
+    let key = if column { node } else { node*data.stride }
+    if (try data.ranks.get(key)) is .Ok(v) { return v }
+    let v = group_value(mut sheet,mut data,key,0,col,0,depth)
+    data.ranks.insert(key,v.clone())
+    v
+}

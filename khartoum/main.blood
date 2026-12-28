@@ -1,9 +1,13 @@
 namespace khartoum
 
+priv fn function_groups() -> Vec<str> {
+    [LOGIC,MATH,STATS,CRITERIA,LOOKUPS,TEXT_OPS,DATES,FINANCE,FUNCTIONAL,
+        REGEX_FUNCTIONS,ENGINEERING,PAIRS,FORECAST_OPS,LAMBDA_ARRAYS,ORDER_ARRAYS,RESHAPE,TEXT_FORMATS,EXTRA,CONNECTED,CUBE_OPS,TRIG_OPS,COUNTS,EXTRA_MATH,RANDOM_OPS,MEASURES,INCLUSIVE_STATS,ORDER_STATS,MATRIX_OPS,DATABASE_OPS,INFORMATION,IMAGINARY_OPS,PROBABILITY_OPS,BETA_OPS,DISCRETE_OPS,TEST_OPS,FIT_OPS,BESSEL_OPS,COUPON_OPS,ACCRUAL]
+}
+
 priv fn functions_list() -> str {
     let names: Vec<str> = []
-    for group in [LOGIC,MATH,STATS,CRITERIA,LOOKUPS,TEXT_OPS,DATES,FINANCE,FUNCTIONAL,
-        REGEX_FUNCTIONS,ENGINEERING,PAIRS,LAMBDA_ARRAYS,ORDER_ARRAYS,RESHAPE,TEXT_FORMATS,EXTRA,TRIG_OPS,COUNTS,EXTRA_MATH,RANDOM_OPS,MEASURES,INCLUSIVE_STATS,ORDER_STATS,MATRIX_OPS,DATABASE_OPS,INFORMATION,IMAGINARY_OPS,PROBABILITY_OPS,BETA_OPS,DISCRETE_OPS,TEST_OPS,FIT_OPS,BESSEL_OPS,COUPON_OPS,ACCRUAL] {
+    for group in function_groups() {
         for name in group.trim().split(" ") {
             if !name.is_empty() { names.push(name.clone()) }
         }
@@ -33,6 +37,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.
         let path = args[1].clone()
         let src = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
         let book = if uppercase(path).ends_with(".CSV") { Sheet.from_csv(src)? } else { Sheet.from_tsv(src)? }
+        book.enable_spills()
         book.now = now
         editor(mut book, path)?
         return
@@ -74,6 +79,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.
         fail Fault { code: "Choose one of --source, --eval or --get" }
     }
     let sheet = if standalone { Sheet.new() } else { from_delimited(read_input(args[0])?,if csv { 44 } else { 9 })? }
+    sheet.enable_spills()
     sheet.now = now
     sheet.seed = (now*86400000.0).to_u64()%2147483646+1
     for i in start..args.len() {
@@ -87,7 +93,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.
         sheet = move result
     }
     if !expression.is_empty() {
-        let result = sheet.eval(expression)
+        let result = sheet.eval_grid(expression,output_csv)?
         std.sys.Stdio.write_out("$result\n")?
     } else if !target.is_empty() {
         let result = sheet.get(target)?

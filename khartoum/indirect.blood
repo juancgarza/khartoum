@@ -1,0 +1,116 @@
+namespace khartoum
+
+// R1C1 references resolve against the *formula* cell, also when the target
+// is on another sheet. Bare R or C means no displacement in that dimension.
+priv fn rc_coordinate(s: str,mut at: u64,base: u64,max: u64) -> u64 fails { Fault } {
+    let invalid = Fault { code: "#REF!" }
+    let relative = at<s.len() && s.byte(at)==91
+    let negative = false
+    if relative {
+        at += 1
+        if at<s.len() && (s.byte(at)==45 || s.byte(at)==43) {
+            negative = s.byte(at)==45
+            at += 1
+        }
+    }
+    let start = at
+    let value: u64 = 0
+    while at<s.len() && digit(s.byte(at)) {
+        value = value*10+s.byte(at).to_u64()-48
+        if value>max { fail invalid }
+        at += 1
+    }
+    if at==start {
+        if relative || base>=max { fail invalid }
+        return base
+    }
+    if !relative {
+        if value==0 { fail invalid }
+        return value-1
+    }
+    if at>=s.len() || s.byte(at)!=93 || base>=max || value==max { fail invalid }
+    at += 1
+    // Relative coordinates wrap at Excel's grid boundary. Absolute
+    // coordinates above are still checked against the sheet limits.
+    if negative { return (base+max-value)%max }
+    (base+value)%max
+}
+
+priv fn rc_endpoint(text: str,active: u64) -> Region fails { Fault } {
+    let at: u64 = 0
+    let area = Region { left: 0,top: 0,right: 16383,bottom: TAB_ROWS-1 }
+    if at<text.len() && upper(text.byte(at))==82 {
+        at += 1
+        let row = if active==BAND_BASE { TAB_ROWS } else { active%TAB_SIZE/16384 }
+        area.top = rc_coordinate(text,mut at,row,TAB_ROWS)?
+        area.bottom = area.top
+    }
+    if at<text.len() && upper(text.byte(at))==67 {
+        at += 1
+        let column = if active==BAND_BASE { 16384 } else { active%16384 }
+        area.left = rc_coordinate(text,mut at,column,16384)?
+        area.right = area.left
+    }
+    if at==0 || at!=text.len() { fail Fault { code: "#REF!" } }
+    area
+}
+
+priv fn rc_region(sheet: Sheet,text: str) -> Region fails { Fault } {
+    let at: u64 = 0
+    let tab = reference_tab(sheet,text,mut at)?
+    let parts = text[at..].clone().split(":")
+    if parts.is_empty() || parts.len()>2 { fail Fault { code: "#REF!" } }
+    let first = rc_endpoint(parts[0].trim(),sheet.active)?
+    let last = if parts.len()==1 { first } else { rc_endpoint(parts[1].trim(),sheet.active)? }
+    if first.width()!=last.width() || first.height()!=last.height() { fail Fault { code: "#REF!" } }
+    Region {
+        left: std.num.min(first.left,last.left),right: std.num.max(first.right,last.right),
+        top: tab*TAB_ROWS+std.num.min(first.top,last.top),bottom: tab*TAB_ROWS+std.num.max(first.bottom,last.bottom),
+    }
+}
+
+priv fn indirect_area(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Region fails { Fault } {
+    let g=indirect_inputs(mut sheet,args,depth)?
+    if g.inputs.width*g.inputs.height!=1 { fail Fault {code:"#VALUE!"} }
+    reference_at(mut sheet,g,0,0,depth)?
+}
+
+priv fn indirect_inputs(mut sheet: Sheet,args: Vec<str>,depth: u64) -> ReferenceGrid fails { Fault } {
+    count_args(args,1,2)?
+    let inputs=point_inputs(mut sheet,args,depth)?
+    let _=input_size(inputs)?
+    ReferenceGrid {inputs,indirect:true}
+}
+
+priv fn indirect_address(mut sheet: Sheet,text: str,a1: bool,depth: u64) -> Region fails { Fault } {
+    // A defined reference can refer to a range, a spill or another name.
+    // Never interpret arbitrary text as an executable formula.
+    let d = definition_of(sheet,case_key(text))
+    if !d.formula.is_empty() { return defined_region(mut sheet,d,depth)? }
+    if a1 {
+        if text.ends_with("#") { return spill_region(mut sheet,text[..text.len()-1],depth)? }
+        if (try tab_region(sheet,text)) is .Ok(area) { return area }
+        // INDIRECT accepts padded row numbers in text. Keep the normal
+        // worksheet address and formula parsers strict.
+        if !text.contains("0") || text.contains("[") { fail Fault {code:"#REF!"} }
+        let at: u64 = 0
+        let tab = reference_tab(sheet,text,mut at)?
+        let parts = text[at..].clone().replace("$$","").split(":")
+        if parts.len()>2 { fail Fault {code:"#REF!"} }
+        let normalized = ""
+        for i in 0..parts.len() {
+            let piece = parts[i].trim()
+            if i>0 { normalized.push(":") }
+            let p: u64 = 0
+            while p<piece.len() && letter(piece.byte(p)) { p += 1 }
+            normalized.push(piece[..p])
+            while p+1<piece.len() && piece.byte(p)==48 { p += 1 }
+            normalized.push(piece[p..])
+        }
+        let area = parse_region(normalized)?
+        area.top += tab*TAB_ROWS
+        area.bottom += tab*TAB_ROWS
+        return area
+    }
+    rc_region(sheet,text)?
+}

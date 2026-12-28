@@ -2,22 +2,137 @@ namespace khartoum
 
 priv const DATABASE_OPS: str = " DAVERAGE DCOUNT DCOUNTA DGET DMAX DMIN DPRODUCT DSTDEV DSTDEVP DSUM DVAR DVARP "
 
-priv struct FieldTest { field: u64, rule: Criterion }
+priv struct FieldTest {
+    field: u64,
+    rule: Criterion = Criterion { op:"=",key: Value {} },
+    formula: CriteriaExpression = CriteriaExpression {},
+}
 priv struct Alternative { terms: Vec<FieldTest> }
 
 // The first row of each range contains field names. Criteria on a row
 // are joined by AND, rows by OR. Repeated headers can bound one field.
 priv fn database_field(headers: Vec<str>,key: Value) -> u64 fails { Fault } {
-    if key.numeric {
+    if key.matrix>0 { fail Fault {code:"#VALUE!"} }
+    if key.numeric || key.logical {
         let n = as_integer(key)?
         if n>=1 && n<=headers.len().to_i64() { return n.to_u64()-1 }
     } else {
-        let text = uppercase(display(key))
+        let text = case_key(display(key))
         for i in 0..headers.len() {
             if headers[i]==text { return i }
         }
     }
     fail Fault { code: "#VALUE!" }
+}
+
+// Excel permits ordinary worksheet errors as field names and as
+// search conditions. Do not turn a failed evaluation into a match.
+priv fn database_cell(mut sheet: Sheet,src: Operand,i: u64,depth: u64) -> Value fails { Fault } {
+    let v = item(mut sheet,src,i,depth)
+    if !v.error.is_empty() && matches(" #CYCLE! #PARSE! #DEPTH! #SIZE! ",v.error) { fail Fault {code:v.error} }
+    v
+}
+
+// Reuse typed criteria for the D functions and Data > Advanced filter.
+// A blank condition is ignored. An entirely blank criteria row accepts all.
+priv fn database_rules(mut sheet: Sheet,headers: Vec<str>,criteria: Operand,h: u64,depth: u64,strict: bool) -> Vec<Alternative> fails { Fault } {
+    if h<2 || criteria.area.height()<2 { fail Fault { code: "#VALUE!" } }
+    if h*criteria.area.size()>20000000 { fail Fault { code: "#SIZE!" } }
+    let known: Map<str,u64> = Map.new()
+    for i in 0..headers.len() {
+        if headers[i].is_empty() || known.contains(headers[i]) { continue }
+        known.insert(headers[i].clone(),i)
+    }
+    let cw = criteria.area.width()
+    let columns: Vec<u64> = []
+    for x in 0..cw {
+        let head = database_cell(mut sheet,criteria,x,depth)?
+        let key = case_key(display(head))
+        let field = known.get(key) ?? headers.len()
+        if field==headers.len() && head.numeric { field = database_field(headers,head)? }
+        columns.push(field)
+    }
+    let rows: Vec<Alternative> = []
+    let rules = date_input(sheet)
+    let effort: u64 = 0
+    for y in 1..criteria.area.height() {
+        let terms: Vec<FieldTest> = []
+        for x in 0..cw {
+            let index = y*cw+x
+            let field = columns[x]
+            if field==headers.len() && criteria.range {
+                let id = criteria.area.key(index)
+                if sheet.probe.literals!=0 { require_column(mut sheet,id) }
+                let raw = sheet.cells.get(id) ?? ""
+                if raw.is_empty() { continue }
+                if !raw.starts_with("=") && !raw.starts_with("+") {
+                    let v = database_cell(mut sheet,criteria,index,depth)?
+                    // Under an unmatched header Excel expects a
+                    // calculated condition. Plain text matches no row.
+                    if strict && !v.logical { fail Fault {code:"#VALUE!"} }
+                    raw = if v.logical && v.number!=0.0 { "=TRUE" } else { "=FALSE" }
+                }
+                effort += raw.len()*h
+                if effort>64000000 { fail Fault { code: "#SIZE!" } }
+                let formula = criteria_expression(sheet,raw,id/TAB_SIZE,known)?
+                terms.push(FieldTest { field,formula })
+                continue
+            }
+            let condition = database_cell(mut sheet,criteria,index,depth)?
+            if blank(condition) { continue }
+            if field==headers.len() { fail Fault { code: "#VALUE!" } }
+            let check = criterion(condition,rules)
+            if condition.string && check.key.string && !condition.text.starts_with("=") && check.op=="=" {
+                check.key.text=case_key(check.key.text)
+                check.key.text.push("*")
+                check.pattern = true
+            }
+            terms.push(FieldTest { field,rule:check })
+        }
+        rows.push(Alternative { terms })
+    }
+    rows
+}
+
+priv fn database_match(mut sheet: Sheet,data: Operand,rows: Vec<Alternative>,y: u64,depth: u64) -> bool {
+    let w = data.area.width()
+    for row in rows {
+        let matched = for term in row.terms {
+            if !term.formula.text.is_empty() {
+                if !matches_expression(mut sheet,term.formula,data,y,depth) { break false }
+            } else {
+                let cell = item(mut sheet,data,y*w+term.field,depth)
+                if !satisfies(term.rule,cell,date_input(sheet)) { break false }
+            }
+        } else { true }
+        if matched { return true }
+    }
+    false
+}
+
+// One bit for each source record, in sheet order. The browser decides
+// whether to hide the rejected rows or extract a projection to new cells.
+priv fn filter_probe(mut sheet: Sheet,source: str) -> str fails { Fault } {
+    let parts = source.split("\t")
+    if parts.len()!=2 { fail Fault { code: "Expected a list and criteria range." } }
+    let data = operand(mut sheet,parts[0],0)?
+    let criteria = operand(mut sheet,parts[1],0)?
+    if !data.range || !criteria.range || data.area.size()>250000 || criteria.area.size()>250000 {
+        fail Fault { code: "Use worksheet ranges of up to 250,000 cells." }
+    }
+    let headers: Vec<str> = []
+    for x in 0..data.area.width() {
+        let text = case_key(display(fetch(mut sheet,data,x,0)?))
+        if text.trim().is_empty() { fail Fault { code:"Each list column needs a heading." } }
+        headers.push(text)
+    }
+    let h = data.area.height()
+    let rows = database_rules(mut sheet,headers,criteria,h,0,true)?
+    let result = ""
+    for y in 1..h {
+        result.push(if database_match(mut sheet,data,rows,y,0) { "1" } else { "0" })
+    }
+    result
 }
 
 priv fn database_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
@@ -26,45 +141,28 @@ priv fn database_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) ->
     let criteria = operand(mut sheet,args[2],depth)?
     let w = data.area.width()
     let h = data.area.height()
-    let cw = criteria.area.width()
     if h<2 || criteria.area.height()<2 { fail Fault { code: "#VALUE!" } }
     if h*criteria.area.size()>20000000 { fail Fault { code: "#SIZE!" } }
     let headers: Vec<str> = []
-    for x in 0..w { headers.push(uppercase(display(fetch(mut sheet,data,x,depth)?))) }
+    for x in 0..w { headers.push(case_key(display(database_cell(mut sheet,data,x,depth)?))) }
     let count_rows = args[1].is_empty() && (op=="DCOUNT" || op=="DCOUNTA")
     let field = if count_rows { 0 } else { database_field(headers,scalar(mut sheet,args[1],depth)?)? }
-    let columns: Vec<u64> = []
-    for x in 0..cw { columns.push(database_field(headers,fetch(mut sheet,criteria,x,depth)?)?) }
-    let rows: Vec<Alternative> = []
-    for y in 1..criteria.area.height() {
-        let terms: Vec<FieldTest> = []
-        for x in 0..cw {
-            let condition = fetch(mut sheet,criteria,y*cw+x,depth)?
-            if blank(condition) || (condition.string && condition.text.is_empty()) { continue }
-            let check = criterion(condition)
-            if condition.string && check.key.string && !check.pattern && !condition.text.starts_with("=") && check.op=="=" {
-                check.key.text.push("*")
-                check.pattern = true
-            }
-            terms.push(FieldTest { field: columns[x],rule: check })
-        }
-        rows.push(Alternative { terms })
-    }
+    let rows = database_rules(mut sheet,headers,criteria,h,depth,false)?
     let stats = Stats {}
     let found: u64 = 0
     let value = Value {}
     for y in 1..h {
-        let hit = for row in rows {
-            let matched = for term in row.terms {
-                let cell = item(mut sheet,data,y*w+term.field,depth)
-                if !satisfies(term.rule,cell) { break false }
-            } else { true }
-            if matched { break true }
-        } else { false }
-        if !hit { continue }
+        if !database_match(mut sheet,data,rows,y,depth) { continue }
+        if count_rows {
+            found += 1
+            continue
+        }
+        let candidate = item(mut sheet,data,y*w+field,depth)
+        // DGET counts matching entries in the requested column. Two
+        // rows with the same key and only one filled result are unique.
+        if op=="DGET" && blank(candidate) { continue }
         found += 1
-        if count_rows { continue }
-        value = item(mut sheet,data,y*w+field,depth)
+        value = candidate
         if !blank(value) { stats.present += 1 }
         if value.numeric { include_number(mut stats,value.number) }
         if !value.error.is_empty() && op!="DCOUNT" && op!="DCOUNTA" { fail Fault { code: value.error } }

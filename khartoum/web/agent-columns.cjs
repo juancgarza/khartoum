@@ -1,0 +1,92 @@
+'use strict';
+const fs=require('node:fs'),{resolve}=require('node:path');
+require('./harness.cjs')('Calculated column design, typed plans, rule review, one-step undo, growth and XLSX metadata',
+async({p,go,menu,run,press,assert,exportFile,openFile})=>{
+  const desk=p.locator('.agent-workbench[open]'),btn=name=>desk.getByRole('button',{name,exact:true});
+  const click=name=>btn(name).click({timeout:4000}),field=name=>desk.getByLabel(name,{exact:true});
+  const problem=()=>desk.locator('.problem').textContent(),snapshot=()=>run(()=>[serializeBook(),undo.length]);
+  const requests=[];p.on('request',r=>{if(/^https?:/.test(r.url()))requests.push(r.url())});
+  const shot=async tag=>{
+    if(process.env.SHOTS&&process.env.AUDIT_OUT)await p.screenshot({path:process.env.AUDIT_OUT+'/column-'+tag+'.png'});
+  };
+  const save=async(name,file)=>{
+    const bytes=await exportFile('Excel workbook (.xlsx)');
+    const sheetXml=await run(raw=>{
+      const files=Codec.unzipSync(Uint8Array.from(raw));
+      return Object.entries(files).filter(([name])=>/^xl\/worksheets\/sheet\d+\.xml$/.test(name)).map(([,data])=>new TextDecoder().decode(data)).join('');
+    },[...bytes]);
+    if(file==='MatineeColumn')assert.match(sheetXml,/ROUND\(BoxOffice\[\[#This Row\],\[Gross\]\]/);
+    else assert.match(sheetXml,/SUBTOTAL\(109,SalesLog\[/);
+    if(process.env.OPENPYXL)require('node:child_process').execFileSync('python3',
+      [resolve(__dirname,'column_fixture.py'),file],{input:bytes,timeout:45000});
+    if(process.env.AUDIT_OUT)fs.writeFileSync(process.env.AUDIT_OUT+'/'+file+'.xlsx',bytes);
+    await openFile(name+'.xlsx',bytes);await p.waitForFunction(n=>book.name===n,name);
+  };
+  const preview=desk.getByRole('table',{name:'Calculated column preview'});
+  const checks=resolve(__dirname,'../examples/Matinee-Net.khrecipe.json');
+  const reference=JSON.parse(fs.readFileSync(resolve(__dirname,'../examples/Matinee-Net.khplan.json')));
+  await run(()=>loadBook(matineeWorkbook()));await go('Orders!E3');
+  const old=await snapshot();
+  await menu('Data','Add calculated column…');
+  assert.equal(await field('Source table').inputValue(),'BoxOffice');assert.equal(await field('First field').inputValue(),'Gross');
+  await field('New heading').fill('House net');
+  await field('Operation').selectOption('decrease_by');await field('Number or rate').fill('20%');
+  await field('Round to').selectOption('2');await field('Number format').selectOption('currency');
+  assert.equal(await desk.locator('.aw-column-formula').innerText(),reference.formula);
+  await shot('design');await click('Preview column');assert.equal(await problem(),'');
+  assert.match(await preview.innerText(),/\$43\.20.*\$38\.40/s);
+  await shot('review');await click('Last');assert.equal(await preview.locator('tbody tr').count(),2);
+  await click('Previous');assert.match(await preview.innerText(),/Orders!G12/);await click('First');
+  const saved=p.waitForEvent('download');await click('Save proposal');
+  const made=JSON.parse(fs.readFileSync(await (await saved).path()));
+  assert.deepEqual(made,{...reference,watch:[]});
+  assert.deepEqual(await snapshot(),old);
+  await click('Back');assert.equal(await field('New heading').inputValue(),'House net');
+  assert.equal(await field('Number or rate').inputValue(),'20%');
+  await press('Escape');
+  await p.click('#agent');await click('Review proposal');
+  await field('Proposal JSON').fill(JSON.stringify(reference));await click('Check proposal');assert.equal(await problem(),'');
+  await desk.locator('.aw-plan-checks input[type=file]').setInputFiles(checks);
+  await btn('Run checks').waitFor({timeout:4000});
+  assert(await btn('Apply 1 column').isDisabled());
+  await click('Run checks');assert.equal(await problem(),'');
+  assert.match(await desk.innerText(),/2 of 6.*6 of 6 passed.*New field missing for 2 rules/s);
+  assert.deepEqual(await snapshot(),old);
+  await shot('checks');await click('Apply 1 column');assert.equal(await desk.count(),0);
+  const read=()=>run(()=>{
+    const {i,table:t}=tableByName('BoxOffice');
+    const row=y=>model.getCell(i,y,7)?.text;
+    return [t.range,t.columns.at(-1).name,t.columns.at(-1).formula,row(2),row(3),model.getCellContent(i,23,7)];
+  });
+  const expected=[[0,0,6,22],'House net',reference.formula,'43.2','38.4',reference.formula];
+  assert.deepEqual(await read(),expected);assert.equal((await snapshot())[1],old[1]+1);
+  await shot('applied');
+  await press('Control+z');assert.deepEqual(await snapshot(),old);
+  await press('Control+y');assert.deepEqual(await read(),expected);
+  await save('Reviewed','MatineeColumn');assert.deepEqual(await read(),expected);
+  await go('Orders!G3');await menu('Data','Add table row');
+  await run(()=>writeCells(()=>{set(2,23,'5');set(3,23,'12')}));
+  assert.deepEqual(await run(()=>[raw(6,23),valueAt(4,23),valueAt(6,23)]),[reference.formula,'60','48']);
+  assert.equal(await run(()=>sheetCellStyle(current(),6,23).format),'currency');
+  await run(()=>writeCells(()=>set(2,23,'9')));
+  assert.equal(await run(()=>valueAt(6,23)),'86.4');
+  await run(()=>{
+    const data=sheet('Sales',[['# Seats',"O'Brien [price]"],['3','10'],['2','5'],['Total','']]);
+    data.tables=[{name:'SalesLog',header:true,totals:true,range:[0,0,1,3],columns:[{name:'# Seats',label:'Total'},{name:"O'Brien [price]"}]}];
+    loadBook({name:'Sales',index:0,sheets:[data]});
+  });
+  await go('A2');await p.setViewportSize({width:390,height:844});
+  await menu('Review','Agent workbench…');await click('Add calculated column');
+  await field('New heading').fill('Net #1');await field('Totals row').selectOption('sum');
+  assert(await desk.evaluate(d=>d.scrollWidth<=d.clientWidth+1));await shot('mobile');
+  await click('Preview column');assert.equal(await problem(),'');
+  assert.match(await preview.innerText(),/30.*10/s);
+  assert(await desk.evaluate(d=>d.scrollWidth<=d.clientWidth+1));await shot('mobile-review');
+  await click('Apply 1 column');
+  assert.deepEqual(await run(()=>[valueAt(2,1),valueAt(2,2),valueAt(2,3)]),['30','10','40']);
+  await p.setViewportSize({width:1280,height:860});
+  await save('Escaped','EscapedColumn');
+  await go('A2');
+  assert.deepEqual(await run(()=>[valueAt(2,1),valueAt(2,2),valueAt(2,3),tableAt().columns[2].total]),['30','10','40','sum']);
+  assert.deepEqual(requests,[]);
+},{offline:true});

@@ -1,7 +1,60 @@
 namespace khartoum
 
-// Matrices are immutable and live for one calculation. A Value carries the
-// top-left scalar and a 1-based handle, never a deep copy of the grid.
+// A Value carries the top-left scalar and a 1-based handle. Cached cells
+// and record fields keep their matrices for the life of the calculation.
+// Other matrices can be discarded as soon as their expression finishes.
+priv fn retain_matrix(mut sheet: Sheet,v: Value) {
+    if v.matrix==0 || sheet.arrays[v.matrix-1].retained { return }
+    // Most elements are scalars. Protect any inner handle as well, before
+    // reclaiming intermediate vectors belonging to the expression.
+    let pending: Vec<u64>=[v.matrix-1]
+    while !pending.is_empty() {
+        let index=pending.pop() ?? { break }
+        if sheet.arrays[index].retained { continue }
+        sheet.arrays[index].retained=true
+        for item in sheet.arrays[index].data {
+            if item.matrix>0 { pending.push(item.matrix-1) }
+        }
+    }
+}
+
+priv fn release_matrices(mut sheet: Sheet,start: u64) {
+    // A nested cell or a record can pin a later slot. Keep its handle
+    // stable and still discard the temporary data on either side.
+    let i=sheet.arrays.len()
+    while i>start {
+        i-=1
+        if sheet.arrays[i].retained { continue }
+        sheet.allocated-=sheet.arrays[i].data.len()
+        if i+1==sheet.arrays.len() { let _=sheet.arrays.pop() ?? { break } }
+        else { sheet.arrays[i].data=[] }
+    }
+}
+
+priv fn finish_matrices(mut sheet: Sheet,start: u64,mut value: Value) {
+    // The last result is usually new. It has no published handle yet,
+    // so move it past its scratch space before putting it in the cache.
+    let compact=value.matrix>start+1 && value.matrix==sheet.arrays.len() && !sheet.arrays[value.matrix-1].retained
+    retain_matrix(mut sheet,value)
+    if compact {
+        let result=sheet.arrays.pop() ?? { return }
+        release_matrices(mut sheet,start)
+        sheet.arrays.push(move result)
+        value.matrix=sheet.arrays.len()
+    } else { release_matrices(mut sheet,start) }
+}
+
+priv fn reserve_matrix(mut sheet: Sheet,count: u64) fails { Fault } {
+    if sheet.allocated+count>2000000 { fail Fault { code: "#SIZE!" } }
+    // Bound work as well as live storage for an imported calculation.
+    // The budget includes intermediate results discarded between cells.
+    if !sheet.tabs.is_empty() {
+        if sheet.matrix_work+count>64000000 { fail Fault { code: "#SIZE!" } }
+        sheet.matrix_work += count
+    }
+    sheet.allocated += count
+}
+
 priv fn array_size(w: u64, h: u64) -> u64 fails { Fault } {
     if w == 0 || h == 0 { fail Fault { code: "#CALC!" } }
     if w > 16384 || h > TAB_ROWS || w*h > 250000 { fail Fault { code: "#SIZE!" } }
@@ -9,13 +62,24 @@ priv fn array_size(w: u64, h: u64) -> u64 fails { Fault } {
 }
 
 priv fn matrix(mut sheet: Sheet, w: u64, data: Vec<Value>) -> Value fails { Fault } {
-    if w == 0 || data.is_empty() || data.len()%w != 0 { fail Fault { code: "#CALC!" } }
-    let _ = array_size(w,data.len()/w)?
+    if w==0 { fail Fault { code: "#CALC!" } }
+    matrix_rows(mut sheet,w,data.len()/w,data)?
+}
+
+priv fn matrix_rows(mut sheet: Sheet,w: u64,h: u64,data: Vec<Value>) -> Value fails { Fault } {
+    if w==0 || data.is_empty() || h==0 { fail Fault { code: "#CALC!" } }
+    if h==1 && data.len()<w {
+        let _ = array_size(w,1)?
+    } else {
+        if data.len()%w!=0 || data.len()/w>h { fail Fault { code: "#CALC!" } }
+        let _ = array_size(w,data.len()/w)?
+    }
     let value = data[0].clone()
-    if data.len() == 1 { return value }
-    sheet.allocated += data.len()
-    if sheet.allocated > 2000000 { fail Fault { code: "#SIZE!" } }
-    sheet.arrays.push(Matrix { width: w, data: data.clone() })
+    if w==1 && h==1 { value.singleton = true
+        return value }
+    reserve_matrix(mut sheet,data.len())?
+    value.singleton = false
+    sheet.arrays.push(Matrix { width: w, height: h, data: data.clone() })
     value.matrix = sheet.arrays.len()
     value
 }
@@ -23,39 +87,85 @@ priv fn matrix(mut sheet: Sheet, w: u64, data: Vec<Value>) -> Value fails { Faul
 priv fn place_spill(mut sheet: Sheet,id: u64,root: Value) -> Value {
     let index = root.matrix-1
     let w = sheet.arrays[index].width
-    let n = sheet.arrays[index].data.len()
-    let blocked = Value { error: "#SPILL!" }
-    if id%16384+w>16384 || id%TAB_SIZE/16384+n/w>TAB_ROWS { return blocked }
+    let stored = sheet.arrays[index].data.len()
+    let rows = sheet.arrays[index].height
+    let n = w*rows
+    let blocked = Value { error: "#SPILL!",blocked_extent:(rows-1)*16384+w }
+    if id%16384+w>16384 || id%TAB_SIZE/16384+rows>TAB_ROWS { return blocked }
+    if n>250000 {
+        if sheet.arrays[index].sequence { return blocked }
+        return Value { error: "#SIZE!" }
+    }
+    if n>1 && !sheet.merges.is_empty() && merge_obstructs(sheet,id,id+blocked.blocked_extent-1) { return blocked }
+    if !sheet.tables.is_empty() && table_overlaps(sheet,Region {
+        left: id%16384,right: id%16384+w-1,top: id/16384,bottom: id/16384+n/w-1,
+    }) { return blocked }
     for j in 1..n {
         let key = id + j/w*16384+j%w
         if sheet.cells.contains(key) || (sheet.spill_owners.get(key) ?? id) != id { return blocked }
     }
-    mark_row(mut sheet,id+(n/w-1)*16384)
+    // A visible spill must have real cells for its complete rectangle.
+    // Expand after obstruction checks, never during lookup or aggregation.
+    if stored<n {
+        if (try reserve_matrix(mut sheet,n-stored)) is .Err(Fault {code}) { return Value {error:code} }
+        let step = sheet.arrays[index].step
+        let first = sheet.arrays[index].data[stored-1].number
+        let stride = if stored<w { 1 } else { w }
+        for j in stored..n {
+            let value = if step==0.0 { sheet.arrays[index].data[j-stride].clone() }
+                else { number(first+step*(j-stored+1).to_f64()) }
+            sheet.arrays[index].data.push(move value)
+        }
+        sheet.arrays[index].step = 0.0
+    }
+    // Worksheet references to empty cells become numeric zero when
+    // materialized. Keep blanks distinct until the final expression spills.
+    for j in 0..n {
+        if sheet.arrays[index].references && sheet.arrays[index].data[j].error.is_empty() {
+            sheet.arrays[index].data[j]=Value {error:"#VALUE!"}
+        } else if blank(sheet.arrays[index].data[j]) { sheet.arrays[index].data[j] = number(0.0) }
+        if sheet.precision.enabled && sheet.arrays[index].data[j].numeric {
+            let placed=sheet.arrays[index].data[j].clone()
+            round_cell(mut sheet,id+j/w*16384+j%w,mut placed)
+            sheet.arrays[index].data[j]=move placed
+        }
+    }
+    let first = sheet.arrays[index].data[0].clone()
+    first.matrix = root.matrix
+    if sheet.grid.enabled {
+        if !sheet.trial {
+            sheet.grid.rows=std.num.max(sheet.grid.rows,id/16384+n/w)
+            sheet.grid.cols=std.num.max(sheet.grid.cols,id%16384+w)
+        }
+    } else { mark_row(mut sheet,id+(rows-1)*16384+w-1) }
     for j in 1..n {
         let key = id + j/w*16384+j%w
         if !sheet.new_spill && (sheet.prior_spills.get(key) ?? BAND_BASE)!=id { sheet.new_spill = true }
         sheet.spill_owners.insert(key,id)
         sheet.cache.insert(key,sheet.arrays[index].data[j].clone())
     }
-    root.clone()
+    first
 }
 
 priv fn as_operand(sheet: Sheet, value: Value) -> Operand {
     if value.matrix == 0 { return Operand { value: value.clone() } }
     let n = value.matrix-1
     let w = sheet.arrays[n].width
-    Operand { range: true, area: Region { left: 0, top: 0, right: w-1, bottom: sheet.arrays[n].data.len()/w-1 }, value: value.clone() }
+    Operand { range: true, area: Region { left: 0, top: 0, right: w-1, bottom: sheet.arrays[n].height-1 }, value: value.clone() }
 }
 
 priv fn materialize(mut sheet: Sheet, src: Operand, depth: u64) -> Value fails { Fault } {
     if !src.range || src.value.matrix != 0 { return src.value.clone() }
-    let _ = array_size(src.area.width(),src.area.height())?
+    let w = src.area.width()
+    let h = src.area.height()
+    let n = if h==1 && w>=1024 { required_columns(sheet,src,w) } else { prefix_size(w,h,stored_rows(sheet,src))? }
     let items: Vec<Value> = []
-    for i in 0..src.area.size() { items.push(item(mut sheet,src,i,depth)) }
-    matrix(mut sheet,src.area.width(),items)?
+    for i in 0..n { items.push(item(mut sheet,src,i,depth)) }
+    matrix_rows(mut sheet,w,h,items)?
 }
 
 priv fn array_region(mut sheet: Sheet, area: Region, depth: u64) -> Value fails { Fault } {
+    if sheet.implicit { return intersect_region(mut sheet,area,depth)? }
     watch_region(mut sheet,area)
     materialize(mut sheet, Operand { range: true, area }, depth)?
 }
@@ -63,28 +173,51 @@ priv fn array_region(mut sheet: Sheet, area: Region, depth: u64) -> Value fails 
 priv fn spill_value(mut sheet: Sheet, id: u64, depth: u64) -> Value fails { Fault } {
     watch(mut sheet,id,id)
     let v = evaluate(mut sheet,id,depth)
-    if !v.error.is_empty() { fail Fault { code: v.error } }
-    if v.matrix == 0 { fail Fault { code: "#REF!" } }
+    // A fixed multi-cell CSE array also has an addressable anchor.
+    // Its children and implicit-intersection formulas are not anchors.
+    if (try sheet.array_targets.get(id)) is .Ok(target) && target.width*target.height<=1 { fail Fault {code:"#REF!"} }
+    // A first element can be an error in an otherwise useful spill.
+    // Keep a one-cell dynamic result addressable when a filter shrinks.
+    if v.matrix==0 && !v.singleton {
+        if !v.error.is_empty() { fail Fault { code: v.error } }
+        fail Fault { code: "#REF!" }
+    }
     v
 }
 
+priv fn spill_region(mut sheet: Sheet,ref: str,depth: u64) -> Region fails { Fault } {
+    if depth>128 { fail Fault {code:"#DEPTH!"} }
+    let area = resolve_region(mut sheet,ref.trim(),depth+1)?
+    if area.size()!=1 { fail Fault { code: "#REF!" } }
+    let v = spill_value(mut sheet,area.key(0),depth)?
+    if v.matrix>0 {
+        let w = sheet.arrays[v.matrix-1].width
+        area.bottom += sheet.arrays[v.matrix-1].height-1
+        area.right += w-1
+    }
+    area
+}
+
 priv fn array_binary(mut sheet: Sheet,lhs: Value,rhs: Value,op: u8,equal: bool,different: bool,depth: u64) -> Value fails { Fault } {
-    if lhs.matrix == 0 && rhs.matrix == 0 { return binary(lhs,rhs,op,equal,different)? }
+    if lhs.matrix == 0 && rhs.matrix == 0 { return binary(lhs,rhs,op,equal,different,date_input(sheet))? }
     let a = as_operand(sheet,lhs)
     let b = as_operand(sheet,rhs)
+    if column_step(sheet,a)!=0.0 || column_step(sheet,b)!=0.0 {
+        return column_binary(mut sheet,a,b,op,equal,different,depth)?
+    }
     let w = std.num.max(a.area.width(),b.area.width())
     let h = std.num.max(a.area.height(),b.area.height())
-    let n = array_size(w,h)?
+    let n = pair_size(sheet,w,h,a,b)?
     let values: Vec<Value> = []
     for i in 0..n {
         let x = i%w
         let y = i/w
         let l = broadcast(mut sheet,a,x,y,depth)
         let r = broadcast(mut sheet,b,x,y,depth)
-        let v = try { binary(l,r,op,equal,different)? } catch { Fault { code } => Value { error: code } }
+        let v = try { binary(l,r,op,equal,different,date_input(sheet))? } catch { Fault { code } => Value { error: code } }
         values.push(v)
     }
-    matrix(mut sheet,w,values)?
+    matrix_rows(mut sheet,w,h,values)?
 }
 
 priv fn broadcast(mut sheet: Sheet, src: Operand, x: u64, y: u64, depth: u64) -> Value {
@@ -105,7 +238,11 @@ priv fn array_literal(mut sheet: Sheet,s: str,mut at: u64,depth: u64) -> Value f
     let cols: u64 = 0
     let w: u64 = 0
     while at < s.len() {
-        let val = expr(mut sheet,s,mut at,0,depth+1)?
+        let val = try { expr(mut sheet,s,mut at,0,depth+1)? }
+            catch { Fault { code } => {
+                if !matches(" #N/A #VALUE! #REF! #DIV/0! #NUM! #NULL! #NAME? ",code) { fail Fault { code } }
+                Value { error: code }
+            } }
         if val.matrix != 0 { fail Fault { code: "#VALUE!" } }
         values.push(val)
         cols += 1
@@ -119,16 +256,49 @@ priv fn array_literal(mut sheet: Sheet,s: str,mut at: u64,depth: u64) -> Value f
     fail Fault { code: "#PARSE!" }
 }
 
+priv fn sequence_result(mut sheet: Sheet,values: Vec<Value>,single: bool) -> Value fails { Fault } {
+    let rules = date_input(sheet)
+    let rows = integer_value(values[0],rules)?
+    let cols = optional_int(values,1,1,rules)?
+    let start = optional_numeric(values,2,1.0,rules)?
+    let step_value = optional_numeric(values,3,1.0,rules)?
+    if rows<0 || cols<0 || rows>1048576 { fail Fault {code:"#VALUE!"} }
+    if rows==0 || cols==0 { fail Fault {code:if single { "#VALUE!" } else { "#CALC!" }} }
+    if cols>16384 { fail Fault {code:"#SPILL!"} }
+    // Array-valued sizes lift the call. One starting value belongs at
+    // each coordinate, without allocating a nested array per request.
+    if single { return number(start) }
+    let w = cols.to_u64()
+    if w*rows.to_u64()>250000 {
+        return large_sequence(mut sheet,w,rows.to_u64(),start,step_value)?
+    }
+    let n = array_size(w,rows.to_u64())?
+    let data: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = start+step_value*i.to_f64()
+        data.push(if std.f64.is_finite(v) { number(v) } else { Value {error:"#NUM!"} })
+    }
+    matrix(mut sheet,w,data)?
+}
+
 priv fn sequence_array(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
     count_args(args,1,4)?
-    let h = positive(mut sheet,args,0,1,depth)?
-    let w = positive(mut sheet,args,1,1,depth)?
-    let n = array_size(w,h)?
-    let start = optional_number(mut sheet,args,2,1.0,depth)?
-    let step_value = optional_number(mut sheet,args,3,1.0,depth)?
-    let values: Vec<Value> = []
-    for i in 0..n { values.push(number(start+step_value*i.to_f64())) }
-    matrix(mut sheet,w,values)?
+    let inputs = Inputs {}
+    for arg in args {
+        if arg.is_empty() { add_input(mut inputs,Operand {value:number(1.0)}) }
+        else { add_input(mut inputs,element_operand(mut sheet,arg,depth)?) }
+    }
+    let n = element_count(sheet,inputs)?
+    if inputs.width*inputs.height==1 {
+        return sequence_result(mut sheet,input_values(mut sheet,inputs,0,depth)?,false)?
+    }
+    let data: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = try { sequence_result(mut sheet,input_values(mut sheet,inputs,i,depth)?,true)? }
+            catch { Fault {code} => Value {error:code} }
+        data.push(move v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
 }
 
 priv fn slice_operand(mut sheet: Sheet,src: Operand,x: u64,y: u64,w: u64,h: u64,depth: u64) -> Operand fails { Fault } {
@@ -153,6 +323,7 @@ priv fn lambda_array(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Valu
     let scan = op == "SCAN"
     let map_values = op == "MAP"
     let by_row = op == "BYROW"
+    if (by_row || op=="BYCOL") && args.len()==1 { fail Fault {code:"#CALC!"} }
     if make || scan { count_args(args,3,3)? }
     else { count_args(args,2,if map_values { 254 } else { 2 })? }
     let last = args.len()-1
@@ -164,22 +335,17 @@ priv fn lambda_array(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Valu
         h = positive(mut sheet,args,0,1,depth)?
         w = positive(mut sheet,args,1,1,depth)?
     } else {
-        if scan { acc = scalar(mut sheet,args[0],depth)? }
+        if scan { acc = if args[0].is_empty() { number(0.0) } else { scalar(mut sheet,args[0],depth)? } }
         for i in 0..last {
             if i == 0 && scan { continue }
             let src = operand(mut sheet,args[i],depth)?
-            if !inputs.is_empty() && (src.area.width() != w || src.area.height() != h) { fail Fault { code: "#VALUE!" } }
-            w = src.area.width()
-            h = src.area.height()
+            w = std.num.max(w,src.area.width())
+            h = std.num.max(h,src.area.height())
             inputs.push(src)
         }
     }
     let _ = array_size(w,h)?
-    let slot = bound_name(sheet,uppercase(args[last]))
-    if slot == 0 {
-        let body = named(sheet,uppercase(args[last]))
-        slot = lambda_body(mut sheet,"",if body.is_empty() { args[last].clone() } else { body })?
-    }
+    let slot = lambda_argument(mut sheet,args[last],if scan || make { 2 } else { last })?
     let out_w = if by_row { 1 } else { w }
     let out_h = if op == "BYCOL" { 1 } else { h }
     let output: Vec<Value> = []
@@ -194,7 +360,14 @@ priv fn lambda_array(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Valu
             params.push(slice_operand(mut sheet,inputs[0],i,0,1,h,depth)?)
         } else {
             if scan { params.push(Operand { value: acc.clone() }) }
-            for src in inputs { params.push(Operand { value: item(mut sheet,src,i,depth) }) }
+            // MAP aligns inputs by position. A one-cell input supplies
+            // one value only. Leave holes for the lambda to handle.
+            for src in inputs {
+                let width = src.area.width()
+                let v = if i%w>=width || i/w>=src.area.height() { Value {error:"#N/A"} }
+                        else { item(mut sheet,src,i/w*width+i%w,depth) }
+                params.push(Operand {value:v})
+            }
         }
         acc = try { apply_lambda(mut sheet,slot,params,depth+1)? } catch { Fault { code } => Value { error: code } }
         if acc.matrix > 0 { fail Fault { code: "#CALC!" } }

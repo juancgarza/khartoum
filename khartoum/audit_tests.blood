@@ -1,0 +1,63 @@
+namespace khartoum
+
+test "evaluation steps are ordered by execution, respect lazy branches and isolate a formula" {
+    let raw = "T\tPlan\nT\tRates\n0\t=IF(B1>3,Rates!A1*2+1,1/0)\n1\t=4+1\n17179869184\t=7*2\nA\t0\n"
+    let result = calculate_book(raw,0.0)?
+    assert result.contains("\t1\tB1\n0\t1\t1\t1\t5\n")
+    assert result.contains("\t17179869184\tRates!A1\n0\t1\t1\t1\t14\n")
+    assert result.contains("\tRates!A1*2\n0\t1\t1\t1\t28\n")
+    assert result.contains("\tRates!A1*2+1\n0\t1\t1\t1\t29\n")
+    assert result.contains("\tB1>3\n0\t4\t1\t1\tTRUE\n")
+    assert !result.contains("#DIV/0!") && !result.contains("\t7*2\n") && !result.contains("\t4+1\n")
+    assert result.ends_with("0\t1\t1\t1\t29\n")
+}
+
+test "formula audit includes handled faults, local bindings, arrays and the final spill status" {
+    let raw = "T\tPlan\n0\t=LET(amt,IFERROR(9/0,4),SEQUENCE(2,1,amt*3))\nA\t0\n"
+    let result = calculate_book(raw,0.0)?
+    assert result.contains("\t9/0\n0\t16\t1\t1\t#DIV/0!\n")
+    assert result.contains("\tamt*3\n0\t1\t1\t1\t12\n")
+    assert result.ends_with("0\t1\t1\t2\t12\n0\t1\t1\t2\t13\n")
+    assert calculate_book("${raw}16384\toccupied\n",0.0)?.ends_with("\t#SPILL!\n")
+    assert (try calculate_book("T\tX\nA\t0\n0\t10\n",0.0)) is .Err(_)
+    assert (try calculate_book("T\tX\nA\t0\nA\t2\n",0.0)) is .Err(_)
+}
+
+test "auditing reads runtime targets even when fast incremental mode is unavailable" {
+    let raw = "T\tPlan\n0\tB1\n1\t9\n2\t=INDIRECT(A1)\n3\t=SUM(A1:C1)\n4\t=SEQUENCE(2)\nA\t*\n"
+    let result = calculate_book(raw,0.0)?
+    assert result.contains("2\t20\t0\t0\t\n")
+    assert result.contains("2\t20\t1\t1\t\n")
+    assert result.contains("3\t20\t0\t2\t\n")
+    assert !result.contains("\t21\t")
+}
+
+test "detailed formula trace records the true branch, argument boundaries and only runtime reads" {
+    let values = "T\tPlan\nT\tFees\n0\t=IF(B1>=3,ROUND(Fees!A1*(1-25%),2),C1/0)\n1\t=4+1\n2\t3\n17179869184\t10\n"
+    let result = calculate_book("${values}A\t?0\n",0.0)?
+    assert result.contains("0\t20\t1\t1\t\n")
+    assert result.contains("0\t20\t17179869184\t17179869184\t\n")
+    assert !result.contains("0\t20\t2\t2\t\n")
+    assert result.contains("0\t30\t2\t") && result.contains("\t>=\n")
+    assert result.contains("\t%\n") && result.contains("\t*\n")
+    assert result.contains("\t2\t[\"IF\",\"B1>=3\"]\n")
+    assert result.contains("[\"ROUND\",\"Fees!A1*(1-25%)\",\"2\"]\n")
+    assert !result.contains("#DIV/0!") && result.ends_with("0\t1\t1\t1\t7.5\n")
+    let plain = calculate_book("${values}A\t0\n",0.0)?
+    assert !plain.contains("0\t30\t") && !plain.contains("0\t20\t") && !plain.contains("0\t32\t")
+}
+
+test "formula decisions distinguish omitted, recovered and per-element alternatives" {
+    let missing = calculate_book("T\tA\n0\t=IF(FALSE,1/0)\nA\t?0\n",0.0)?
+    assert missing.contains("\t0\t[\"IF\",\"FALSE\"]\n") && !missing.contains("#DIV/0!")
+    let caught = calculate_book("T\tA\n0\t=IFERROR(1/0,IFNA(2,3))\nA\t?0\n",0.0)?
+    assert caught.contains("\t2\t[\"IFERROR\",\"1/0\"]\n")
+    assert caught.contains("\t1\t[\"IFNA\",\"2\"]\n")
+    assert caught.ends_with("0\t1\t1\t1\t2\n")
+    let both = calculate_book("T\tA\n0\t=IF({TRUE,FALSE},1,2)\nA\t?0\n",0.0)?
+    assert both.contains("\t4\t[\"IF\",\"{TRUE,FALSE}\"]\n")
+    let astral = calculate_book("T\tA\n0\t=\"🐴\" & \"B\"\nA\t?0\n",0.0)?
+    assert astral.contains("0\t30\t3\t") && astral.contains("\t&\n")
+    assert astral.ends_with("0\t2\t1\t1\t🐴B\n")
+    assert (try calculate_book("T\tA\nA\t?\n",0.0)) is .Err(_)
+}

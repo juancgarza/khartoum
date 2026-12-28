@@ -6,7 +6,11 @@ require('./harness.cjs')('Function help, dynamic arrays, user LAMBDA and helper 
     ]),sheet('Summary',[['=SUM(Raw!A2:A6)']])
   ]}));
   await menu('Formulas');
-  assert.equal(await p.locator('#functionList button').count(),505);
+  const names=await run(()=>[...new Set([...supportedFunctions(engine),...Object.keys(adapters)])]);
+  assert.equal(names.length,538);
+  assert.equal(await p.locator('#functionList button').count(),names.length);
+  await p.fill('#functionQuery','IMPORTTEXT');
+  assert.match(await p.textContent('#functionInfo'),/delimiter/);
   await p.fill('#functionQuery','XLOOKUP');
   assert.match(await p.textContent('#functionInfo'),/lookup_array/);
   await p.fill('#functionQuery','REDUCE');await press('Enter');
@@ -27,6 +31,11 @@ require('./harness.cjs')('Function help, dynamic arrays, user LAMBDA and helper 
   assert(deps.some(text=>text.includes('D2')));
   await press('Escape');
   const cases=[
+    ['INDIRECT("R2C1",FALSE)',1],['ENCODEURL("blue / red")','blue%20%2F%20red'],
+    ['CHAR(128)','€'],['CODE("€")',128],['CODE("😀")',63],['UNICODE("😀")',128512],
+    ['ASC("ＡＢＣ")','ＡＢＣ'],['DBCS("ﾋﾞﾀﾐﾝ")','ﾋﾞﾀﾐﾝ'],['JIS("A2")','Ａ２'],['BAHTTEXT(1234)','หนึ่งพันสองร้อยสามสิบสี่บาทถ้วน'],
+    ['EUROCONVERT(1.2,"DEM","EUR")',.61],['TEXT(DATE(2024,2,29),"dd/mm/bbbb")','29/02/2567'],
+    ['NUMBERVALUE("2.50,027%","a",".")',2500.27],['MATCH(2,A2:A6,C2)','#REF!'],['MATCH(2,A2:A6,"A")','#VALUE!'],
     ['SUM(A2:A6)',15],['PRODUCT(A2:A6)',120],['SUMIF(C2:C6,"A",A2:A6)',8],
     ['SUMIFS(A2:A6,C2:C6,"B",B2:B6,"<6")',5],['COUNTIFS(A2:A6,">2",C2:C6,"A")',2],['COUNTBLANK(A2:A8)',2],
     ['AVERAGEIF(C2:C6,"A",A2:A6)',8/3],['AVERAGEIFS(A2:A6,B2:B6,">5")',2],
@@ -64,12 +73,15 @@ require('./harness.cjs')('Function help, dynamic arrays, user LAMBDA and helper 
     ['BYROW(A2:B6,LAMBDA(row_data,SUM(row_data)))',0,2,'9'],['MAKEARRAY(3,2,LAMBDA(rr,cc,rr*cc))',1,2,'6'],
     ['SORT(A2:B6,2,1)',0,0,'5'],['UNIQUE(C2:C6)',0,1,'B'],['FILTER(A2:B6,C2:C6="A")',1,2,'5'],
     ['SEQUENCE(3,2,1,2)',1,2,'11'],['TRANSPOSE(A2:B6)',4,1,'4'],['ARRAYFORMULA(A2:A6*B2:B6)',0,2,'18'],
-    ['ARRAY_CONSTRAIN(A2:B6,2,2)',1,1,'7'],['SPLIT("East,West",",")',1,0,'West'],['FLATTEN(A2:B6)',0,3,'7']
+    ['ARRAY_CONSTRAIN(A2:B6,2,2)',1,1,'7'],['SPLIT("East,West",",")',1,0,'West'],['FLATTEN(A2:B6)',0,3,'7'],
+    ['FILTERXML("<k><m>Hay</m><m>Feed</m></k>","//m")',0,1,'Feed']
   ];
-  const spill=await run(list=>{
-    writeCells(()=>list.forEach(([f],j)=>set(7,j*8,'='+f)));
-    return list.map(([,dx,dy],j)=>valueAt(7+dx,j*8+dy));
-  },arrays);
+  // Leave room for the 10-row FLATTEN result before the next anchor.
+  const stride=12;
+  const spill=await run(({list,stride})=>{
+    writeCells(()=>list.forEach(([f],j)=>set(7,j*stride,'='+f)));
+    return list.map(([,dx,dy],j)=>valueAt(7+dx,j*stride+dy));
+  },{list:arrays,stride});
   assert.deepEqual(spill,arrays.map(t=>t[3]));
   console.log(arrays.length+' spill checks passed');
   const xlsx=await exportFile('Excel workbook (.xlsx)');
@@ -77,5 +89,7 @@ require('./harness.cjs')('Function help, dynamic arrays, user LAMBDA and helper 
   await openFile('Named.xlsx',xlsx);await p.waitForFunction(()=>book.name==='Named');
   assert.equal(await run(()=>valueAt(3,1)),'9.6');
   assert.equal(await run(()=>valueAt(7,4)),'10');
-  assert.equal(await run(()=>valueAt(7,9*8+2)),'18');
+  assert.equal(await run(stride=>valueAt(7,9*stride+2),stride),'18');
+  assert.match(w.worksheets[0].getCell('H'+(13*stride+1)).formula,/_xlfn\.FILTERXML/);
+  assert.equal(await run(stride=>valueAt(7,13*stride+1),stride),'Feed');
 });

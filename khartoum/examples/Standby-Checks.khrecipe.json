@@ -1,0 +1,161 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "check_cells",
+      "args": {
+        "checks": [
+          {
+            "address": "Standby!A7",
+            "expected": null
+          },
+          {
+            "address": "Standby!B9",
+            "expected": "Already printed"
+          },
+          {
+            "address": "Standby!D10",
+            "expected": ""
+          },
+          {
+            "address": "Standby!B3",
+            "expected": 6
+          },
+          {
+            "address": "Standby!D3",
+            "expected": 18
+          },
+          {
+            "address": "Standby!G3",
+            "expected": 432
+          },
+          {
+            "address": "Standby!I3",
+            "expected": 432
+          },
+          {
+            "address": "Standby!F13",
+            "expected": "READY TO PRINT"
+          },
+          {
+            "address": "Orders!H7",
+            "expected": 6
+          },
+          {
+            "address": "Orders!H9",
+            "expected": 18
+          }
+        ]
+      }
+    },
+    {
+      "tool": "check_cells",
+      "args": {
+        "checks": [
+          {
+            "address": "Standby!F7",
+            "expected": "A02"
+          },
+          {
+            "address": "Standby!G7",
+            "expected": "Pérez"
+          },
+          {
+            "address": "Standby!H7",
+            "expected": 1
+          },
+          {
+            "address": "Standby!I7",
+            "expected": 24
+          },
+          {
+            "address": "Standby!F8",
+            "expected": "A08"
+          },
+          {
+            "address": "Standby!G8",
+            "expected": "Vega"
+          },
+          {
+            "address": "Standby!H8",
+            "expected": 3
+          },
+          {
+            "address": "Standby!I8",
+            "expected": 72
+          },
+          {
+            "address": "Standby!F9",
+            "expected": "C06"
+          },
+          {
+            "address": "Standby!G9",
+            "expected": "Reyes"
+          },
+          {
+            "address": "Standby!H9",
+            "expected": 5
+          },
+          {
+            "address": "Standby!I9",
+            "expected": 120
+          },
+          {
+            "address": "Standby!F10",
+            "expected": "D10"
+          },
+          {
+            "address": "Standby!G10",
+            "expected": "Santos"
+          },
+          {
+            "address": "Standby!H10",
+            "expected": 2
+          },
+          {
+            "address": "Standby!I10",
+            "expected": 48
+          },
+          {
+            "address": "Standby!F11",
+            "expected": "E12"
+          },
+          {
+            "address": "Standby!G11",
+            "expected": "García"
+          },
+          {
+            "address": "Standby!H11",
+            "expected": 4
+          },
+          {
+            "address": "Standby!I11",
+            "expected": 96
+          },
+          {
+            "address": "Standby!F12",
+            "expected": "G02"
+          },
+          {
+            "address": "Standby!G12",
+            "expected": "León"
+          },
+          {
+            "address": "Standby!H12",
+            "expected": 3
+          },
+          {
+            "address": "Standby!I12",
+            "expected": 72
+          }
+        ]
+      }
+    },
+    {
+      "tool": "trace_issues",
+      "args": {
+        "requireClean": true
+      }
+    }
+  ]
+}

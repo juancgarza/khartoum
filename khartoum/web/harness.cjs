@@ -1,9 +1,9 @@
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict'),path=require('node:path'),{pathToFileURL}=require('node:url');
 const fs=require('node:fs');
-module.exports=async function test(title,fn,options={}){
-  const browser=await chromium.launch({executablePath:process.env.CHROME});
-  const file=pathToFileURL(path.resolve(__dirname,process.env.REACT_SITE?'dist/index.html':'../Khartoum.html')).href;
+module.exports=async function test(title,fn,options={},launchOptions={}){
+  const browser=await chromium.launch({executablePath:process.env.CHROME,...launchOptions});
+  const file=pathToFileURL(path.resolve(__dirname,process.env.KH_TEST_HTML||(process.env.REACT_SITE?'dist/index.html':'../Khartoum.html'))).href;
   const errors=[];
   try{
     const context=await browser.newContext({viewport:{width:1320,height:884},...options});

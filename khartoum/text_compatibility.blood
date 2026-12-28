@@ -1,0 +1,69 @@
+namespace khartoum
+
+// Compatibility Version 1 indexes five worksheet functions in UTF-16
+// units. Internally each unit still needs to be one *valid* UTF-8 scalar.
+// Encode every non-BMP scalar as two tokens in disjoint high / low bands.
+// The input never leaves any literal characters in either band. This lets
+// wildcard matching and slicing use the same algorithm in both versions.
+priv fn version_one_units(text: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let at: u64 = 0
+    while at<text.len() {
+        if text.byte(at)<240 { at += 1
+            continue }
+        let ch = std.text.decode_char(text,at)
+        let n = ch.c.to_u64()-65536
+        out.push(text[start..at])
+        std.text.push_scalar(mut out,(65536+n/1024).to_u32())
+        std.text.push_scalar(mut out,(66560+n%1024).to_u32())
+        at += ch.len
+        start = at
+    }
+    if start==0 { return text.clone() }
+    out.push(text[start..])
+    out
+}
+
+// Restore adjacent pairs, even when a zero-length replacement cuts
+// between their halves. A lone surrogate cannot be represented in UTF-8.
+// Keep its exact units with the value. Terminal output stays valid UTF-8.
+priv fn restore_units(text: str) -> Value {
+    let out = ""
+    let split = false
+    let start: u64 = 0
+    let at: u64 = 0
+    while at<text.len() {
+        if text.byte(at)<240 { at += 1
+            continue }
+        let high = std.text.decode_char(text,at)
+        out.push(text[start..at])
+        at += high.len
+        let n = high.c.to_u64()
+        let result: u64 = 65533
+        if n<66560 && at<text.len() && text.byte(at)>=240 {
+            let low = std.text.decode_char(text,at)
+            if low.c.to_u64()>=66560 {
+                result = 65536+(n-65536)*1024+(low.c.to_u64()-66560)
+                at += low.len
+            }
+        }
+        if result==65533 { split=true }
+        std.text.push_scalar(mut out,result.to_u32())
+        start = at
+    }
+    if start==0 { return string_value(text) }
+    out.push(text[start..])
+    Value {text:move out,string:true,units:if split { text.clone() } else { "" }}
+}
+
+priv fn value_units(v: Value) -> str {
+    if !v.units.is_empty() { return v.units.clone() }
+    version_one_units(formula_string(v))
+}
+
+priv fn utf16_length(text: str) -> u64 {
+    let count: u64 = 0
+    for ch in text.chars() { count += if ch.to_u64()>=65536 { 2 } else { 1 } }
+    count
+}

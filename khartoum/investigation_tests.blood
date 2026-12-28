@@ -1,0 +1,68 @@
+namespace khartoum
+
+test "investigation never invents a saved result, a date trial or an error path" {
+    let q=Inquiry {budget:8,test_dates:true}
+    assert investigate_next(q)?.action=="errors"
+    q.observations.push(Finding {action:"errors"})
+    assert investigate_next(q)?.action=="links"
+    q.observations.push(Finding {action:"links"})
+    let r=investigate_next(q)?
+    assert r.stop=="complete" && r.lead=="none"
+    q.saved=true
+    assert investigate_next(q)?.action=="excel"
+    q.observations.push(Finding {action:"excel"})
+    assert investigate_next(q)?.stop=="complete"
+    q.observations.push(Finding {action:"dates",confirmed:true})
+    assert !(try investigate_next(q)).is_ok()
+}
+
+test "maximum path, step budget and independent calendar permission" {
+    let q=Inquiry {budget:1,saved:true,observations:[Finding {action:"errors",issues:4,shared:true}]}
+    let first=investigate_next(q)?
+    assert first.action=="error_path" && first.stop=="budget" && first.lead=="input"
+    q.budget=8
+    q.observations.push(Finding {action:"error_path",issues:1,spill:true})
+    assert investigate_next(q)?.action=="spill"
+    q.observations.push(Finding {action:"spill",confirmed:true})
+    q.observations.push(Finding {action:"links",issues:2})
+    q.observations.push(Finding {action:"excel",issues:3})
+    q.observations.push(Finding {action:"differences",issues:3,calendar:true})
+    q.observations.push(Finding {action:"saved_path",issues:1})
+    assert investigate_next(q)?.stop=="complete"
+    q.test_dates=true
+    assert investigate_next(q)?.action=="dates"
+    q.observations.push(Finding {action:"dates",confirmed:true})
+    let final=investigate_next(q)?
+    assert final.stop=="complete" && final.lead=="spill"
+}
+
+test "a restricted check never promotes a blocked observation to a finding" {
+    let q=Inquiry {budget:8,saved:true,test_dates:true,observations:[
+        Finding {action:"errors",blocked:true,issues:5,shared:true,spill:true},
+        Finding {action:"links",issues:1},
+        Finding {action:"excel",blocked:true,issues:1,calendar:true},
+    ]}
+    let reply=investigate_next(q)?
+    assert reply.stop=="limited" && reply.lead=="links"
+    q.budget=2
+    assert !(try investigate_next(q)).is_ok()
+    for n in [0u64,9,100] { assert !(try investigate_next(Inquiry {budget:n})).is_ok() }
+}
+
+test "investigator refuses unknown and out-of-order steps" {
+    for value in ["read_range","links","edit","approve","","dates","errors"] {
+        let q=Inquiry {budget:8,observations:[Finding {action:"errors",issues:1},Finding {action:value.clone()}]}
+        assert !(try investigate_next(q)).is_ok()
+    }
+}
+
+test "a shared input can explain numeric differences even with no error cells" {
+    let q=Inquiry {budget:8,saved:true,observations:[
+        Finding {action:"errors"},
+        Finding {action:"links"},
+        Finding {action:"excel",issues:2},
+        Finding {action:"differences",issues:2,shared:true},
+    ]}
+    let next=investigate_next(q)?
+    assert next.action=="saved_path" && next.lead=="saved_input"
+}

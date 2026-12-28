@@ -1,0 +1,58 @@
+namespace khartoum
+
+test "data tables substitute row and column inputs across tabs without leaking values" {
+    let source = "T\tInputs\nT\tModel\nW16387\t32772\n0\t7\n1\t10\n2\t=Model!A1\n3\t2\n4\t3\n16386\t4\n32770\t5\n16387\t=TABLE($$A$$1,$$B$$1)\n17179869184\t=Inputs!A1*Inputs!B1\n5\t=SUM(D2:E3)+C1\n"
+    let r = calculate_book(source,0.0)?
+    assert r.contains("2\t1\t1\t1\t70\n")
+    assert r.contains("16387\t1\t2\t2\t8\n")
+    assert r.contains("16388\t1\t0\t0\t12\n")
+    assert r.contains("32772\t1\t0\t0\t15\n")
+    assert r.contains("5\t1\t1\t1\t115\n")
+    assert r.contains("17179869184\t1\t1\t1\t70\n")
+}
+
+test "single input data tables support either axis, several results, and errors per trial" {
+    let source = "T\tData\nW16387\t32772\n0\t9\n1\t=A1*2\n3\t=B1+1\n4\t=10/A1\n16386\t0\n32770\t5\n16387\t=TABLE(,A1)\n"
+    let r = calculate_book(source,0.0)?
+    assert r.contains("16387\t1\t2\t2\t1\n")
+    assert r.contains("16388\t16\t0\t0\t#DIV/0!\n")
+    assert r.contains("32771\t1\t0\t0\t11\n")
+    assert r.contains("32772\t1\t0\t0\t2\n")
+    let t = calculate_book("T\tData\nW16387\t32772\n0\t9\n1\t=A1*2\n3\t0\n4\t5\n16386\t=B1+1\n32770\t=10/A1\n16387\t=TABLE(A1,)\n",0.0)?
+    assert t.contains("16388\t1\t0\t0\t11\n")
+    assert t.contains("32771\t16\t0\t0\t#DIV/0!\n")
+    assert t.contains("32772\t1\t0\t0\t2\n")
+}
+
+test "trials keep spill formulas and ordinary cells separate" {
+    let s = "T\tData\nW16387\t32771\n0\t2\n1\t=SEQUENCE(2,1,A1)\n3\t=SUM(B1#)\n16386\t10\n32770\t20\n16387\t=TABLE(,A1)\n"
+    let r = calculate_book(s,0.0)?
+    assert r.contains("16387\t1\t1\t2\t21\n")
+    assert r.contains("32771\t1\t0\t0\t41\n")
+    assert r.contains("3\t1\t1\t1\t5\n")
+    assert (try calculate_book("T\tData\nW0\t0\n",0.0)) is .Err(_)
+    assert (try calculate_book("T\tData\nW16385\t17179869185\n",0.0)) is .Err(_)
+    assert (try calculate_book("$s\nW16387\t32772\n",0.0)) is .Err(_)
+    assert calculate_book("T\tData\nW16385\t16385\n16385\t=TABLE(A1,)\n",0.0)?.contains("#REF!")
+}
+
+test "Goal Seek solves multi-step formulas and leaves the starting sheet alone" {
+    let s = Sheet.from_tsv("2\t=A1*A1\t=B1+4")?
+    let request = SeekGoal { output: 2,changing: 0,target: 53.0 }
+    let result = goal_seek(mut s,request)?
+    assert result.x==7.0
+    assert result.y==53.0
+    assert s.get("C1")?=="8"
+    let updated = automate(s,"GOALSEEK C1 53 A1\nASSERT A1 7\nASSERT C1 53","")?
+    assert updated.get("C1")?=="53"
+    let inverted = calculate_book("T\tTest\n0\t2\n1\t=10-A1*2\nG1\t0\t20\n",0.0)?
+    assert inverted.contains("0\t1\t1\t1\t-5")
+}
+
+test "Goal Seek reports unattainable goals and refuses a formula input" {
+    let s = Sheet.from_tsv("1\t=A1*A1\t=IF(A1>0,1,-1)")?
+    assert (try goal_seek(mut s,SeekGoal { output: 1,changing: 0,target: -3.0 })) is .Err(_)
+    assert (try goal_seek(mut s,SeekGoal { output: 2,changing: 0,target: 0.0 })) is .Err(_)
+    assert (try goal_seek(mut s,SeekGoal { output: 2,changing: 1,target: 0.0 })) is .Err(_)
+    assert (try calculate_book("T\tTest\nG100\t17179869184\t3\n",0.0)) is .Err(_)
+}

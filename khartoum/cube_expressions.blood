@@ -1,0 +1,201 @@
+namespace khartoum
+
+// A formula measure uses two small, closed instruction lists. Row expressions
+// run before grouping. The final expression combines the separate aggregates
+// for each group, including grand totals. No worksheet formula, MDX statement,
+// provider text or external program can execute through this interface.
+priv struct MeasureTerm {
+    op: str,
+    id: u64 = 0, link: u64 = 0,
+    value: f64 = 0.0, mask: str = "",
+}
+priv struct MeasureInput {
+    op: str,
+    field: u64 = 0, dimension: u64 = 0,
+    clauses: Vec<MeasureClause> = [],
+    row: Vec<MeasureTerm> = [],
+}
+priv struct MeasurePlan {
+    inputs: Vec<MeasureInput> = [],
+    output: Vec<MeasureTerm> = [],
+}
+
+priv fn measure_terms(line: str,rows: bool,inputs: u64) -> Vec<MeasureTerm> fails { Fault } {
+    let bad = Fault { code: "Invalid model expression" }
+    let code: Vec<MeasureTerm> = []
+    let height: u64 = 0
+    for word in line.split(" ") {
+        if word.is_empty() || code.len()>=512 { fail bad }
+        let term = MeasureTerm { op: word.clone() }
+        let arity: u64 = 0
+        if matches(" NEG ABS ISBLANK ",word) { arity = 1 }
+        else if matches(" + - * / ^ = <> < <= > >= ROUND COALESCE MAX MIN ",word) { arity = 2 }
+        else if word=="IF" || word=="DIVIDE" { arity = 3 }
+        else if word.starts_with("f") && !rows {
+            term.mask = measure_text(word[1..])?
+            if term.mask.is_empty() { fail bad }
+            term.op = "FORMAT"
+            term.id = code.len()+1
+            arity = 1
+        }
+        else if word.starts_with("#") {
+            term.value = std.num.parse_f64(word[1..]) ?? { fail bad }
+            if !std.f64.is_finite(term.value) { fail bad }
+            term.op = "#"
+        } else if word.starts_with("r") && rows {
+            let part = word[1..].clone()
+            let pair = part.split(".")
+            if pair.len()!=2 { fail bad }
+            term.link = std.num.parse_u64(pair[0]) ?? { fail bad }
+            term.id = std.num.parse_u64(pair[1]) ?? { fail bad }
+            term.op = "r"
+        } else if (word.starts_with("c") && rows) || (word.starts_with("g") && !rows) {
+            term.id = std.num.parse_u64(word[1..]) ?? { fail bad }
+            if !rows && term.id>=inputs { fail bad }
+            term.op = if rows { "c" } else { "g" }
+        } else if word!="BLANK" { fail bad }
+        if height<arity { fail bad }
+        height = height-arity+1
+        if height>64 { fail bad }
+        code.push(move term)
+    }
+    if height!=1 { fail bad }
+    code
+}
+
+priv fn measure_plan(text: str) -> MeasurePlan fails { Fault } {
+    let bad = Fault { code: "Invalid model expression" }
+    let result = MeasurePlan {}
+    let lines = text.split(";")
+    if lines.is_empty() || lines.len()>65 { fail bad }
+    for j in 0..lines.len()-1 {
+        let pieces = lines[j].split("|")
+        if pieces.is_empty() || pieces.len()>17 { fail bad }
+        let parts = pieces[0].split(":")
+        if parts.len()!=2 { fail bad }
+        if matches(MEASURE_CONTEXT,parts[0]) {
+            let target = parts[1].split(".")
+            if target.len()!=2 { fail bad }
+            let dimension = std.num.parse_u64(target[0]) ?? { fail bad }
+            let field = std.num.parse_u64(target[1]) ?? { fail bad }
+            if dimension>64 || field>16384 || (field==16384 && !matches(" ISFILTERED ISCROSSFILTERED ",parts[0])) { fail bad }
+            result.inputs.push(MeasureInput { op: parts[0].clone(),field,dimension })
+        } else if matches(CUBE_AGG,parts[0]) || parts[0]=="MATCHEDCOUNT" {
+            let source = parts[1].split(".")
+            if source.is_empty() || source.len()>2 { fail bad }
+            let dimension = if source.len()==2 { std.num.parse_u64(source[0]) ?? { fail bad } } else { 0 }
+            let field = std.num.parse_u64(source[source.len()-1]) ?? { fail bad }
+            if dimension>64 || field>=16384 || (parts[0]=="MATCHEDCOUNT" && field>=64) { fail bad }
+            let name = parts[0].clone()
+            result.inputs.push(MeasureInput { op: name,field,dimension })
+        } else {
+            if !matches(" SUMX AVERAGEX COUNTX MINX MAXX PRODUCTX ",parts[0]) { fail bad }
+            let name = parts[0][..parts[0].len()-1].clone()
+            let row = measure_terms(parts[1],true,0)?
+            result.inputs.push(MeasureInput { op: name,row })
+        }
+        for k in 1..pieces.len() {
+            let clause = measure_clause(pieces[k])?
+            result.inputs[j].clauses.push(move clause)
+        }
+    }
+    result.output = measure_terms(lines[lines.len()-1],false,result.inputs.len())?
+    result
+}
+
+@derive(Copy)
+priv struct MeasureNumber {
+    x: f64 = 0.0, present: bool = false, error: u64 = 0, mask: u64 = 0, source: u64 = 0,
+}
+priv fn measure_number(x: f64) -> MeasureNumber {
+    if !std.f64.is_finite(x) { return MeasureNumber { error: 2 } }
+    MeasureNumber { x,present: true }
+}
+priv fn measure_input(v: Value,id: u64) -> MeasureNumber {
+    if v.numeric { return measure_number(v.number) }
+    if id!=BAND_BASE && (v.logical || (v.string && !v.text.is_empty())) { return MeasureNumber { source: id+1,x: v.number,present: true } }
+    MeasureNumber {}
+}
+priv fn measure_step(op: str,a: MeasureNumber,b: MeasureNumber,c: MeasureNumber) -> MeasureNumber {
+    if a.error!=0 { return a }
+    // Keep branch errors as values until IF picks the requested branch.
+    if op=="IF" { return if a.x==0.0 { c } else { b } }
+    if op=="COALESCE" { return if a.present { a } else { b } }
+    if op=="ISBLANK" { return measure_number(if a.present { 0.0 } else { 1.0 }) }
+    if op=="ABS" { return measure_number(std.f64.abs(a.x)) }
+    if op=="NEG" { return if a.present { measure_number(-a.x) } else { a } }
+    if b.error!=0 { return b }
+    let x = a.x
+    let y = b.x
+    if op=="DIVIDE" && y==0.0 { return c }
+    if op=="=" || op=="<>" || op=="<" || op=="<=" || op==">" || op==">=" {
+        let yes = if op=="=" { x==y } else if op=="<>" { x!=y } else if op=="<" { x<y }
+            else if op=="<=" { x<=y } else if op==">" { x>y } else { x>=y }
+        return measure_number(if yes { 1.0 } else { 0.0 })
+    }
+    if !a.present && !b.present { return MeasureNumber {} }
+    if op=="+" { return measure_number(x+y) }
+    if op=="-" { return measure_number(x-y) }
+    if op=="MAX" { return measure_number(std.f64.max(x,y)) }
+    if op=="MIN" { return measure_number(std.f64.min(x,y)) }
+    if op=="^" { return measure_number(std.f64.pow(x,y)) }
+    if !a.present { return MeasureNumber {} }
+    if op=="*" { return if b.present { measure_number(x*y) } else { MeasureNumber {} } }
+    if op=="ROUND" {
+        let factor = std.f64.pow(10.0,std.f64.round(y))
+        return measure_number(std.f64.round(x*factor)/factor)
+    }
+    if y==0.0 { return MeasureNumber { error: 1 } }
+    measure_number(x/y)
+}
+
+priv fn measure_prepare(mut sheet: Sheet,ctx: CubeContext,mut terms: Vec<MeasureTerm>,depth: u64) fails { Fault } {
+    let bad = Fault { code: "#N/A" }
+    for i in 0..terms.len() {
+        if terms[i].op=="c" {
+            if terms[i].id>=sheet.tables[ctx.fact].columns.len() { fail bad }
+        } else if terms[i].op=="r" {
+            let j = terms[i].link
+            if j>=sheet.model.links.len() { fail bad }
+            let table = cube_table(sheet,sheet.model.links[j].table)?
+            if terms[i].id>=sheet.tables[table].columns.len() { fail bad }
+            terms[i].link = cube_axis(mut sheet,ctx,table,terms[i].id,depth)?-1
+        }
+    }
+}
+
+priv fn measure_eval(mut sheet: Sheet,ctx: CubeContext,terms: Vec<MeasureTerm>,row: u64,groups: Vec<Vec<Value>>,depth: u64) -> Value fails { Fault } {
+    let stack: Vec<MeasureNumber> = []
+    let bad = Fault { code: "#VALUE!" }
+    for term in terms {
+        let op = term.op
+        if op=="#" { stack.push(measure_number(term.value)) }
+        else if op=="FORMAT" {
+            let v = stack.pop() ?? { fail bad }
+            v.mask = term.id
+            stack.push(v)
+        }
+        else if op=="BLANK" { stack.push(MeasureNumber {}) }
+        else if op=="g" { stack.push(measure_input(groups[term.id][row],term.id)) }
+        else if op=="c" { stack.push(measure_input(cube_cell(mut sheet,ctx.fact,row,term.id,depth)?,BAND_BASE)) }
+        else if op=="r" {
+            let axis = sheet.cube.axes[term.link]
+            stack.push(measure_input(axis.labels[axis.rows[row]-1],BAND_BASE))
+        } else {
+            let c = MeasureNumber {}
+            let b = MeasureNumber {}
+            if op=="IF" || op=="DIVIDE" { c = stack.pop() ?? { fail bad } }
+            if op!="NEG" && op!="ABS" && op!="ISBLANK" { b = stack.pop() ?? { fail bad } }
+            let a = stack.pop() ?? { fail bad }
+            stack.push(measure_step(op,a,b,c))
+        }
+    }
+    let v = stack.pop() ?? { fail bad }
+    if v.error==1 { fail Fault { code: "#DIV/0!" } }
+    if v.error==2 { fail Fault { code: "#NUM!" } }
+    if v.source>0 && v.source<=groups.len() && v.mask==0 { return groups[v.source-1][row].clone() }
+    if v.mask>0 && v.present {
+        return string_value(text_mask(v.x,terms[v.mask-1].mask,sheet.calendar_language,sheet.day_offset)?)
+    }
+    if v.present { number(v.x) } else { string_value("") }
+}

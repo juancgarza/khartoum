@@ -22,14 +22,15 @@ window.addEventListener("beforeprint",()=>{
   if($("printout")||!window.khartoumReady)return;
   try{
     if(printPreview&&!printPreview.plan)throw Error("Review the page settings first.");
-    preparePrint(printPreview?.plan||printPlan("sheet",printPreferences(current())));
+    preparePrint(printPreview?.plan||printPlan(groupedSheets().length?"group":"sheet",printPreferences(current())));
   }catch(e){
     discardPrint();
     const error=element("p","",e.message);error.id="printout";document.body.append(error);
     document.body.classList.add("printing");
   }
 });
-function printDialog(){
+function printDialog(startPage){
+  const fromSheet=Number.isInteger(startPage);
   if(printPreview)return;
   const session={plan:null,at:0},src=current(),originalIndex=book.index;
   const prefs=printPreferences(src),range=rect();
@@ -49,13 +50,16 @@ function printDialog(){
   head.classList.add("print-top");
   const body=element("div","print-body"),canvas=element("div","print-stage");
   const panel=element("aside","print-form");
-  const scope=selectInput("Print area",[["sheet","Current sheet"],["selection","Selection · "+selectionAddress(range)],["all","All visible sheets"]],"sheet");
+  const chosen=groupedSheets();
+  const scope=selectInput("Print area",[["sheet","Current sheet"],...(chosen.length?[["group","Grouped worksheets ("+chosen.length+")"]]:[]),["selection","Selection · "+selectionAddress(range)],["all","All visible sheets"],["ignore","Ignore saved print areas"]],chosen.length&&!fromSheet?"group":"sheet");
   const paper=selectInput("Paper size",["A4","Letter"],prefs.paper);
   const orient=selectInput("Orientation",[["portrait","Portrait"],["landscape","Landscape"]],prefs.orientation);
-  const fit=selectInput("Scaling",[["width","Fit all columns to width"],["page","Fit sheet to one page"],["actual","Actual size"]],prefs.fit);
+  const fit=selectInput("Scaling",[["width","Fit all columns to width"],["page","Fit sheet to one page"],["actual",src.page?.scale?"Scale to "+src.page.scale+"%":"Actual size"]],prefs.fit);
   const fields=group(labelled("Paper",[paper]),labelled("Orientation",[orient]));
+  const placement=selectInput("Chart placement",[["auto","Automatic"],["sheet","Worksheet positions"],["below","Below worksheet"]],prefs.chartLayout||"auto");
+  const placementField=labelled("Chart placement",[placement]);
   const options=element("div","print-options"),checks={};
-  for(const [key,caption] of [["grid","Gridlines"],["headings","Row and column labels"],["repeat","Repeat first visible row"],["titles","Sheet name and page number"],["charts","Include charts"]]){
+  for(const [key,caption] of [["grid","Gridlines"],["headings","Row and column labels"],["repeat",src.page?.rows||src.page?.columns?"Repeat print titles":"Repeat first visible row"],["titles",src.page?.headers?"Show headers and footers":"Sheet name and page number"],["charts","Include charts"]]){
     const item=checkBox(caption,prefs[key]);checks[key]=item.el;options.append(item.row);
   }
   const note=element("div","print-summary");
@@ -66,16 +70,25 @@ function printDialog(){
       const prefs=read();
       change(()=>{
         for(const [i,s] of book.sheets.entries()){
-          if(scope.value==="all"?!s.hidden:i===book.index)s.print={...prefs};
+          if(scope.value==="all"?!s.hidden:scope.value==="group"?chosen.includes(i):i===book.index)s.print={...prefs};
         }
       },true);
-      note.textContent=scope.value==="all"?"Saved for visible sheets":"Saved for "+src.name;
+      note.textContent=scope.value==="all"?"Saved for visible sheets":scope.value==="group"?"Saved for grouped sheets":"Saved for "+src.name;
     }catch(e){error.textContent=e.message}
   },"outline","Save");
   function read(){
-    return {paper:paper.value,orientation:orient.value,fit:fit.value,...Object.fromEntries(Object.entries(checks).map(([k,el])=>[k,el.checked]))};
+    return {paper:paper.value,orientation:orient.value,fit:fit.value,...(placement.value==="auto"?{}:{chartLayout:placement.value}),...Object.fromEntries(Object.entries(checks).map(([k,el])=>[k,el.checked]))};
   }
-  panel.append(labelled("Print area",[scope]),fields,labelled("Scaling",[fit]),options,note,error,saveSetup);
+  const setup=action("Page setup…",()=>pageDialog(updated=>{
+    fit.value=updated.fit;
+    fit.options[2].text=src.page?.scale?"Scale to "+src.page.scale+"%":"Actual size";
+    for(const [key,caption] of [["repeat",src.page?.rows||src.page?.columns?"Repeat print titles":"Repeat first visible row"],["titles",src.page?.headers?"Show headers and footers":"Sheet name and page number"]]){
+      checks[key].parentElement.lastChild.textContent=caption;
+      if(updated[key])checks[key].checked=true;
+    }
+    draw();
+  }),"outline","Settings2");
+  panel.append(labelled("Print area",[scope]),fields,labelled("Scaling",[fit]),options,placementField,setup,note,error,saveSetup);
   body.append(panel,canvas);dialog.append(head,body);
   function sizePreview(){
     const pad=innerWidth<750?15:38;
@@ -100,10 +113,13 @@ function printDialog(){
   function draw(){
     error.textContent="";note.textContent="";
     checks.charts.disabled=scope.value==="selection";
-    checks.repeat.disabled=fit.value==="page";
+    const hasCharts=book.sheets.some((s,i)=>!s.chartSheet&&(s.charts||s.plots?.length)&&
+      (scope.value==="all"?!s.hidden:scope.value==="group"?chosen.includes(i):i===book.index));
+    placementField.hidden=checks.charts.disabled||!checks.charts.checked||!hasCharts;
+    checks.repeat.disabled=fit.value==="page"&&!src.page?.rows&&!src.page?.columns;
     try{
       session.plan=printPlan(scope.value,read(),range);
-      session.at=0;goPrint.disabled=saveSetup.disabled=false;
+      session.at=Number.isInteger(startPage)?startPage:0;startPage=null;goPrint.disabled=saveSetup.disabled=false;
       turn();
     }catch(e){
       session.plan=null;error.textContent=e.message;

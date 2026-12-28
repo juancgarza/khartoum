@@ -1,0 +1,147 @@
+namespace khartoum
+
+// Work on the typed snapshot also used by Get & Transform. Return positions
+// into the source instead of copying potentially sensitive strings. Positions
+// are one-based data rows, with zero reserved for "not present".
+@derive(std.Json)
+priv struct ProfileInput {
+    frame: DataFrame,
+    ignore_case: bool = false,
+}
+
+@derive(std.Json)
+priv struct ProfileBin {
+    row: u64,
+    count: u64 = 1,
+}
+
+@derive(std.Json)
+priv struct ColumnProfile {
+    valid: u64 = 0,
+    errors: u64 = 0,
+    empty: u64 = 0,
+    empty_text: u64 = 0,
+    first_empty: u64 = 0,
+    first_error: u64 = 0,
+    first_repeat: u64 = 0,
+    numbers: u64 = 0,
+    dates: u64 = 0,
+    times: u64 = 0,
+    texts: u64 = 0,
+    booleans: u64 = 0,
+    distinct: u64 = 0,
+    unique: u64 = 0,
+    shortest: u64 = 0,
+    longest: u64 = 0,
+    minimum: str = "",
+    maximum: str = "",
+    total: str = "",
+    average: str = "",
+    deviation: str = "",
+    common: Vec<ProfileBin> = [],
+}
+
+// Errors and empty cells have separate quality counts. Only populated values
+// participate in the distribution. Booleans, numbers, dates, times and text
+// with the same display string are different groups.
+priv fn profile_column(frame: DataFrame,col: u64,fold: bool) -> ColumnProfile {
+    let result = ColumnProfile {}
+    let numbers = Stats {}
+    let dates = Stats {}
+    let times = Stats {}
+    let buckets: Vec<ProfileBin> = []
+    let index: Map<str,u64> = Map.new()
+    for row in 0..frame_rows(frame) {
+        let raw = frame.cells[row*frame.columns.len()+col].clone()
+        if raw.is_empty() || raw=="s" {
+            result.empty += 1
+            if raw=="s" { result.empty_text += 1 }
+            if result.first_empty==0 { result.first_empty = row+1 }
+            continue
+        }
+        if raw.starts_with("e") {
+            result.errors += 1
+            if result.first_error==0 { result.first_error = row+1 }
+            continue
+        }
+        result.valid += 1
+        let key = ""
+        if raw.starts_with("s") {
+            let chars = chars_count(raw)-1
+            if result.texts==0 || chars<result.shortest { result.shortest = chars }
+            if chars>result.longest { result.longest = chars }
+            result.texts += 1
+            key = if fold { "s${comparison_key(raw[1..])}" } else { raw.clone() }
+        } else if raw.starts_with("b") {
+            result.booleans += 1
+            key = raw.clone()
+        } else {
+            let v = data_value(raw)
+            key = "${raw[..1]}${display(v)}"
+            if raw.starts_with("d") { include_number(mut dates,v.number) }
+            else if raw.starts_with("t") { include_number(mut times,v.number) }
+            else { include_number(mut numbers,v.number) }
+        }
+        let pos = index.get(key) ?? buckets.len()
+        if pos==buckets.len() {
+            index.insert(move key,pos)
+            buckets.push(ProfileBin {row:row+1})
+            result.unique += 1
+        } else {
+            if buckets[pos].count==1 { result.unique -= 1 }
+            if result.first_repeat==0 { result.first_repeat = row+1 }
+            buckets[pos].count += 1
+        }
+    }
+    result.numbers = numbers.n
+    result.dates = dates.n
+    result.times = times.n
+    // Never add calendar serial numbers into an amount. A mixed column's
+    // numeric statistics refer only to its ordinary numbers.
+    if numbers.n>0 {
+        result.minimum = data_number(numbers.low)
+        result.maximum = data_number(numbers.high)
+        result.total = data_number(numbers.sum)
+        result.average = data_number(numbers.mean)
+        if numbers.n>1 {
+            let deviation = std.f64.sqrt(std.f64.max(0.0,numbers.variance_sum)/(numbers.n-1).to_f64())
+            result.deviation = data_number(deviation)
+        }
+    } else if dates.n>0 && times.n==0 {
+        result.minimum = "d${display(number(dates.low))}"
+        result.maximum = "d${display(number(dates.high))}"
+    } else if times.n>0 && dates.n==0 {
+        result.minimum = "t${display(number(times.low))}"
+        result.maximum = "t${display(number(times.high))}"
+    }
+    result.distinct = buckets.len()
+    buckets.sort_by { a,b =>
+        if a.count>b.count || (a.count==b.count && a.row<b.row) { std.Ordering.Less }
+        else if a.count<b.count || (a.count==b.count && a.row>b.row) { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    for i in 0..std.num.min(buckets.len(),8) { result.common.push(buckets[i].clone()) }
+    result
+}
+
+priv fn column_profiles(input: ProfileInput) -> Vec<ColumnProfile> fails { Fault } {
+    frame_check(input.frame)?
+    let result: Vec<ColumnProfile> = []
+    for j in 0..input.frame.columns.len() {
+        result.push(profile_column(input.frame,j,input.ignore_case))
+    }
+    result
+}
+
+@export("profile_data")
+pub fn profile_data(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(input) ?? { return 0 }
+    let result = try {
+        let plan = std.json.decode<ProfileInput>(text) ?? { fail Fault { code: "Expected a snapshot of a rectangular range." } }
+        std.json.encode(column_profiles(plan)?)
+    } catch { Fault { code } => "\x01$code" }
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i] = result.byte(i) }
+    }
+    result.len().to_u32()
+}

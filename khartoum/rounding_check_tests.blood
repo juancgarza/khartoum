@@ -1,0 +1,69 @@
+namespace khartoum
+
+test "cent differences identify the policy behind recorded charges and refunds" {
+    let q=RoundingRequest {cells:["n0.825","","n0.825","n0.825"],hidden:"0001"}
+    let r=rounding_report(q)?
+    assert r.lines=="n2.49" && r.once=="n2.48" && r.delta=="n0.01"
+    assert r.numbers==3 && r.blanks==1 && r.hidden.len()==1 && r.hidden[0]==4
+    assert r.changed.len()==3 && r.changed[1]==3
+    assert r.matches=="different" && !r.passed
+    q.target="n2.48"
+    let charge=rounding_report(q)?
+    assert charge.matches=="once" && !charge.passed && !charge.target_changed
+    q.basis="once"
+    assert rounding_report(q)?.passed
+    q.cells=["n-0.825","n-0.825","n-0.825","n0"]
+    q.target="n-2.489"
+    q.basis="lines"
+    let refund=rounding_report(q)?
+    assert refund.passed && refund.matches=="lines" && refund.target_changed
+    assert refund.delta=="n-0.01" && refund.target=="n-2.49"
+    q.target="n-2.47"
+    assert rounding_report(q)?.matches=="neither"
+}
+
+test "rounding checks withhold incomplete sums and reject unsafe comparisons" {
+    let q=RoundingRequest {cells:["","s12","n3","t0.5","e#REF!","b1","d1"]}
+    let report=rounding_report(q)?
+    assert report.matches=="incomplete" && !report.passed
+    assert report.invalid.len()==4 && report.errors[0]==5 && report.lines.is_empty() && report.once.is_empty()
+    q.cells=[""]
+    assert !rounding_report(q)?.passed
+    q.cells=["n1e13"]
+    assert (try rounding_report(q)) is .Err(_)
+    q.cells=["n7e12","n7e12","n-7e12"]
+    assert (try rounding_report(q)) is .Err(_)
+    q.cells=["n1"]
+    q.basis="lines"
+    assert (try rounding_report(q)) is .Err(_)
+    q.target="s1"
+    assert (try rounding_report(q)) is .Err(_)
+    q.target="n1"
+    q.places=7
+    assert (try rounding_report(q)) is .Err(_)
+    q.places=0
+    let both=rounding_report(q)?
+    assert both.matches=="both" && both.passed
+}
+
+test "ordinary Excel summation and the audit disagree at monetary precision after cancellation" {
+    let s=Sheet.from_tsv("9000000000000\t1\n0.0049\t1\n-9000000000000\t1")?
+    assert s.eval("=SUM(A1:A3)")=="0.005859375"
+    assert s.eval("=SUMPRODUCT(A1:A3,B1:B3)")=="0.005859375"
+    assert s.eval("=SUMIF(B1:B3,1,A1:A3)")=="0.005859375"
+    assert s.eval("=ROUND(SUM(A1:A3),2)")=="0.01"
+    let q=RoundingRequest {cells:["n9000000000000","n0.0049","n-9000000000000"]}
+    let r=rounding_report(q)?
+    assert !r.passed && r.drift && r.once=="n0" && r.lines=="n0" && r.delta=="n0"
+    assert r.changed.len()==1 && r.changed[0]==2 && r.matches=="equal"
+    assert r.sheet_once=="n0.01" && r.sheet_lines=="n0"
+    q.cells[1]="n0.005"
+    let tie=rounding_report(q)?
+    assert tie.passed && !tie.drift && tie.once=="n0.01" && tie.lines=="n0.01"
+}
+
+test "Excel SUM visits values in row order even across a wide range" {
+    let s=Sheet.from_tsv("1e15\t1e15\n0.1\t0.1\n-1e15\t-1e15\n0.1\t0.1")?
+    assert s.eval("=SUM(A1:A4)")=="0.225"
+    assert s.eval("=SUM(A1:B4)")=="0.2"
+}

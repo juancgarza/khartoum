@@ -95,9 +95,71 @@ class MacroTransaction{
       this.dirty=false;values=[];
     }
   }
+  table(tail){
+    // The Blood VM checks names, shape and the optional TOTALS suffix.
+    // Here, only register existing data. Never add or move a row implicitly.
+    this.flush();
+    const [name,area,totals]=tail.split(' '),range=rangeOf(area);
+    const s=current(),[l,t,r,d]=range,cost=(r-l+1)*(d-t+1);
+    if(cost>this.remaining)throw Error('Macro write limit reached.');
+    if(s.chartSheet)throw Error('Choose a worksheet to create a table.');
+    requireUnprotected(s);ensureTableSpace(range);
+    const filterRange=[l,t,r,d-Number(!!totals)];
+    if(s.autoFilter&&overlap(s.autoFilter,range)&&s.autoFilter.some((v,i)=>v!==filterRange[i]))
+      throw Error('Remove the overlapping worksheet filter before creating a table.');
+    const columns=[];
+    for(let x=l;x<=r;x++){
+      const v=raw(x,t),heading=tableHeaderText(x,t);
+      if(/^[=@+]/.test(v)||model.getCellType(book.index,t+1,x+1)!==2||!validColumnName(heading)||heading!==heading.trim())
+        throw Error('Use plain, nonempty text headings in the first row.');
+      const column={name:heading};
+      if(totals)tableTotalInput(column,raw(x,d));
+      columns.push(column);
+    }
+    const table={name,range,header:true,totals:!!totals,style:'TableStyleMedium3',stripes:true,columns};
+    validateTable(s,table,book);
+    attachTable(s,table,filterRange);
+    this.remaining-=cost;
+    clearBounds(s);model=freshModel();values=[];this.dirty=false;
+    return '';
+  }
+  solve(tail){
+    this.flush();
+    const now=Date.now()/86400000+25569;
+    if(tail.trim().toUpperCase()==='SAVED'){
+      const options=savedSolver();
+      if(!options)throw Error('This sheet has no saved Solver model.');
+      if(!['1','2'].includes(options.method))throw Error('Open the saved model in Solver to confirm the solving method.');
+      const spec=prepareSolver(options),answer=model.optimize(spec.task,now);
+      spec.inputs.forEach((c,j)=>this.command('SET '+c.address+' '+answer.x[j]));
+      this.flush();
+      solverChecks(spec,answer,model);
+      return '';
+    }
+    const [objective,...changes]=model.macroSolution(book.index,tail,now);
+    const label=key=>ref(key%maxCols,Math.floor(key/maxCols));
+    for(const {key,value} of changes){
+      const address=label(key);
+      changingCell(address);
+      this.command('SET '+address+' '+value);
+    }
+    this.flush();
+    const actual=model.getCell(book.index,Math.floor(objective.key/maxCols)+1,objective.key%maxCols+1);
+    if(actual?.type!==1||!solverClose(+actual.text,+objective.value))throw Error('The objective changed on recalculation.');
+    return '';
+  }
   command(line){
     const split=line.indexOf(' '),op=line.slice(0,split),tail=line.slice(split+1);
     if(op==='EVAL')return this.expression(tail);
+    if(op==='TABLE')return this.table(tail);
+    if(op==='SOLVE')return this.solve(tail);
+    if(op==='GOALSEEK'){
+      this.flush();
+      const parts=tail.trim().split(/\s+/);
+      if(parts.length!==3)throw Error('Use GOALSEEK result target input.');
+      const solution=seekInput(...parts);
+      return this.command('SET '+solution.input+' '+solution.value);
+    }
     if(op==='SHEET'){
       const name=tail.startsWith('"')?JSON.parse(tail):tail;
       const i=book.sheets.findIndex(s=>s.name.toLowerCase()===name.toLowerCase());
@@ -137,7 +199,7 @@ class MacroTransaction{
       }
     }
     const s=current();
-    let at=0;
+    let at=0,renamed=false;
     for(let y=t;y<=d;y++)for(let x=l;x<=r;x++){
       const addr=ref(x,y);
       this.touched.set(book.index+':'+addr,{index:book.index,x,y});
@@ -150,41 +212,74 @@ class MacroTransaction{
       if(owner&&!inRect(owner[1]-1,owner[0]-1,bounds))throw Error('Edit the array anchor first.');
       const v=op==='FREEZE'?frozen[at++]:op==='FILL'?translated(rawValue,x-l,y-t):rawValue;
       set(x,y,v);
+      // A script only writes its declared range. Individual body edits are
+      // exceptions. FILL across an entire column sets its template as well.
+      const table=tableAt(x,y,s);
+      if(table){
+        const [left,start,,last]=tableBody(table),column=table.columns[x-left];
+        if(y<start){
+          if(this.scenarios.has(book.index))throw Error('Rename table columns before cloning a scenario.');
+          if(/^[=+@]/.test(v))throw Error('A table heading must be text.');
+          renameTableHeader(table,x,v.replace(/^'/,'').trim());
+          renamed=true;this.changedHeadings=true;
+        }else if(y>last)tableTotalInput(column,v);
+        else if(y===start&&t<=start&&d>=last){
+          if(op==='FILL'&&inputText(v).startsWith('='))column.formula=inputText(v);
+          else if(['FREEZE','CLEAR','FILL'].includes(op))delete column.formula;
+        }
+      }
       if(v==='')model.setUserInput(book.index,y+1,x+1,'');
       else{installAdapters(model,v);model.setUserInput(book.index,y+1,x+1,inputText(v))}
       this.dirty=true;
     }
     clearBounds(s);
+    if(renamed){model=freshModel();this.dirty=false;values=[]}
     return '';
   }
 }
 function stageMacro(script){
   if(runningMacro)throw Error('A script is already running.');
-  const original=book,live=model,cache=values,bounds=extents,indices=cachedRows;
-  const session=new MacroTransaction();runningMacro=session;
-  book=structuredClone(original);
+  const original=book,live=model,cache=values,bounds=extents,indices=cachedRows,guard=protectionSnapshot();
+  const session=new MacroTransaction(),checks=validationWrites;runningMacro=session;
+  validationWrites=new Map();
+  book=cloneWithSnapshots(original);
   values=[];extents=new WeakMap();cachedRows=new WeakMap();
   try{
     model=freshModel();
     playScript(script);
     session.flush();
+    validateWrites(validationWrites,model,false);
+    checkProtection(original,guard,null);
     const diff=[];let count=0;
+    // Header renames also update ordinary formulas on other sheets. Include
+    // those changed addresses in the same preview and undo action.
+    if(session.changedHeadings)for(const [index,s] of book.sheets.entries()){
+      for(const [x,y,v] of entries(s))if(v!==original.sheets[index].rows[y]?.[x])
+        session.touched.set(index+':'+ref(x,y),{index,x,y});
+    }
     for(const {index,x,y} of session.touched.values()){
       const s=book.sheets[index],before=original.sheets[index],addr=ref(x,y),old=before.rows[y]?.[x]??'',v=s.rows[y]?.[x]??'';
       if(old===v&&JSON.stringify(s.styles[addr])===JSON.stringify(before.styles[addr]))continue;
       count++;
-      if(diff.length<60)diff.push({addr:s.name+'!'+addr,old,v,value:model.getFormattedCellValue(index,y+1,x+1)});
+      if(diff.length<60)diff.push({addr:s.name+'!'+addr,old:concealedCell(before,x,y)?'':old,v:concealedCell(s,x,y)?'':v,value:model.getFormattedCellValue(index,y+1,x+1)});
     }
+    // A table definition is a change even if all its cells stay intact.
+    // Only include objects in the final scenario, just like cell changes.
+    const tables=book.sheets.flatMap((s,i)=>(s.tables||[]).slice(original.sheets[i].tables?.length||0)
+      .map(t=>({sheet:s.name,name:t.name,range:selectionAddress(t.range),totals:t.totals})));
     book.index=original.index;
-    return {next:book,diff,count,source:script,base:original,revision:storageState.latest?.revision};
+    return {next:book,diff,count,tables,source:script,base:original,revision:storageState.latest?.revision};
   }finally{
-    book=original;model=live;values=cache;extents=bounds;cachedRows=indices;runningMacro=null;
+    book=original;model=live;values=cache;extents=bounds;cachedRows=indices;runningMacro=null;validationWrites=checks;
   }
 }
 function applyMacro(script,preview=null){
   const result=preview&&preview.base===book&&preview.source===script&&preview.revision===storageState.latest?.revision?preview:stageMacro(script);
-  if(result.count)change(()=>{book=result.next});
-  notice(result.count+' cell'+(result.count===1?'':'s')+' changed · Undo restores the previous workbook.');
+  const added=result.tables.length;
+  if(result.count||added)change(()=>{book=result.next});
+  const cells=result.count+' cell'+(result.count===1?'':'s')+' changed';
+  const tables=added?' · '+added+' table'+(added===1?'':'s')+' created':'';
+  notice(cells+tables+(result.count||added?' · Undo restores the previous workbook.':''));
   return result.count;
 }
 const macroExample=MACRO_EXAMPLE;
@@ -222,6 +317,12 @@ function macroPreview(preview){
   area.hidden=false;area.replaceChildren();
   const caption=element('b','',preview.count+' changed cell'+(preview.count===1?'':'s'));
   area.append(caption);
+  if(preview.tables.length){
+    area.append(element('b','',' · '+preview.tables.length+' new table'+(preview.tables.length===1?'':'s')));
+    for(const table of preview.tables.slice(0,60))
+      area.append(group(element('b','',table.name),element('span','',table.sheet+'!'+table.range),
+        element('i','','→'),element('span','',table.totals?'Table with totals':'Table')));
+  }
   if(preview.count>60)area.append(element('small','',' · First 60 shown'));
   for(const {addr,old,v,value} of preview.diff){
     const result=v===old?'Style change':v.startsWith('=')?v+' → '+value:v||'(clear)';
@@ -231,8 +332,8 @@ function macroPreview(preview){
   }
   area.scrollTop=0;
 }
-function showMacroEditor(){
-  const id=docId(),draft=macroDrafts.get(id)||book.macros?.[0]||{name:'Review expenses',source:macroExample};
+function showMacroEditor(assigned=null){
+  const id=docId(),draft=assigned||macroDrafts.get(id)||book.macros?.[0]||{name:'Review expenses',source:macroExample};
   let preview=null;
   const editor=$('code'),name=$('macroName'),scripts=$('macroScripts');
   function reset(){

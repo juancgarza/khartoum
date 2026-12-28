@@ -1,0 +1,123 @@
+namespace khartoum
+
+// GROUPBY and PIVOTBY share the input, grouping and reduction stages.
+// Only the two-dimensional version has intersecting column groups.
+priv fn group_operand(mut sheet: Sheet,args: Vec<str>,index: u64,height: u64,depth: u64) -> Operand fails { Fault } {
+    if index>=args.len() || args[index].is_empty() { return Operand { omitted: true } }
+    let src = operand(mut sheet,args[index],depth)?
+    if src.area.height()!=height { fail Fault { code: "#VALUE!" } }
+    let _ = array_size(src.area.width(),height)?
+    src
+}
+
+priv fn group_records(mut sheet: Sheet,mask: Operand,height: u64,header: bool,depth: u64) -> Vec<u64> fails { Fault } {
+    if mask.area.width()!=1 { fail Fault { code: "#VALUE!" } }
+    let first: u64 = if header { 1 } else { 0 }
+    let rows: Vec<u64> = []
+    for y in first..height {
+        if mask.omitted || truth(fetch(mut sheet,mask,y,depth)?)? { rows.push(y) }
+    }
+    if rows.is_empty() { fail Fault { code: "#CALC!" } }
+    rows
+}
+
+priv fn group_header(mut sheet: Sheet,src: Operand,field: u64,kind: str,provided: bool,depth: u64) -> Value {
+    if provided { return item(mut sheet,src,field,depth) }
+    let number = field+1
+    string_value("$kind$number")
+}
+
+priv fn group_denominator(rows: GroupAxis,cols: GroupAxis,row: u64,col: u64,relative: i64) -> u64 {
+    let stride = cols.nodes.len()
+    if relative==0 { return col }
+    if relative==1 { return row*stride }
+    if relative==3 { return row*stride+cols.nodes[col].parent }
+    if relative==4 { return rows.nodes[row].parent*stride+col }
+    0
+}
+
+priv fn group_formula(mut sheet: Sheet,pivot: bool,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let mark = sheet.bindings.len()
+    let old = sheet.scope
+    defer { unbind(mut sheet,mark,old) }
+    count_args(args,if pivot { 4 } else { 3 },if pivot { 11 } else { 8 })?
+    let bad = Fault { code: "#VALUE!" }
+    let val: u64 = if pivot { 2 } else { 1 }
+    if args[val].is_empty() || args[val+1].is_empty() { fail bad }
+    let values = operand(mut sheet,args[val],depth)?
+    let height = values.area.height()
+    let measures = values.area.width()
+    let _ = array_size(measures,height)?
+    let r = group_operand(mut sheet,args,0,height,depth)?
+    let c = if pivot { group_operand(mut sheet,args,1,height,depth)? } else { Operand { omitted: true } }
+    if r.omitted && c.omitted { fail bad }
+    let funcs = group_functions(mut sheet,args[val+1])?
+    let total_fns = funcs.list.len()
+    let auto = args.len()<=val+2 || args[val+2].is_empty()
+    let mode = int_at(mut sheet,args,val+2,0,depth)?
+    if mode<0 || mode>3 { fail bad }
+    let header = if auto { height>=2 && item(mut sheet,values,0,depth).string && item(mut sheet,values,measures,depth).numeric }
+                 else { mode==1 || mode==3 }
+    let show = if auto { header && (measures>1 || (!c.omitted && total_fns>1)) } else { mode>=2 }
+    let filter = group_operand(mut sheet,args,if pivot { 9 } else { 6 },height,depth)?
+    let records = group_records(mut sheet,filter,height,header,depth)?
+    let relation = int_at(mut sheet,args,if pivot { 10 } else { 7 },0,depth)?
+    if relation<0 || relation>(if pivot { 4 } else { 1 }) { fail bad }
+    let rows = make_group_axis(mut sheet,r,records,args,val+3,measures,!pivot && relation==1,depth)?
+    let cols = make_group_axis(mut sheet,c,records,args,val+5,measures,false,depth)?
+    let relative: i64 = if !funcs.pair { -1 } else if pivot { relation } else { 2 }
+    let tall = funcs.vertical
+    let labels = total_fns>1 && !tall
+    let across = if tall { 1 } else { total_fns }
+    let down = if tall { total_fns } else { 1 }
+    let left = rows.width+(if tall { 1 } else { 0 })
+    let top = cols.width+(if show && cols.width>0 { 1 } else { 0 })+(if labels { 1 } else { 0 })+(if show { 1 } else { 0 })
+    // Check the sparse cross product before allocating the buckets.
+    let _ = array_size(left+cols.paths.len()*across*measures,top+rows.paths.len()*down)?
+    let data = GroupData { source: values,functions: move funcs,stride: cols.nodes.len(),relative,
+        index: Map.new(),sums: Map.new(),subsets: Map.new(),ranks: Map.new() }
+    group_buckets(mut data,rows,cols,records)?
+    let ys = group_order(mut sheet,mut data,rows,false,depth)?
+    let xs = group_order(mut sheet,mut data,cols,true,depth)?
+    let width = left+xs.len()*across*measures
+    let count = array_size(width,top+ys.len()*down)?
+    let out: Vec<Value> = []
+    for _ in 0..top*width { out.push(string_value("")) }
+    let title: u64 = 0
+    if show {
+        if cols.width>0 {
+            title = 1
+            for j in 0..cols.width {
+                if left+j<width { out[left+j] = group_header(mut sheet,c,j,"Column",header,depth) }
+            }
+        }
+        for j in 0..rows.width { out[(top-1)*width+j] = group_header(mut sheet,r,j,"Row",header,depth) }
+    }
+    for x in 0..xs.len() {
+        for m in 0..measures {
+            for f in 0..across {
+                let at = left+(x*measures+m)*across+f
+                for j in 0..cols.width { out[(title+j)*width+at] = group_label(cols,xs[x],j,sheet.formula_locale) }
+                if labels { out[(title+cols.width)*width+at] = string_value(data.functions.list[f].name) }
+                if show { out[(top-1)*width+at] = group_header(mut sheet,data.source,m,"Value",header,depth) }
+            }
+        }
+    }
+    for row in ys {
+        for line in 0..down {
+            for j in 0..rows.width { out.push(group_label(rows,row,j,sheet.formula_locale)) }
+            if tall { out.push(string_value(data.functions.list[line].name)) }
+            for col in xs {
+                let id = row*data.stride+col
+                let other = group_denominator(rows,cols,row,col,relative)
+                for m in 0..measures {
+                    for f in 0..across {
+                        out.push(group_value(mut sheet,mut data,id,other,m,line+f,depth))
+                    }
+                }
+            }
+        }
+    }
+    if out.len()!=count { fail bad }
+    matrix(mut sheet,width,out)?
+}

@@ -1,0 +1,64 @@
+namespace khartoum
+
+// A reference selects its one intersecting coordinate on the formula's row
+// or column, including across tabs. Resolve the address before reading it:
+// @A:A watches only one precedent and never allocates a million-cell array.
+priv fn intersection_key(sheet: Sheet,area: Region) -> u64 fails { Fault } {
+    if area.size()==1 { return area.key(0) }
+    let invalid = Fault { code: "#VALUE!" }
+    if sheet.active==BAND_BASE { fail invalid }
+    let pos: u64 = 0
+    if area.width()==1 {
+        let row = area.top/TAB_ROWS*TAB_ROWS+sheet.active/16384%TAB_ROWS
+        if row<area.top || row>area.bottom { fail invalid }
+        pos = row-area.top
+    } else if area.height()==1 {
+        let col = sheet.active%16384
+        if col<area.left || col>area.right { fail invalid }
+        pos = col-area.left
+    } else { fail invalid }
+    area.key(pos)
+}
+
+priv fn intersect_region(mut sheet: Sheet,area: Region,depth: u64) -> Value fails { Fault } {
+    let id = intersection_key(sheet,area)?
+    read_cell(mut sheet,id,depth)?
+}
+
+priv fn intersection(mut sheet: Sheet,s: str,mut at: u64,depth: u64) -> Value fails { Fault } {
+    if depth>128 { fail Fault { code: "#DEPTH!" } }
+    skip(s,mut at)
+    let begin = at
+    let cursor = at
+    let candidate = ""
+    if take(s,mut cursor,40) {
+        let parts = arguments(s,mut cursor)?
+        if parts.len()==1 { candidate = parts[0].clone() }
+    } else if cursor<s.len() {
+        let _ = qualifier(s,mut cursor)?
+        let name = word(s,mut cursor)
+        if cursor<s.len() && s.byte(cursor)==91 {
+            cursor = bracket_end(s,cursor)?
+        } else if matches(REFERENCE_CALLS,name) && take(s,mut cursor,40) {
+            let _ = arguments(s,mut cursor)?
+        } else if take(s,mut cursor,58) {
+            skip(s,mut cursor)
+            let last = word(s,mut cursor)
+            if matches(REFERENCE_CALLS,last) && take(s,mut cursor,40) {
+                let _ = arguments(s,mut cursor)?
+            }
+        } else { let _ = take(s,mut cursor,35) }
+        candidate = s[begin..cursor].trim()
+    }
+    if !candidate.is_empty() && (try resolve_region(mut sheet,candidate,depth)) is .Ok(area) {
+        at = cursor
+        return intersect_region(mut sheet,area,depth)?
+    }
+    // A computed array has no sheet address. Use its top-left element and
+    // leave trailing arithmetic to the surrounding expression.
+    let value = atom(mut sheet,s,mut at,depth)?
+    if !value.error.is_empty() { fail Fault { code: value.error } }
+    value.matrix = 0
+    value.singleton = false
+    value
+}

@@ -1,6 +1,9 @@
 # Source from a build script. Prefer an explicit linker, then the pinned local
 # toolchain, then the matching system LLD. Keep native builds independent.
 setup_khartoum_wasm() {
+    # BLOOD_CPU selects a native CPU. Passing it through to wasm32 can
+    # make LLVM 19 fail during WebAssembly instruction selection at link.
+    unset BLOOD_CPU
     llvm="$1/.toolchain/llvm19/usr"
     if [ -n "${KHARTOUM_WASM_LD:-}" ]; then
         BLOOD_WASM_LD="$KHARTOUM_WASM_LD"

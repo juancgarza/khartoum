@@ -1,0 +1,103 @@
+{
+  "format": "khartoum.formula-repairs/v1",
+  "workbook": "Continuity",
+  "range": "Shows!D9:G20",
+  "axis": "both",
+  "edits": [
+    {
+      "address": "Shows!F11",
+      "kind": "missing",
+      "neighbors": [
+        [
+          "Shows!F10",
+          "Shows!F12"
+        ]
+      ],
+      "from": "",
+      "to": "=D11*E11",
+      "before": {
+        "type": "blank",
+        "value": null
+      },
+      "after": {
+        "type": "number",
+        "value": 360
+      }
+    },
+    {
+      "address": "Shows!F15",
+      "kind": "constant",
+      "neighbors": [
+        [
+          "Shows!F14",
+          "Shows!F16"
+        ]
+      ],
+      "from": "600",
+      "to": "=D15*E15",
+      "before": {
+        "type": "number",
+        "value": 600
+      },
+      "after": {
+        "type": "number",
+        "value": 600
+      }
+    },
+    {
+      "address": "Shows!G18",
+      "kind": "inconsistent",
+      "neighbors": [
+        [
+          "Shows!G17",
+          "Shows!G19"
+        ]
+      ],
+      "from": "=ROUND(F18*(1+$J$9),2)",
+      "to": "=ROUND(F18*(1-$J$9),2)",
+      "before": {
+        "type": "number",
+        "value": 288
+      },
+      "after": {
+        "type": "number",
+        "value": 192
+      }
+    }
+  ],
+  "watch": [
+    {
+      "address": "Shows!D5",
+      "from": {
+        "type": "number",
+        "value": 4930
+      },
+      "to": {
+        "type": "number",
+        "value": 5290
+      }
+    },
+    {
+      "address": "Shows!F5",
+      "from": {
+        "type": "number",
+        "value": 360
+      },
+      "to": {
+        "type": "number",
+        "value": 0
+      }
+    },
+    {
+      "address": "Shows!J5",
+      "from": {
+        "type": "number",
+        "value": 4040
+      },
+      "to": {
+        "type": "number",
+        "value": 4232
+      }
+    }
+  ]
+}

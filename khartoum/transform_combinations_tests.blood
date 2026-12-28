@@ -1,0 +1,33 @@
+namespace khartoum
+
+test "cross joins repeat each input in source order and pivot added nulls into a blank matrix" {
+    let a = DataFrame {columns:["Venue"],cells:["sArcade","sRialto"]}
+    let b = DataFrame {columns:["Day","Note"],cells:["sFri","sA","sSat","sB"]}
+    let pair = DataStep {op:"cross",source:1,labels:["Day"],args:["Slot."]}
+    assert frame_text([a.clone(),b.clone()],[pair.clone()])?=="Venue|Slot.Day\nsArcade|sFri\nsArcade|sSat\nsRialto|sFri\nsRialto|sSat"
+    let extra = DataStep {op:"constant",labels:["Input"],args:[""]}
+    let pivot = DataStep {op:"pivot",mode:"single",fields:["Slot.Day","Input"]}
+    assert frame_text([a.clone(),b.clone()],[pair.clone(),extra,pivot])?=="Venue|Fri|Sat\nsArcade||\nsRialto||"
+    let none = DataFrame { columns:["Day"] }
+    assert frame_text([a.clone(),none],[pair.clone()])?=="Venue|Slot.Day"
+    let excess = DataFrame { columns:["Day"] }
+    for i in 0..225 { excess.cells.push("n$i") }
+    assert !(try frame_text([excess.clone(),excess.clone()],[pair])).is_ok()
+}
+
+test "expanded left and right anti joins keep selected columns with nulls for the missing side" {
+    let a = DataFrame {columns:["Show","Code"],cells:["sA","n4","sB","n5","sC","n5"]}
+    let b = DataFrame {columns:["Id","Amount"],cells:["n5","n182","n6","n101","n6","n4"]}
+    let step = DataStep {op:"join",mode:"leftAnti",source:1,fields:["Code"],args:["R.","Id"],labels:["Amount"]}
+    assert frame_text([a.clone(),b.clone()],[step.clone()])?=="Show|Code|R.Amount\nsA|n4|"
+    step.mode = "rightAnti"
+    assert frame_text([a.clone(),b.clone()],[step.clone()])?=="Show|Code|R.Amount\n||n101\n||n4"
+    step.labels = []
+    assert frame_text([a,b],[step])?=="Id|Amount\nn6|n101\nn6|n4"
+}
+
+test "unpivot other columns retains identifier order from the input schema" {
+    let a = DataFrame {columns:["Venue","Size","2025","2026"],cells:["sRialto","n20","n3","n4"]}
+    let step = DataStep {op:"unpivot",mode:"others",fields:["Size","Venue"],labels:["Year","Seats"]}
+    assert frame_text([a],[step])?=="Venue|Size|Year|Seats\nsRialto|n20|s2025|n3\nsRialto|n20|s2026|n4"
+}

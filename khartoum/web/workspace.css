@@ -45,6 +45,7 @@ button.on{color:var(--accent);background:var(--active)}
 #app footer{background:var(--panel);height:40px;gap:4px;padding:0 12px}
 #tabs button{font:12px var(--mono)}
 #tabs button.on{border-top-color:var(--select)}
+#tabs button.span-tab{background:var(--active);border-top-color:var(--select);color:var(--strong)}
 #stats,#zoom button{font:12px var(--mono)}
 #zoom button{padding:6px}
 #menu,dialog,.floating,#suggest,#argument{border-color:var(--edge);color:var(--ink);border-radius:6px}

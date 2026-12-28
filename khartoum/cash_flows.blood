@@ -1,0 +1,135 @@
+namespace khartoum
+
+// Cash-flow ranges describe one ordered series. Rates and guesses can
+// broadcast over that series without re-reading every input cell.
+priv fn periodic_flows(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> CashFlow fails { Fault } {
+    let npv = op=="NPV"
+    let first: u64 = if npv { 1 } else { 0 }
+    let end: u64 = if npv { args.len() } else { 1 }
+    let flow = CashFlow { amounts:[],periods:[] }
+    if !npv && args[0].is_empty() { fail Fault {code:"#VALUE!"} }
+    let rules = date_input(sheet)
+    for j in first..end {
+        let src = operand(mut sheet,args[j],depth)?
+        if op=="IRR" && src.area.width()>1 && src.area.height()>1 { fail Fault {code:"#VALUE!"} }
+        for i in 0..scan_size(sheet,src) {
+            let v = fetch(mut sheet,src,i,depth)?
+            // NPV converts a directly supplied logical or text value, but
+            // values of these types in a reference do not consume a period.
+            if !v.numeric && (!npv || src.range || src.value.singleton) { continue }
+            let amount = number_in(v,rules)?
+            if flow.amounts.len()>=1048576 { fail Fault {code:"#SIZE!"} }
+            flow.periods.push((flow.amounts.len()+first).to_f64())
+            flow.amounts.push(amount)
+            flow.scale += std.f64.abs(amount)
+        }
+    }
+    flow
+}
+
+priv fn dated_flows(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let solve = op=="XIRR"
+    let base: u64 = if solve { 0 } else { 1 }
+    let rate = if solve && (args.len()==2 || args[2].is_empty()) { 0.1 }
+        else { toolpak_number(mut sheet,args[if solve { 2 } else { 0 }],depth)? }
+    if !solve && rate<=0.0 || solve && rate <= -1.0 { fail Fault {code:"#NUM!"} }
+    if args[base].is_empty() || args[base+1].is_empty() { fail Fault {code:"#N/A"} }
+    let src = operand(mut sheet,args[base],depth)?
+    let times = operand(mut sheet,args[base+1],depth)?
+    if !src.range && src.value.logical || !times.range && times.value.logical { fail Fault {code:"#VALUE!"} }
+    let count = src.area.size()
+    if count!=times.area.size() { fail Fault {code:"#NUM!"} }
+    if solve && count==1 { fail Fault {code:"#N/A"} }
+    let flow = CashFlow { amounts:[],periods:[] }
+    let first: i64 = 0
+    let rules = date_input(sheet)
+    for i in 0..count {
+        let v = fetch(mut sheet,src,i,depth)?
+        let t = fetch(mut sheet,times,i,depth)?
+        if blank(v) && !solve || blank(t) { fail Fault {code:"#NUM!"} }
+        let bad = Fault {code:if solve { "#VALUE!" } else { "#NUM!" }}
+        if !v.numeric && !blank(v) || (!t.numeric && !t.string) { fail bad }
+        // Excel accepts calendar text in an array of cash flow dates.
+        // Numeric and parsed entries must share the same workbook epoch.
+        let date = if t.numeric { date_number(t,rules)? } else { date_number(t,rules) ?? { fail bad } }
+        if i==0 { first = date }
+        if date<first { fail Fault {code:"#NUM!"} }
+        flow.amounts.push(v.number)
+        flow.periods.push((date-first).to_f64()/365.0)
+        flow.scale += std.f64.abs(v.number)
+    }
+    if !solve { return checked_number(flow_value(flow,rate))? }
+    if !opposite_flows(flow) { fail Fault {code:"#NUM!"} }
+    checked_number(solve_rate(flow,rate)?)?
+}
+
+priv fn opposite_flows(flow: CashFlow) -> bool {
+    let positive = false
+    let negative = false
+    for a in flow.amounts {
+        if a>0.0 { positive = true }
+        if a<0.0 { negative = true }
+        if positive && negative { return true }
+    }
+    false
+}
+
+priv fn periodic_result(flow: CashFlow,op: str,values: Vec<Value>,rules: DateInput) -> f64 fails { Fault } {
+    let rate = number_in(values[0],rules)?
+    if op=="IRR" {
+        if rate <= -1.0 { fail Fault {code:"#VALUE!"} }
+        if !opposite_flows(flow) { fail Fault {code:"#NUM!"} }
+        return solve_rate(flow,rate)?
+    }
+    if op=="NPV" {
+        if rate == -1.0 { fail Fault {code:"#DIV/0!"} }
+        return flow_value(flow,rate)
+    }
+    let cost = 1.0+rate
+    let reinvest = 1.0+number_in(values[1],rules)?
+    let count = flow.amounts.len()
+    if reinvest==0.0 || count<2 { fail Fault {code:"#DIV/0!"} }
+    let future: f64 = 0.0
+    let present: f64 = 0.0
+    let factor: f64 = 1.0
+    for a in flow.amounts {
+        future *= reinvest
+        if a>=0.0 { future += a }
+        else {
+            if factor==0.0 { fail Fault {code:"#DIV/0!"} }
+            present -= a/factor
+        }
+        factor *= cost
+    }
+    if present==0.0 { fail Fault {code:"#DIV/0!"} }
+    std.f64.pow(future/present,1.0/(count-1).to_f64())-1.0
+}
+
+priv fn cashflows(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let solve = op.ends_with("IRR") && op!="MIRR"
+    let minimum: u64 = if op=="IRR" { 1 } else if op=="XIRR" || op=="NPV" { 2 } else { 3 }
+    count_args(args,minimum,if solve { minimum+1 } else if op=="NPV" { 255 } else { minimum })?
+    if op.starts_with("X") { return dated_flows(mut sheet,op,args,depth)? }
+    let flow = periodic_flows(mut sheet,op,args,depth)?
+    let inputs = Inputs {}
+    let start: u64 = if op=="NPV" { 0 } else { 1 }
+    let end: u64 = if op=="MIRR" { 3 } else { start+1 }
+    for i in start..end {
+        if i>=args.len() || args[i].is_empty() {
+            add_input(mut inputs,Operand {value:number(if solve { 0.1 } else { 0.0 })})
+        } else { add_input(mut inputs,element_operand(mut sheet,args[i],depth)?) }
+    }
+    let rules = date_input(sheet)
+    let size = element_count(sheet,inputs)?
+    if inputs.width*inputs.height==1 {
+        return checked_number(periodic_result(flow,op,input_values(mut sheet,inputs,0,depth)?,rules)?)?
+    }
+    if size*flow.amounts.len()>32000000 { fail Fault {code:"#SIZE!"} }
+    let data: Vec<Value> = Vec.with_capacity(size)
+    for i in 0..size {
+        let v = try { checked_number(periodic_result(flow,op,input_values(mut sheet,inputs,i,depth)?,rules)?)? }
+            catch { Fault {code} => Value {error:code} }
+        data.push(v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
+}

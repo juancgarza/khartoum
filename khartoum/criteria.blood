@@ -4,16 +4,23 @@ priv struct Criterion {
     op: str,
     key: Value,
     pattern: bool = false,
+    explicit: bool = false,
+    label: str = "",
 }
 
 // Both inputs are case-folded by the caller. The last star can consume one
 // more character on mismatch, so a wildcard pattern needs no recursion.
 priv fn wildcard(pattern: str, value: str) -> bool {
+    wildcard_match(pattern,value,false)
+}
+
+priv fn wildcard_match(pattern: str,value: str,prefix: bool) -> bool {
     let p: u64 = 0
     let v: u64 = 0
     let restart = pattern.len() + 1
     let next: u64 = 0
     while v < value.len() {
+        if prefix && p==pattern.len() { return true }
         if p < pattern.len() && pattern.byte(p) == 42 {
             p += 1
             restart = p
@@ -22,7 +29,8 @@ priv fn wildcard(pattern: str, value: str) -> bool {
         }
         let ch = std.text.decode_char(value, v)
         if p < pattern.len() {
-            let escaped = pattern.byte(p) == 126 && p + 1 < pattern.len() && (pattern.byte(p+1) == 42 || pattern.byte(p+1) == 63 || pattern.byte(p+1) == 126)
+            if prefix && pattern.byte(p)==126 && p+1==pattern.len() { return true }
+            let escaped = pattern.byte(p) == 126 && p + 1 < pattern.len() && (prefix || pattern.byte(p+1) == 42 || pattern.byte(p+1) == 63 || pattern.byte(p+1) == 126)
             if escaped { p += 1 }
             let token = std.text.decode_char(pattern, p)
             if (!escaped && pattern.byte(p) == 63) || token.c == ch.c {
@@ -37,10 +45,22 @@ priv fn wildcard(pattern: str, value: str) -> bool {
         p = restart
     }
     while p < pattern.len() && pattern.byte(p) == 42 { p += 1 }
-    p == pattern.len()
+    p==pattern.len() || (prefix && p+1==pattern.len() && pattern.byte(p)==126)
 }
 
-priv fn criterion(key: Value) -> Criterion {
+// Keep both readings of labels such as 2025-01 or $3. A numeric
+// cell compares to the amount, a text cell to the actual label.
+priv fn criterion_label(text: str,rules: DateInput) -> bool {
+    if text.contains(amount_symbol(rules.amount)) || text.contains("€") { return true }
+    if (text.len()==6 || text.len()==7) && text.byte(4)==45 {
+        for i in 0..text.len() { if i!=4 && !digit(text.byte(i)) { return false } }
+        return true
+    }
+    false
+}
+
+priv fn criterion(key: Value,rules: DateInput) -> Criterion {
+    if blank(key) { return Criterion { op: "=",key: number(0.0) } }
     if !key.string { return Criterion { op: "=", key: key.clone() } }
     let input = key.text.clone()
     let op = "="
@@ -52,52 +72,126 @@ priv fn criterion(key: Value) -> Criterion {
             break
         }
     }
-    let text = uppercase(input[offset..].clone())
+    let text = case_key(input[offset..].clone())
+    if text.is_empty() { return Criterion {op,key:string_value(""),explicit:offset>0} }
+    if text.starts_with("#") && !text.contains(" ") && matches(" #NULL! #DIV/0! #VALUE! #REF! #NAME? #NUM! #N/A #GETTING_DATA #SPILL! #CALC! #FIELD! #BLOCKED! #UNKNOWN! #CONNECT! #BUSY! ",text) {
+        return Criterion {op,key:Value {error:text}}
+    }
     if text == "TRUE" || text == "FALSE" { return Criterion { op, key: logical(text == "TRUE") } }
-    if !text.is_empty() {
-        if (try std.num.parse_f64(text)) is .Ok(n) { return Criterion { op, key: number(n) } }
-        if text.ends_with("%") {
-            if (try std.num.parse_f64(text[..text.len()-1])) is .Ok(n) { return Criterion { op, key: number(n / 100.0) } }
-        }
+    if (try text_number(text,rules)) is .Ok(n) {
+        let label = if criterion_label(text,rules) { text.clone() } else { "" }
+        return Criterion { op,key:number(n),label }
     }
     let pattern = (op == "=" || op == "<>") && (text.contains("*") || text.contains("?") || text.contains("~"))
-    Criterion { op, key: string_value(text), pattern }
+    Criterion { op, key: string_value(if pattern { text.clone() } else { input[offset..].clone() }), pattern }
 }
 
-priv fn satisfies(rule: Criterion, v: Value) -> bool {
-    if !v.error.is_empty() { return rule.op == "<>" }
+priv fn satisfies(rule: Criterion, v: Value,rules: DateInput) -> bool {
+    if !v.error.is_empty() || !rule.key.error.is_empty() {
+        let same_error = rule.key.error==v.error
+        return if rule.op=="<>" { !same_error } else { rule.op=="=" && same_error }
+    }
+    // An empty criterion matches both unused cells and formulas that
+    // return zero-length text. A bare operator tests cell presence.
+    if rule.key.string && rule.key.text.is_empty() {
+        if rule.op=="<>" { return !blank(v) }
+        return rule.op=="=" && (blank(v) || (!rule.explicit && v.string && v.text.is_empty()))
+    }
+    if blank(v) { return rule.op=="<>" }
     if rule.pattern {
-        let ok = v.string && wildcard(rule.key.text, uppercase(v.text))
+        let ok = v.string && wildcard(rule.key.text, case_key(v.text))
         return if rule.op == "=" { ok } else { !ok }
     }
-    let c = compare(v, rule.key)
-    if v.string && rule.key.numeric && (rule.op == "=" || rule.op == "<>") {
-        if (try std.num.parse_f64(v.text)) is .Ok(n) { c = compare(number(n), rule.key) }
+    let label = v.string && !rule.label.is_empty()
+    let c = if label { compare(v,string_value(rule.label)) } else { compare(v,rule.key) }
+    // Only equality also matches a number stored as text. A numeric
+    // exclusion such as "<>7" keeps text "7" and unused cells.
+    if v.string && rule.key.numeric && !label && rule.op == "=" {
+        if (try text_number(v.text,rules)) is .Ok(n) { c = compare(number(n), rule.key) }
     }
     if rule.op == "=" { return c == 0 }
     if rule.op == "<>" { return c != 0 }
-    if v.string != rule.key.string || v.logical != rule.key.logical || blank(v) { return false }
+    if !label && (v.string != rule.key.string || v.logical != rule.key.logical) { return false }
     if rule.op == "<" { return c < 0 }
     if rule.op == ">" { return c > 0 }
     if rule.op == "<=" { return c <= 0 }
     c >= 0
 }
 
-priv fn criteria_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+// A formula error used as a criterion selects that error type. Preserve
+// the distinction between a worksheet error and a refused evaluation.
+priv fn criterion_input(mut sheet: Sheet,arg: str,depth: u64) -> Operand fails { Fault } {
+    try { value_operand(mut sheet,arg,depth)? } catch {
+        Fault {code} => {
+            if matches(" #CYCLE! #PARSE! #DEPTH! #SIZE! ",code) { fail Fault {code} }
+            Operand {value:string_value(code)}
+        }
+    }
+}
+
+priv fn criterion_values(mut sheet: Sheet,inputs: Inputs,i: u64,depth: u64) -> Vec<Value> fails { Fault } {
+    let values: Vec<Value> = []
+    for src in inputs.sources {
+        let v = broadcast(mut sheet,src,i%inputs.width,i/inputs.width,depth)
+        if matches(" #CYCLE! #PARSE! #DEPTH! #SIZE! ",v.error) && !v.error.is_empty() { fail Fault {code:v.error} }
+        values.push(if v.error.is_empty() { v.clone() } else { string_value(v.error) })
+    }
+    values
+}
+
+// Establish shape from the criteria before inspecting any data ranges.
+// An invalid range still yields one error for each requested criterion.
+priv fn criterion_inputs(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Inputs fails { Fault } {
     let single = op.ends_with("IF")
     let count = op.starts_with("COUNT")
     let first: u64 = if single || count { 0 } else { 1 }
     let end = if single { 2 } else { args.len() }
     count_args(args, first + 2, if single && count { 2 } else if single { 3 } else { 255 })?
     if (end - first) % 2 != 0 { fail Fault { code: "#VALUE!" } }
+    let inputs=Inputs {}
+    let i=first+1
+    while i<end {
+        add_input(mut inputs,criterion_input(mut sheet,args[i],depth)?)
+        i+=2
+    }
+    inputs
+}
+
+// In a fixed Excel array the range positions require actual references.
+// A scalar IF may choose a reference, while IF applied across an array
+// creates values. Native dynamic mode also accepts computed arrays.
+priv fn criteria_range(mut sheet: Sheet,arg: str,depth: u64) -> Operand fails { Fault } {
+    if !sheet.array_targets.is_empty() && sheet.array_targets.lookup(sheet.active) is .Some(target) && target.width>0 {
+        if (try resolve_region(mut sheet,arg,depth)) is .Ok(area) {
+            if area.size()>1048576 { fail Fault {code:"#SIZE!"} }
+            watch_region(mut sheet,area)
+            return Operand {range:true,area}
+        }
+        let src=operand(mut sheet,arg,depth)?
+        if src.value.matrix!=0 { fail Fault {code:"#VALUE!"} }
+        return src
+    }
+    operand(mut sheet,arg,depth)?
+}
+
+priv fn criteria_scan(mut sheet: Sheet,op: str,args: Vec<str>,inputs: Inputs,one: bool,at: u64,depth: u64) -> Value fails { Fault } {
+    let rules=date_input(sheet)
+    let single = op.ends_with("IF")
+    let count = op.starts_with("COUNT")
+    let first: u64 = if single || count { 0 } else { 1 }
+    let end = if single { 2 } else { args.len() }
     let index: u64 = if single && args.len() == 3 { 2 } else { 0 }
-    let target = operand(mut sheet, args[index], depth)?
+    if count || op=="SUMIF" || op=="SUMIFS" {
+        for arg in args {
+            if closed_workbook_address(arg) { fail Fault {code:"#VALUE!"} }
+        }
+    }
+    let target = criteria_range(mut sheet,args[index],depth)?
     if !target.range { fail Fault { code: "#VALUE!" } }
     let areas: Vec<Operand> = []
-    let checks: Vec<Criterion> = []
     let i = first
     while i < end {
-        let condition = if i==index { target.clone() } else { operand(mut sheet,args[i],depth)? }
+        let condition = if i==index { target.clone() } else { criteria_range(mut sheet,args[i],depth)? }
         let area = condition.area
         if single && i == first && index == 2 && target.value.matrix==0 {
             target.area.right = target.area.left + area.width() - 1
@@ -108,23 +202,57 @@ priv fn criteria_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64)
         }
         if area.width() != target.area.width() || area.height() != target.area.height() { fail Fault { code: "#VALUE!" } }
         areas.push(condition)
-        checks.push(criterion(scalar(mut sheet, args[i+1], depth)?))
         i += 2
     }
-    let stats = Stats {}
     let limit = scan_size(sheet,target)
     for src in areas { limit = std.num.max(limit,scan_size(sheet,src)) }
+    let name = if single { op[..op.len()-2].clone() } else { op[..op.len()-3].clone() }
+    let n = input_size(inputs)?
+    // Charge candidate visits, so a spill of distinct indexed keys can
+    // exceed 32 million possible pairs without scanning all those pairs.
+    let remaining: u64 = 32000000
+    if one || n==1 {
+        return criteria_result(mut sheet,name,areas,target,criterion_values(mut sheet,inputs,at,depth)?,limit,rules,depth,mut remaining)?
+    }
+    let data: Vec<Value> = []
+    for j in 0..n {
+        let result = try {
+            let values = criterion_values(mut sheet,inputs,j,depth)?
+            criteria_result(mut sheet,name,areas,target,values,limit,rules,depth,mut remaining)?
+        } catch { Fault { code } => Value { error: code } }
+        if result.error=="#SIZE!" && remaining==0 { fail Fault {code:"#SIZE!"} }
+        data.push(result)
+    }
+    matrix(mut sheet,inputs.width,data)?
+}
+
+priv fn criteria_result(mut sheet: Sheet,name: str,areas: Vec<Operand>,target: Operand,values: Vec<Value>,limit: u64,rules: DateInput,depth: u64,mut remaining: u64) -> Value fails { Fault } {
+    let stats = Stats {}
+    let count = name=="COUNT"
+    let checks: Vec<Criterion> = []
+    for v in values { checks.push(criterion(v,rules)) }
     // Beyond this common bound every argument is blank. Only a count
     // can change, and only when every criterion also accepts a blank.
     if count && limit < target.area.size() {
         let accepts_blank = for rule in checks {
-            if !satisfies(rule,Value {}) { break false }
+            if !satisfies(rule,Value {},rules) { break false }
         } else { true }
         if accepts_blank { stats.n = target.area.size()-limit }
     }
-    for pos in 0..limit {
-        let hit = for j in 0..areas.len() {
-            if !satisfies(checks[j], item(mut sheet,areas[j],pos,depth)) {
+    let count_only = count && checks.len()==1
+    let selected=criterion_matches(mut sheet,areas[0],checks[0],limit,count_only,rules,depth)
+    if selected.indexed && count_only { return number((stats.n+selected.count).to_f64()) }
+    let steps=if selected.indexed { selected.count } else { limit }
+    if steps>remaining {
+        remaining = 0
+        fail Fault { code:"#SIZE!" }
+    }
+    remaining -= steps
+    let first: u64 = if selected.indexed { 1 } else { 0 }
+    for k in 0..steps {
+        let pos=if selected.indexed { selected.rows[k] } else { k }
+        let hit = for j in first..areas.len() {
+            if !satisfies(checks[j], item(mut sheet,areas[j],pos,depth),rules) {
                 break false
             }
         } else { true }
@@ -135,6 +263,27 @@ priv fn criteria_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64)
             if v.numeric { include_number(mut stats, v.number) }
         }
     }
-    let name = if single { op[..op.len()-2].clone() } else { op[..op.len()-3].clone() }
     summarize(name, stats)?
+}
+
+test "criteria distinguish empty strings, blanks, error codes and text numbers on either axis" {
+    let s = Sheet.new()
+    s.set("A1","7")?
+    s.set("A2","'7")?
+    s.set("A3","=\"\"")?
+    s.set("A4","=NA()")?
+    s.set("A5","'#N/A")?
+    s.set("A6","=FALSE()")?
+    assert s.eval("=COUNTIF(A1:A7,7)")=="2"
+    assert s.eval("=COUNTIF(A1:A7,\"<>7\")")=="6"
+    assert s.eval("=COUNTIF(A1:A7,\"\")")=="2"
+    assert s.eval("=COUNTIF(A1:A7,\"=\")")=="1"
+    assert s.eval("=COUNTIF(A1:A7,\"<>\")")=="6"
+    assert s.eval("=COUNTIF(A1:A7,CONCAT(\">\",A7))")=="0"
+    assert s.eval("=COUNTIF(A1:A7,\"#N/A\")")=="1"
+    assert s.eval("=COUNTIF(A1:A7,NA())")=="1"
+    assert s.eval("=COUNTIFS(A:A,\"<>7\",A:A,\"<>FALSE\")")=="1048574"
+    assert s.eval("=COUNTIFS(1:1,\"<>7\")")=="16383"
+    assert s.eval("=COUNTIF(A:A,\"<>\")")=="6"
+    assert s.eval("=COUNTIF(A:A,\"<>#N/A\")")=="1048575"
 }

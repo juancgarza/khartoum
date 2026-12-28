@@ -16,8 +16,12 @@ async function withVault(fn,credentials,demo=false){
   const env={...process.env,VAULT_DIR:dir};
   delete env.VAULT_ACCESS_KEY;delete env.VAULT_SECRET_KEY;
   if(credentials)Object.assign(env,{VAULT_ACCESS_KEY:credentials.id,VAULT_SECRET_KEY:credentials.secret});
-  const server=process.env.VAULT_BIN
-    ?spawn(path.resolve(process.env.VAULT_BIN),[String(port),'--app',path.resolve(root,process.env.REACT_SITE?'khartoum/web/dist/index.html':'khartoum/Khartoum.html'),...(demo?['--demo',path.resolve(root,'khartoum/examples')]:[])],{env,cwd:dir})
+  const app=path.resolve(__dirname,process.env.KH_TEST_HTML||(process.env.REACT_SITE?'dist/index.html':'../Khartoum.html'));
+  // launch.sh always picks its own built app. Keep a candidate passed by
+  // KH_TEST_HTML in scope when the test switches to a connected worksheet.
+  const binary=process.env.VAULT_BIN||(process.env.KH_TEST_HTML&&path.resolve(root,'vault/vault'));
+  const server=binary
+    ?spawn(path.resolve(binary),[String(port),'--app',app,...(demo?['--demo',path.resolve(root,'khartoum/examples')]:[])],{env,cwd:dir})
     :spawn(path.resolve(root,'launch.sh'),[...(process.env.REACT_SITE?['--react']:[]),...(demo?['--demo']:[]),String(port)],{env,cwd:dir});
   const done=once(server,'exit');
   try{

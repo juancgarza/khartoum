@@ -61,11 +61,25 @@ For a Git-based deployment, choose the folder containing this package as the pro
 
 Every visitor gets a separate workbook in their browser. F1 opens the command palette. Try `D2` and enter `2500` to recalculate the sample budget. The formulas, charts, macros, Excel import and export, and embedded SQL run locally. Autosaves are per browser and origin. Sites under the same origin can share browser storage, including across different paths. Download a workbook before switching devices or changing domains. Use **Export → Portable workbook (.html)** to send an editable snapshot. It includes the standalone controls and engine.
 
+### Exercise a new build
+
+1. In the workbook menu choose **Example gallery…**. The preview calculates from the selected workbook. Open **Steeplechase**, then **Data → Solver… → Solve**. Expect an allocation of 145, 110 and 35 seats. Applying it raises the additional margin to $13,330.
+2. Try **Box Office**. Set the guest count to six and check the $421.20 price. Open **Prices** to check the chart, then return to **Ticket** and open **Print / PDF…**.
+3. Choose **Export → Excel compatibility… → Test XLSX**. Inspect the results and the workbook features table, then download the tested file. Reopen it and check the controls again.
+
+Khartoum runs the Blood evaluator and Solver locally. Native Excel files use the worksheet's own OOXML code. Older binary workbooks and OpenDocument files use a separate local conversion worker containing a modified SheetJS CE 0.20.3 reader. The installation downloads its pinned tarball from `cdn.sheetjs.com`. Hosted workbooks do not download it at runtime. Excel VBA, ActiveX execution and server-side collaboration are unavailable. Imported formulas that refer to external data may need local sources. The Cloudflare static policy restricts remote requests.
+
 ## Connected mode in the full Linux package
 
 From the folder containing `launch.sh` run `./launch.sh --react --demo` for the seeded demo, or `./launch.sh --react` for a separate regular store. Open the URL printed by Vault. The Linux package supplies the compiled site, the Blood server and sample data. Frontend updates take effect on reload after `npm run build`.
 
 Keep Vault on loopback on a trusted machine. The SQL database, Redis, catalog and HTTP key store have no account authentication. Optional signing covers only S3. Do not expose Vault through a public port or proxy. Static hosting does not connect visitors to your machine or provide shared editing.
+
+## Worksheet tool sessions
+
+Under **Review → Tool session…** choose **Start local session**. Enter `/overview` or `/read_range Expenses!D2:D10` and choose **Replay**. Commands run in the same Blood engine as the worksheet.
+
+On compatible browsers, optional [WebMCP](https://developer.chrome.com/docs/ai/webmcp) access exposes only the tools you select. Browser access is off until you choose **Allow requests** in a session. Each result waits for review. The agent may send approved results to its provider. Local commands remain available without WebMCP.
 
 ## Development
 
@@ -75,4 +89,4 @@ In the full checkout, `npm run test:numeric` compares compiled and general calcu
 
 React owns the workspace bar, command palette and worksheet tabs in `react/main.jsx`. The grid, calculations, macros and database workers use the same program as the offline workbook. `pack.cjs` assembles that program. `vite.config.mjs` embeds the production React module and license notices. React component changes use Vite during development. Classic worksheet source changes trigger a page reload.
 
-Install Chromium with `npx --no-install playwright-core install chromium` or set `CHROME` to a Chromium executable. Run `npm run build` then `npm run test:site` to exercise root and nested paths, a phone layout, autosave, the command palette, embedded SQL, standalone exports and the development server. In the full repository, `REACT_SITE=1 node suite.cjs demo workspace macros` also exercises the local service with React.
+Install Chromium with `npx --no-install playwright-core install chromium` or set `CHROME` to a Chromium executable. Run `npm run build` then `npm run test:site` to exercise root and nested paths, a phone layout, autosave, the command palette, embedded SQL, standalone exports and the development server. In the full repository, `REACT_SITE=1 node suite.cjs demo workspace macros guide playbill box-office` also exercises the local service with React.

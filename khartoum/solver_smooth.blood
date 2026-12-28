@@ -1,0 +1,166 @@
+namespace khartoum
+
+// Sequential quadratic programming for continuous, smooth worksheets.
+// Each start has its own curvature model. Formula reads and quadratic
+// work share one budget. Only fully rechecked feasible candidates leave
+// this file. A local solution makes no global optimality claim.
+priv fn smooth_start(dom: SmoothDomain,original: Vec<f64>,index: u64) -> Vec<f64> {
+    let x = original.clone()
+    for j in 0..x.len() {
+        let lo = dom.lower[j]
+        let hi = dom.upper[j]
+        let base = smooth_clip(dom,j,x[j])
+        if index==0 {
+            x[j] = base
+            continue
+        }
+        // Reproducible interior points, including when just one of the
+        // two bounds is present. The first additional point is central.
+        let q = if index==1 { 0.5 } else { ((index*6151+j*4013+index*j*2953)%9973+1).to_f64()/9975.0 }
+        let size = dom.scale[j]
+        if lo> -1e55 && hi<1e55 { x[j] = lo+q*(hi-lo) }
+        else if lo> -1e55 { x[j] = lo+size*q/(1.0-q) }
+        else if hi<1e55 { x[j] = hi-size*q/(1.0-q) }
+        else { x[j] = if index==1 { 0.0 } else { base+(2.0*q-1.0)*size*4.0 } }
+    }
+    x
+}
+
+// A stationary starting point can be a saddle, or have a zero Jacobian
+// despite an unsatisfied constraint. Try bounded nearby probes before
+// declaring convergence or reporting that a feasible step was not found.
+priv fn smooth_probe(mut sheet: Sheet,req: SolverRequest,dom: SmoothDomain,current: SmoothTrial,penalty: f64,mut work: LinearWork) -> SmoothTrial fails { Fault } {
+    let n = current.x.len()
+    let best = SmoothTrial {}
+    let gain: f64 = 2e-11
+    let count = if n<=8 { 2*n+4 } else { 8 }
+    for i in 0..count {
+        let d = zeros(n)
+        let sign = if i%2==0 { 1.0 } else { -1.0 }
+        if i>=4 && n<=8 { d[(i-4)/2] = sign }
+        else {
+            for j in 0..n { d[j] = if i<2 || (j*7+i/2*5)%11<5 { sign } else { -sign } }
+        }
+        let trial = smooth_move(mut sheet,req,dom,current.x,d,0.02,mut work)?
+        let improvement = smooth_improvement(dom,current.values,trial.values,req.goal,penalty)
+        if improvement>gain {
+            best = move trial
+            gain = improvement
+        }
+    }
+    best
+}
+
+priv fn smooth_repeat(mut sheet: Sheet,req: SolverRequest,point: SmoothTrial,mut work: LinearWork) fails { Fault } {
+    let confirm = smooth_sample(mut sheet,req,point.x,mut work)?
+    for i in 0..confirm.len() {
+        if std.f64.abs(confirm[i]-point.values[i])>1e-11*std.f64.max(1.0,std.f64.abs(confirm[i])) {
+            fail Fault {code:"The Solver model changes between identical trials. Remove volatile formulas."}
+        }
+    }
+}
+
+priv fn smooth_round(mut sheet: Sheet,req: SolverRequest,limits: SmoothDomain,start: Vec<f64>,mut work: LinearWork) -> SmoothTrial fails { Fault } {
+    let dom = limits.clone()
+    let n = start.len()
+    let current = SmoothTrial {x:start.clone(),values:smooth_sample(mut sheet,req,start,mut work)?}
+    smooth_repeat(mut sheet,req,current,mut work)?
+    let initial = smooth_jacobian(mut sheet,req,dom,current.x,current.values,mut work)?
+    dom.slope_floor = smooth_calibrate(mut sheet,req,dom,start,current.values[0],initial,mut work)?
+    let model = smooth_model(mut dom,current.x,current.values,initial,req.goal)
+    let hessian = smooth_identity(n)
+    let penalty: f64 = 10.0
+    let radius: f64 = 1.0
+    let retries: u64 = 0
+    let probes: u64 = 0
+    let m = dom.indices.len()
+    for _ in 0..req.iterations {
+        work.nodes += 1
+        let feasible = smooth_feasible(req,current.values)
+        if feasible && req.direction==3 { return current }
+        let rows = smooth_limits(model,dom,current.x,radius)
+        let step = try { smooth_qp(hessian,model.gradient,rows,m,penalty,mut work)? } catch {
+            Fault { .. } => {
+                hessian = smooth_identity(n)
+                smooth_qp(hessian,model.gradient,rows,m,penalty,mut work)?
+            }
+        }
+        let norm = smooth_size(step.p)
+        let tol = if req.forward { 2e-6 } else { 1e-7 }
+        let done = feasible && norm<=1e-6 && smooth_stationary(dom,current.x,model,step.multipliers,tol)
+        let violation = smooth_violation(dom,current.values,req.goal)
+        let remaining = smooth_prediction(step.p,model)
+        let change = penalty*(violation-remaining)-smooth_inner(model.gradient,step.p)
+        let next = SmoothTrial {}
+        let restart = false
+        if done || norm<1e-12 || (remaining>=violation && change<1e-16) {
+            if probes<3 && (!feasible || probes==0) {
+                probes += 1
+                next = smooth_probe(mut sheet,req,dom,current,penalty,mut work)?
+                restart = !next.values.is_empty()
+            }
+            if done && !restart { return current }
+        }
+        if !restart && norm>1e-13 {
+            next = smooth_search(mut sheet,req,dom,current,model,hessian,rows,step.p,change,penalty,mut work)?
+        }
+        if next.values.is_empty() || (!restart && smooth_size(next.delta)<1e-13) {
+            if feasible && smooth_stationary(dom,current.x,model,step.multipliers,tol*50.0) { return current }
+            retries += 1
+            if retries>=8 {
+                if !feasible { fail Fault {code:"No feasible solution found from this starting point. Check the constraints or try more starts."} }
+                fail Fault {code:"Nonlinear Solver stalled. Try another starting point or check for nonsmooth formulas."}
+            }
+            if !feasible && penalty<1e7 { penalty *= 10.0 }
+            else { radius *= 0.25 }
+            hessian = smooth_identity(n)
+            continue
+        }
+        if smooth_feasible(req,next.values) && req.direction==3 { return next }
+        if !feasible && smooth_violation(dom,next.values,req.goal)>0.8*violation && remaining>=0.9*violation && penalty<1e7 {
+            penalty *= 5.0
+        }
+        if next.alpha>=0.9 && norm>0.8*radius { radius = std.f64.min(1e8,radius*2.0) }
+        if next.alpha<0.2 { radius = std.f64.max(radius*0.5,1e-3) }
+        let jac = smooth_jacobian(mut sheet,req,dom,next.x,next.values,mut work)?
+        let fresh = smooth_model(mut dom,next.x,next.values,jac,req.goal)
+        hessian = if restart { smooth_identity(n) } else {
+            smooth_curvature(hessian,next.delta,model,fresh,step.multipliers)
+        }
+        retries = 0
+        model = move fresh
+        current = move next
+    }
+    fail Fault {code:"Nonlinear Solver reached the iteration limit. Check bounds or try another starting point."}
+}
+
+priv fn optimize_smooth(mut sheet: Sheet,req: SolverRequest,start: Vec<f64>) -> OptimizedCells fails { Fault } {
+    let dom = smooth_domain(sheet,req,start)?
+    let work = LinearWork {}
+    sheet.solver_memo = true
+    sheet.solver_constants = Map.new()
+    let best = SmoothTrial {}
+    let reason = Fault {code:"Nonlinear Solver did not find a feasible solution."}
+    for i in 0..req.starts {
+        if work.pivots>=29980 || sheet.trial_reads>3999000 { break }
+        let seed = smooth_start(dom,start,i)
+        let candidate = try { smooth_round(mut sheet,req,dom,seed,mut work)? } catch {
+            Fault {code} => {
+                reason = Fault {code:move code}
+                continue
+            }
+        }
+        if !smooth_feasible(req,candidate.values) { continue }
+        if best.values.is_empty() || dom.cost*(candidate.values[0]-best.values[0])<0.0 { best = move candidate }
+        if req.direction==3 { break }
+    }
+    // Check the accepted point from the original worksheet, with every
+    // constant and every constraint recalculated from scratch.
+    sheet.solver_memo = false
+    sheet.solver_constants = Map.new()
+    if best.values.is_empty() { fail reason }
+    smooth_repeat(mut sheet,req,best,mut work)?
+    let v = best.values[0]
+    let solution = LinearPoint {feasible:true,x:best.x.clone(),value:v}
+    OptimizedCells {point:move solution,value:v,work:move work}
+}

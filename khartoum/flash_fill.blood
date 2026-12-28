@@ -1,0 +1,222 @@
+namespace khartoum
+
+@derive(std.Json)
+priv struct FillInput {
+    width: u64, cells: Vec<str>, answers: Vec<str>,
+}
+@derive(std.Json)
+priv struct FillResult {
+    parts: Vec<FillPart> = [], values: Vec<str> = [],
+}
+priv struct FillPath {
+    cost: u64 = 0, ends: Vec<u64> = [], path: Vec<u64> = [],
+}
+priv struct FillLevel { paths: Vec<FillPath> = [] }
+
+priv fn fill_same(a: Vec<u64>,b: Vec<u64>) -> bool {
+    for i in 0..a.len() { if a[i]!=b[i] { return false } }
+    true
+}
+
+priv fn fill_keep(mut level: FillLevel,option: u64,ends: Vec<u64>,prior: FillPath,cost: u64) {
+    let place = level.paths.len()
+    let worst: u64 = 0
+    for i in 0..level.paths.len() {
+        if fill_same(level.paths[i].ends,ends) {
+            if level.paths[i].cost<=cost { return }
+            place = i
+            break
+        }
+        if level.paths[i].cost>level.paths[worst].cost { worst = i }
+    }
+    // Bound highly ambiguous data such as many repeated single digits.
+    if place>=32 {
+        if level.paths[worst].cost<=cost { return }
+        place = worst
+    }
+    let next = FillPath { cost,ends:ends.clone(),path:prior.path.clone() }
+    next.path.push(option)
+    if place==level.paths.len() { level.paths.push(move next) }
+    else { level.paths[place] = move next }
+}
+
+priv fn fill_constant(mut pool: FillPool,answers: Vec<str>,text: str,cost: u64) {
+    let words: Vec<str> = []
+    for answer in answers {
+        if !answer.contains(text) { return }
+        words.push(text.clone())
+    }
+    pool.options.push(FillChoice { part:FillPart { kind:"literal",text:text.clone() },cost,words:move words })
+}
+
+priv fn fill_literals(mut pool: FillPool,answers: Vec<str>) {
+    let seen: Set<u64> = Set.new()
+    // Keep a shared word or domain intact in preference to extracting an
+    // accidental matching initial from the middle of that word.
+    let source = fill_parse(answers[0])
+    for span in source.letters {
+        let word = source.input[span.start..span.end].clone()
+        if chars_count(word)>1 { fill_constant(mut pool,answers,word,16+2*chars_count(word)) }
+    }
+    if (try answers[0].find("@")) is .Ok(start) {
+        let tail = answers[0][start..].clone()
+        if tail.contains(".") && !tail.contains(" ") { fill_constant(mut pool,answers,tail,6) }
+    }
+    for ch in answers[0].chars() {
+        let n = ch.to_u64()
+        if seen.contains(n) { continue }
+        let _ = seen.insert(n)
+        let token = std.text.from_scalar(ch)
+        let cost: u64 = if fill_class(n)==0 { 2 } else { 15 }
+        fill_constant(mut pool,answers,token,cost)
+    }
+}
+
+// Shortest path over simultaneous prefixes of all example outputs. A single
+// piece advances each prefix by the length of its output for that row. This
+// admits variable-length names, codes and delimiters without assuming that
+// an entire destination column has the width of the first example.
+priv fn fill_paths(options: Vec<FillChoice>,answers: Vec<str>) -> Vec<FillPart> fails { Fault } {
+    let no_fit = Fault { code:"No consistent text pattern. Try different examples or select fewer columns." }
+    let first = answers[0].clone()
+    let levels: Vec<FillLevel> = []
+    for _ in 0..first.len()+1 { levels.push(FillLevel {}) }
+    let start = FillPath {}
+    let goal: Vec<u64> = []
+    for answer in answers {
+        start.ends.push(0)
+        goal.push(answer.len())
+    }
+    levels[0].paths.push(move start)
+    let work: u64 = 0
+    for pos in 0..first.len() {
+        if levels[pos].paths.is_empty() { continue }
+        let current = levels[pos].clone()
+        for k in 0..options.len() {
+            let word = options[k].words[0].clone()
+            if !first[pos..].starts_with(word) { continue }
+            let to = pos+word.len()
+            for path in current.paths {
+                work += answers.len()
+                if work>4000000 { fail Fault { code:"Try shorter or less repetitive examples." } }
+                let ends: Vec<u64> = [to]
+                for i in 1..answers.len() {
+                    let from = path.ends[i]
+                    if !answers[i][from..].starts_with(options[k].words[i]) { break }
+                    ends.push(from+options[k].words[i].len())
+                }
+                if ends.len()==answers.len() && (to!=first.len() || fill_same(ends,goal)) {
+                    fill_keep(mut levels[to],k,ends,path,path.cost+options[k].cost)
+                }
+            }
+        }
+    }
+    for best in levels[first.len()].paths {
+        if !fill_same(best.ends,goal) { continue }
+        let parts: Vec<FillPart> = []
+        let derived: u64 = 0
+        let data: u64 = 0
+        for id in best.path {
+            let p = options[id].part.clone()
+            if p.kind=="literal" {
+                if !parts.is_empty() && parts[parts.len()-1].kind=="literal" {
+                    let last = parts.len()-1
+                    parts[last].text.push(p.text)
+                    continue
+                }
+            } else {
+                derived += chars_count(options[id].words[0])
+                data += 1
+            }
+            parts.push(move p)
+        }
+        if derived==0 || (derived==1 && chars_count(first)>5) || data>24 { fail no_fit }
+        return parts
+    }
+    fail no_fit
+}
+
+priv fn fill_train(input: FillInput) -> Vec<FillPart> fails { Fault } {
+    let answers: Vec<str> = []
+    let ids: Vec<u64> = []
+    for i in 0..input.answers.len() {
+        let text = input.answers[i].clone()
+        if !text.is_empty() {
+            if text.len()>512 || chars_count(text)>128 { fail Fault { code:"Use examples up to 128 characters." } }
+            if ids.len()<24 {
+                answers.push(move text)
+                ids.push(i)
+            }
+        }
+    }
+    if ids.is_empty() { fail Fault {code:"Enter an example in the destination column."} }
+    let pool = FillPool { seen:Map.new() }
+    for f in 0..input.width {
+        let rows: Vec<FillLesson> = []
+        for i in ids {
+            let source = fill_parse(input.cells[i*input.width+f])
+            rows.push(FillLesson { source:move source,answer:input.answers[i].clone() })
+        }
+        fill_choices(mut pool,rows,f)
+    }
+    fill_literals(mut pool,answers)
+    fill_paths(pool.options,answers)?
+}
+
+priv fn fill_result(input: FillInput,parts: Vec<FillPart>,row: u64) -> str {
+    let out = ""
+    let field = input.width
+    let s = FillSource {}
+    for p in parts {
+        if p.kind=="literal" {
+            out.push(p.text)
+            continue
+        }
+        if field!=p.field {
+            field = p.field
+            s = fill_parse(input.cells[row*input.width+field])
+        }
+        let value = fill_piece(s,p)
+        if value.is_empty() { return "" }
+        out.push(value)
+        if out.len()>32767 { return "" }
+    }
+    out
+}
+
+priv fn fill_by_example(input: FillInput) -> FillResult fails { Fault } {
+    let n = input.answers.len()
+    if input.width==0 || input.width>16 || n>50000 || n*input.width!=input.cells.len() || input.cells.len()>250000 {
+        fail Fault {code:"Select up to 16 source columns, 50,000 rows and 250,000 input cells."}
+    }
+    let bytes: u64 = 0
+    for text in input.cells {
+        bytes += text.len()
+        if text.len()>4096 || bytes>16777216 { fail Fault {code:"Use shorter text or fewer source cells."} }
+    }
+    let result = FillResult { parts:fill_train(input)? }
+    let size: u64 = 0
+    for i in 0..n {
+        let prediction = fill_result(input,result.parts,i)
+        if !input.answers[i].is_empty() && prediction!=input.answers[i] {
+            fail Fault {code:"Some examples disagree. Try a smaller range or more consistent examples."}
+        }
+        size += prediction.len()
+        if size>16777216 { fail Fault {code:"Reduce the range to keep the results below 16 MiB."} }
+        result.values.push(move prediction)
+    }
+    result
+}
+
+@export("flash_fill")
+pub fn flash_fill(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(input) ?? { return 0 }
+    let result = try {
+        let plan = std.json.decode<FillInput>(text) ?? { fail Fault { code:"Invalid Flash Fill input." } }
+        std.json.encode(fill_by_example(plan)?)
+    } catch { Fault { code } => "\x01$code" }
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i] = result.byte(i) }
+    }
+    result.len().to_u32()
+}

@@ -1,0 +1,39 @@
+namespace khartoum
+
+test "an empty overlap blocks the entire extent but leaves unrelated cells blank" {
+    let text="T\tProjection\nT\tFree\nZM16385\t16386\n0\t=SEQUENCE(3,2)\n4\t=ISBLANK(B2)\n5\t=COUNTBLANK(B2:C2)\n6\t=A1#\n17179869184\t=SEQUENCE(3,2)"
+    let result=calculate_book(text,0.0)?
+    assert result.contains("0\t16\t1\t1\t#SPILL!\n0\t27\t2\t3\t\n")
+    assert result.contains("4\t4\t1\t1\tTRUE\n")
+    assert result.contains("5\t1\t1\t1\t2\n")
+    assert result.contains("6\t16\t1\t1\t#SPILL!\n")
+    assert result.contains("17179869184\t1\t2\t3\t1\n")
+    assert result.contains("17179901953\t1\t0\t0\t6\n")
+}
+
+test "a merge at the origin or across the last cell blocks but a scalar formula remains legal" {
+    let result=calculate_book("T\tPlan\nZM98308\t98310\nZM0\t1\nZM16388\t16389\n0\t=SEQUENCE(2)\n16388\t=SUM(7,8)\n81923\t=SEQUENCE(2,2)",0.0)?
+    assert result.contains("0\t16\t1\t1\t#SPILL!")
+    assert result.contains("16388\t1\t1\t1\t15\n")
+    assert result.contains("81923\t16\t1\t1\t#SPILL!")
+}
+
+test "the interval index retains earlier long merges and respects columns, rows and tab boundaries" {
+    let s=Sheet.new()
+    s.tabs.push("A")
+    s.tabs.push("B")
+    merge_record(mut s,"ZM49155","49157")?
+    merge_record(mut s,"ZM1","147457")?
+    merge_record(mut s,"ZM17179869184","17179869186")?
+    merge_record(mut s,"ZM16395","16396")?
+    index_merges(mut s)
+    assert merge_obstructs(s,114688,131073)
+    assert !merge_obstructs(s,114690,131083)
+    assert merge_obstructs(s,49154,49155)
+    assert !merge_obstructs(s,49158,131080)
+    assert !merge_obstructs(s,163840,17179869183)
+    assert merge_obstructs(s,17179869186,17179869187)
+    assert (try merge_record(mut s,"ZM3","3")).is_err()
+    assert (try merge_record(mut s,"ZM8","16386")).is_err()
+    assert (try merge_record(mut s,"ZM2","17179869186")).is_err()
+}

@@ -1,0 +1,98 @@
+namespace khartoum
+
+// Bit i chooses the newer value of input i. For each bit mask the host
+// recalculates the earlier and current file with the same choice of values.
+// Only stable, finite, numeric outcomes may enter the calculation.
+@derive(std.Json)
+priv struct ChangeTrials {
+    inputs: u64,
+    earlier: Vec<str>,
+    current: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct InputEffect {
+    effect: str,
+    low: str,
+    high: str,
+    alone: str,
+    reverted: str,
+}
+
+@derive(std.Json)
+priv struct ChangeExplanation {
+    orders: u64,
+    difference: str,
+    residual: str,
+    effects: Vec<InputEffect>,
+}
+
+priv fn change_amount(x: f64) -> str fails { Fault } {
+    if !std.f64.is_finite(x) { fail Fault {code:"The result is too large to compare."} }
+    display(number(x))
+}
+
+priv fn change_explanation(q: ChangeTrials) -> ChangeExplanation fails { Fault } {
+    if q.inputs<1 || q.inputs>5 { fail Fault {code:"Choose one to five changed inputs."} }
+    let total=1u64<<q.inputs
+    if q.earlier.len()!=total || q.current.len()!=total {
+        fail Fault {code:"Every combination must be calculated in both workbooks."}
+    }
+    let values: Vec<f64>=[]
+    for j in 0..total {
+        let v=rounding_number(q.earlier[j])?
+        if v!=rounding_number(q.current[j])? {
+            fail Fault {code:"The workbooks disagree with identical inputs."}
+        }
+        values.push(v)
+    }
+    let delta=values[total-1]-values[0]
+    let effects: Vec<InputEffect>=[]
+    let allocated=StableSum {}
+    let factorial=[1u64,1,2,6,24,120]
+    let orders=factorial[q.inputs]
+    for i in 0..q.inputs {
+        let bit=1u64<<i
+        let sum=StableSum {}
+        let low=values[bit]-values[0]
+        let high=low
+        for mask in 0..total {
+            if (mask&bit)!=0 { continue }
+            let k: u64=0
+            let rest=mask
+            while rest!=0 { k+=rest%2; rest/=2 }
+            // Of the n! possible orders, exactly k!(n-1-k)! put just
+            // these k inputs ahead of i. This is the Shapley value.
+            let count=factorial[k]*factorial[q.inputs-k-1]
+            let diff=values[mask+bit]-values[mask]
+            low=std.f64.min(low,diff)
+            high=std.f64.max(high,diff)
+            add_term(mut sum,diff*count.to_f64())
+        }
+        let effect=sum_result(sum)/orders.to_f64()
+        add_term(mut allocated,effect)
+        effects.push(InputEffect {
+            effect:change_amount(effect)?,low:change_amount(low)?,high:change_amount(high)?,
+            alone:change_amount(values[bit]-values[0])?,reverted:change_amount(values[total-1-bit])?,
+        })
+    }
+    let residual=delta-sum_result(allocated)
+    if !std.f64.is_finite(residual) || std.f64.abs(residual)>1e-12*std.f64.max(1.0,std.f64.abs(delta)) {
+        fail Fault {code:"The contributions do not add up at worksheet precision."}
+    }
+    ChangeExplanation {orders,difference:change_amount(delta)?,residual:change_amount(residual)?,effects}
+}
+
+@export("explain_change")
+pub fn explain_change(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    if input.len()>8192 { return 0 }
+    let text=std.text.from_utf8_slice(input) ?? {return 0}
+    let result=try {
+        let request=std.json.decode<ChangeTrials>(text) ?? {fail Fault {code:"Expected paired calculations."}}
+        std.json.encode(change_explanation(request)?)
+    } catch {Fault {code} => "\x01$code"}
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

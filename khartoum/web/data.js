@@ -8,6 +8,9 @@ function safeArea(l,t,r,d,limit=blockLimit){
   if((d-t+1)*(r-l+1)>limit)throw Error('Select at most '+limit.toLocaleString('en-US')+' cells for this operation.');
 }
 function put(s,x,y,v){
+  if(s.runs&&s.rows[y]?.[x]!==v)delete s.runs[ref(x,y)];
+  if(s.pictures&&s.rows[y]?.[x]!=null&&s.rows[y][x]!==v)delete s.pictures[ref(x,y)];
+  if(s.readings&&s.rows[y]?.[x]!=null&&s.rows[y][x]!==v)delete s.readings[ref(x,y)];
   if(v===''){
     const row=s.rows[y];
     if(!row)return;
@@ -42,6 +45,10 @@ function getExtent(s){
   const size={x:0,y:0,spills:[],arrayCandidates:[],multiline:[]};
   const rows=Object.keys(s.rows),i=book.sheets.indexOf(s);
   size.y=Number(rows.at(-1)||0);
+  for(const g of s.sparklines||[])for(const {address} of g.series){
+    const [x,y]=position(address);size.x=Math.max(size.x,x);size.y=Math.max(size.y,y);
+  }
+  for(const {range:[,,x,y]} of s.tables||[]){size.x=Math.max(size.x,x);size.y=Math.max(size.y,y)}
   for(const row of rows){
     const y=Number(row),cells=s.rows[y];
     if(!cells)continue;
@@ -50,7 +57,7 @@ function getExtent(s){
       // Only formula cells can anchor a dynamic result.
       const text=cells[x];if(text?.includes("\n"))size.multiline.push([Number(x),y]);
       if(!/^[=+@]/.test(text??''))continue;
-      if(!/[A-Za-z_][\w.]*\s*\(|[:{#]|^[=+]\s*[A-Za-z_]+$/.test(text))continue;
+      if(!s.arrayTargets?.[ref(Number(x),y)]&&!/[A-Za-z_][\w.]*\s*\(|[:{#\[]|\.[\p{L}_]|^[=+]\s*[A-Za-z_]+$/u.test(text))continue;
       size.arrayCandidates.push([Number(x),y]);
       const array=model.getCellArrayStructure(i,y+1,Number(x)+1);
       const shape=array.DynamicAnchor||array.ArrayAnchor;
@@ -88,36 +95,14 @@ function* calculated(s=current()){
     }
   }
 }
-function selectionStats(){
-  const [l,t,r,d]=rect();
-  if(l===r&&t===d)return '';
-  let count=0,n=0,sum=0;
-  function add(x,y,v){
-    if(!v || gridState.y?.hidden(y) || gridState.x?.hidden(x))return;
-    count++;
-    const numericValue=numberAt(x,y,v);
-    if(numericValue!==null){sum+=numericValue;n++}
-  }
-  if((r-l+1)*(d-t+1)<=8192){
-    for(let y=t;y<=d;y++)for(let x=l;x<=r;x++)add(x,y,valueAt(x,y));
-  }else{
-    for(const y of dataRows()){
-      if(y<t||y>d)continue;
-      for(const c of model.getColumnsWithData(book.index,y+1)){
-        if(c>l&&c<=r+1)add(c-1,y,valueAt(c-1,y));
-      }
-    }
-  }
-  if(!count)return '';
-  const fmt=n=>n.toLocaleString('en-US',{maximumFractionDigits:6});
-  return n?'Average: '+fmt(sum/n)+'   Count: '+count+'   Sum: '+fmt(sum):'Count: '+count;
-}
 function numberAt(x,y,v=valueAt(x,y),index=book.index){
-  if(v===''||model.getCellType(index,y+1,x+1)!==1)return null;
+  if(model.getCellType(index,y+1,x+1)!==1)return null;
   return Number(model.getCell(index,y+1,x+1).text);
 }
 function resetValues(full=true,delta=null){
-  values=[];
+  if(full){rememberCalculation();traceIndex=null;clearArrows()}
+  resetSparks();values=[];
+  if(full)validationMarkers=new WeakMap();
   if(full){
     const src=current(),size=extents.get(src);
     extents=new WeakMap();cachedRows=new WeakMap();
@@ -135,8 +120,8 @@ function resetValues(full=true,delta=null){
     }
   }
 }
-function calculateWorkbook(){
-  model=freshModel();
+function calculateWorkbook(now=null,replay=null){
+  model=freshModel(pendingEdits?.length?{prev:model,delta:pendingEdits}:null,now,replay);
   resetValues();
 }
 function applyInputDelta(index,delta,reverse){
@@ -148,7 +133,7 @@ function applyInputDelta(index,delta,reverse){
   }
   model.evaluateEdits(index,delta);
 }
-let pendingEdits=null;
+let pendingEdits=null,tableWrites=null;
 function set(x,y,v){
   if(x<0||y<0||x>=maxCols||y>=maxRows)throw Error('Outside the worksheet');
   const merge=mergeAt(x,y);if(merge&&(merge[0]!==x||merge[1]!==y)&&v!=='')throw Error('Cannot edit part of a merged cell.');
@@ -156,11 +141,22 @@ function set(x,y,v){
   clearOrValidate(x,y,next);
   const s=current(),prior=raw(x,y);
   if(prior===next)return;
+  requireWritable(s,x,y);
+  if(s.arrayTargets){
+    const key=ref(x,y),target=s.arrayTargets[key];
+    if(target?.[0])throw arrayIssue(targetAt(x,y));
+    const child=model.getCellArrayStructure(book.index,y+1,x+1).ArrayChild;
+    if(child&&s.arrayTargets[ref(child[1]-1,child[0]-1)]?.[0])throw arrayIssue(arrayAround(x,y));
+    if(target)delete s.arrayTargets[key];
+  }
+  if(s.whatIf?.length&&whatIfAt(x,y))throw Error('Edit the data table from Data → What-if analysis or convert it to cells first.');
+  if((s.pivot||s.pivotViews?.length)&&pivotAt(x,y))throw Error('Edit the PivotTable from Data or convert it to cells first.');
   if(pendingEdits){
     const type=model.getCellArrayStructure(book.index,y+1,x+1);
     if(type.DynamicChild||type.ArrayChild)throw Error('Edit the first cell of this array formula.');
     pendingEdits.push([x,y,prior,next]);
   }
+  if(tableWrites?.sheet===s)tableWrites.delta.push([x,y,prior,next]);
   put(s,x,y,next);
 }
 function remember(entry){
@@ -179,15 +175,25 @@ function remember(entry){
 function writeCells(fn){
   if(pendingEdits)return fn();
   const index=book.index,s=current(),delta=[];
+  // Header renames, growth and calculated columns can change multiple
+  // worksheets. Retain them as one structural undo record.
+  if(s.chartSheet||s.arrayTargets||s.tables?.length||s.pictures&&Object.keys(s.pictures).length||s.readings&&Object.keys(s.readings).length||s.runs&&Object.keys(s.runs).length){
+    pendingEdits=delta;
+    try{change(fn);recordEdits(delta)}finally{pendingEdits=null}
+    return;
+  }
+  const checks=validationWrites;
   pendingEdits=delta;
+  validationWrites=new Map();
   try{
     fn();
     if(!delta.length)return;
     applyInputDelta(index,delta,false);
+    validateWrites(validationWrites);
     const priorValues = values;
     resetValues(true,delta);
-    repaintEdits(priorValues);
-    remember({index,delta,at:{...a}});
+    repaintEdits(priorValues);finder?.schedule();navigationPane?.schedule();
+    remember({index,delta,at:{...a},areas:activeAreas(),block:activeBlock()});
     recordEdits(delta);
     updateUndo();save();
   }catch(e){
@@ -196,26 +202,47 @@ function writeCells(fn){
     }
     if(delta.length)compute();
     render();throw e;
-  }finally{pendingEdits=null}
+  }finally{pendingEdits=null;validationWrites=checks}
 }
 function updateUndo(){
   $('undo').disabled=!undo.length;$('redo').disabled=!redo.length;
+  for(const el of document.querySelectorAll('#chartStage .page-history'))el.disabled=$(el.title.toLowerCase()).disabled;
 }
-function change(fn,visualOnly=false){
-  const old=structuredClone(book),before={...a};
+// Structural undo records must restore the displayed manual results, too.
+// The flag is consumed by freshModel on rollback, undo or redo.
+function historySnapshot(snapshot){
+  if(model?.pendingCalculation?.size)snapshot.pendingResults=pendingResults();
+  return snapshot;
+}
+function change(fn,visualOnly=false,authorized=null,verify=null,now=null,replay=null){
+  const guard=protectionSnapshot();
+  const old=historySnapshot(cloneWithSnapshots(book)),before={...a},areas=activeAreas(),block=activeBlock(),previous=tableWrites;
+  const source=current(),checks=validationWrites;
+  validationWrites=new Map();
+  tableWrites=!visualOnly&&source?.tables?.length?{sheet:source,delta:[]}:null;
   try{
     fn();
-    if(!visualOnly)compute();
+    if(tableWrites?.delta.length&&current()===source)tableInputChanges(source,tableWrites.delta);
+    if(book.slicerCaches)pruneSlicers();
+    checkChartPages(book.sheets);
+    checkProtection(old,guard,authorized);
+    // A reviewed scenario and its commit use the same clock for volatile formulas.
+    if(!visualOnly||model.readsFormats)calculateWorkbook(now,replay);
+    validateWrites(validationWrites);
+    if(verify)verify();
     render();
-    remember({snapshot:old,at:before});updateUndo();
+    finder?.schedule();remember({snapshot:old,at:before,areas,block});updateUndo();
     save();
   }catch(e){
-    book=old;a=before;b={...a};compute();render();throw e;
-  }
+    book=old;a=before;b={...a};bindAreas(areas);bindBlock(block);
+    const failed=pendingEdits;
+    try{pendingEdits=null;compute();render()}finally{pendingEdits=failed}
+    throw e;
+  }finally{tableWrites=previous;validationWrites=checks}
 }
 function historyStep(from,to){
   const entry=from.at(-1);if(!entry)return;
-  const inverse=entry.snapshot?{snapshot:book,at:{...a}}:entry;
+  const inverse=entry.snapshot?{snapshot:historySnapshot(book),at:{...a},areas:activeAreas(),block:activeBlock()}:entry;
   if(entry.snapshot){
     book=entry.snapshot;compute();
   }else{
@@ -228,10 +255,12 @@ function historyStep(from,to){
     resetValues();
   }
   from.pop();to.push(inverse);
-  a={...entry.at};b={...a};render();revealCell(a.x,a.y);save();
+  a={...entry.at};b={...a};bindAreas(entry.areas);bindBlock(entry.block);render();finder?.schedule();revealCell(a.x,a.y);save();
 }
 function serializeBook(source=book){
-  const {_id,importWarnings,...fields}=source;
+  const {_id,importWarnings,importKind,...fields}=source;
+  if(fields.media)fields.media=livePictureAssets(source);
+  if(source===book&&model?.pendingCalculation?.size)fields.pendingResults=pendingResults();
   return JSON.stringify({...fields,version:2,sheets:source.sheets.map(s=>{
     const rows=Object.keys(s.rows);let footprint=0;
     for(const y of rows)footprint+=s.rows[y]?.length||0;
@@ -241,7 +270,7 @@ function serializeBook(source=book){
   })});
 }
 function decodeBook(input){
-  if(!input||!Array.isArray(input.sheets)||input.sheets.length>128)throw Error('Invalid workbook file.');
+  if(!input||!Array.isArray(input.sheets)||input.sheets.length>maxSheets)throw Error('Invalid workbook file.');
   delete input._id;
   if(input.version&&input.version>2)throw Error('This workbook requires a newer Khartoum version.');
   for(const s of input.sheets){

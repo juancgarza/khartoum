@@ -1,0 +1,116 @@
+namespace khartoum
+
+test "reconciliation keeps missing IDs apart and reports every unmatched record in source order" {
+    let left=ReconcileSource {frame:DataFrame {columns:["ID"],cells:["n7","s7","","s  ","sA","sA","b0","d7","e#REF!"]},keys:["ID"]}
+    let right=ReconcileSource {frame:DataFrame {columns:["Code"],cells:["s7","","sA","n7.00","t7","b0"]},keys:["Code"]}
+    let q=ReconcileRequest {left,right}
+    let result=reconcile(q)?
+    assert result.groups.len()==10
+    assert result.invalid_key==4 && result.duplicate==1
+    assert result.left_only==1 && result.right_only==1 && result.matched==3
+    assert result.groups[0].right[0]==4 && result.groups[1].right[0]==1
+    assert result.groups[2].status=="invalid_key" && result.groups[2].bad_key==1
+    assert result.groups[4].left.len()==2 && result.groups[4].right[0]==3
+    assert result.groups[8].bad_key==1 && result.groups[8].right[0]==2
+    q.duplicates="group"
+    let grouped=reconcile(q)?
+    assert grouped.matched==4 && grouped.duplicate==0 && grouped.repeated==1
+}
+
+test "reconciliation handles composite keys, case, canonical accents and outer spaces explicitly" {
+    let left=ReconcileSource {frame:DataFrame {columns:["Branch","ID"],cells:[
+        "sab","sc","sa","sbc","sAB","sCD","sÉ","sM","s C ","sn","sbad","e#N/A"
+    ]},keys:["Branch","ID"]}
+    let right=ReconcileSource {frame:DataFrame {columns:["Ref","Desk"],cells:[
+        "sbc","sa","sCD","sab","sm","sé","sn","sC","sc","sab"
+    ]},keys:["Desk","Ref"]}
+    let q=ReconcileRequest {left,right}
+    let r=reconcile(q)?
+    assert r.matched==2 && r.groups[0].right[0]==5 && r.groups[1].right[0]==1
+    assert r.groups[5].status=="invalid_key" && r.groups[5].bad_key==2
+    q.text="fold"
+    assert reconcile(q)?.matched==4
+    q.text="clean"
+    assert reconcile(q)?.matched==5
+}
+
+test "a split transaction needs explicit grouping and an invalid payment never silently becomes zero" {
+    let left=ReconcileSource {frame:DataFrame {columns:["Order","Price"],cells:[
+        "sA","n10","sB","n-5","sC","n4","sD","n0","sE","n8","sF","d10"
+    ]},keys:["Order"],amount:"Price"}
+    let right=ReconcileSource {frame:DataFrame {columns:["Paid","Reference"],cells:[
+        "n4","sA","n-4.99","sB","n6","sA","e#N/A","sC","s0","sD","","sE","n10","sF"
+    ]},keys:["Reference"],amount:"Paid"}
+    let q=ReconcileRequest {left,right,decimals:"2"}
+    let r=reconcile(q)?
+    assert r.invalid_amount==4 && r.duplicate==1 && r.difference==1 && r.matched==0
+    assert r.groups[0].right[0]==1 && r.groups[0].right[1]==3
+    assert r.groups[0].right_total=="n10" && r.groups[0].delta=="n0"
+    assert r.groups[1].delta=="n-0.01" && r.groups[2].bad_right[0]==4
+    assert r.groups[5].bad_left[0]==6 && r.groups[5].delta.is_empty()
+    q.duplicates="group"
+    q.tolerance="0.01"
+    let g=reconcile(q)?
+    assert g.matched==2 && g.repeated==1 && g.invalid_amount==4
+    q.tolerance="0.009"
+    assert reconcile(q)?.matched==1
+}
+
+test "reconciliation rounds each item before summation and compensates for cancellation when unrounded" {
+    let left=ReconcileSource {frame:DataFrame {columns:["ID","Amount"],cells:[
+        "sA","n1.005","sA","n-0.005","sB","n0.1","sB","n0.2","sC","n1e18","sC","n1","sC","n-1e18"
+    ]},keys:["ID"],amount:"Amount"}
+    let right=ReconcileSource {frame:DataFrame {columns:["ID","Amount"],cells:[
+        "sA","n1","sB","n0.3","sC","n1"
+    ]},keys:["ID"],amount:"Amount"}
+    let q=ReconcileRequest {left,right,duplicates:"group",decimals:"2"}
+    let r=reconcile(q)?
+    assert r.matched==2 && r.invalid_amount==1 && r.groups[2].bad_left[0]==5
+    q.decimals=""
+    q.tolerance="0.0000001"
+    let g=reconcile(q)?
+    assert g.matched==3 && g.groups[2].delta=="n0"
+}
+
+test "reconciliation validates key width, value types, precision and scope before returning results" {
+    let src=ReconcileSource {frame:DataFrame {columns:["ID","N"],cells:["sA","n1"]},keys:["ID"]}
+    let q=ReconcileRequest {left:src.clone(),right:src.clone()}
+    q.left.keys=[]
+    assert (try reconcile(q)) is .Err(_)
+    q.left.keys=["N","N"]
+    q.right.keys=["ID","N"]
+    assert (try reconcile(q)) is .Err(_)
+    q.left.keys=["ID"]
+    assert (try reconcile(q)) is .Err(_)
+    q.right=src.clone()
+    q.decimals="2"
+    assert (try reconcile(q)) is .Err(_)
+    q.left.amount="N"
+    assert (try reconcile(q)) is .Err(_)
+    q.right.amount="ID"
+    assert (try reconcile(q)) is .Err(_)
+    q.right.amount="N"
+    q.decimals="7"
+    assert (try reconcile(q)) is .Err(_)
+    q.decimals="0"
+    q.tolerance="-1"
+    assert (try reconcile(q)) is .Err(_)
+    q.tolerance=""
+    q.text="normal"
+    assert (try reconcile(q)) is .Err(_)
+    q.text="exact"
+    q.duplicates="first"
+    assert (try reconcile(q)) is .Err(_)
+}
+
+test "record all the invalid amounts in a group before withholding its total" {
+    let src=ReconcileSource {frame:DataFrame {columns:["Key","Due"],cells:[
+        "sA","", "sA","n12", "sA","s12", "sA","e#VALUE!"
+    ]},keys:["Key"],amount:"Due"}
+    let q=ReconcileRequest {left:src.clone(),right:src.clone(),duplicates:"group"}
+    let report=reconcile(q)?
+    assert report.groups.len()==1 && report.invalid_amount==1
+    assert report.groups[0].bad_left.len()==3 && report.groups[0].bad_right.len()==3
+    assert report.groups[0].bad_right[0]==1 && report.groups[0].bad_right[1]==3 && report.groups[0].bad_right[2]==4
+    assert report.groups[0].left_total=="" && report.groups[0].right_total==""
+}

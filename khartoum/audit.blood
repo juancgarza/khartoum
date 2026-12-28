@@ -1,0 +1,152 @@
+namespace khartoum
+
+// This transcript is opt-in and belongs to a single cell. Calls, operators,
+// and local names run with their original bindings, clock and random stream.
+// An untaken IF branch is never visited to manufacture a step.
+priv struct FormulaAudit {
+    owner: u64 = BAND_BASE,
+    graph: bool = false,
+    detail: bool = false,
+    events: u64 = 0,
+    lines: str = "",
+    steps: u64 = 0,
+    clipped: bool = false,
+}
+
+priv fn recording_steps(s: Sheet) -> bool {
+    s.audit.owner!=BAND_BASE && s.active==s.audit.owner && !s.trial && !s.audit.clipped
+}
+
+priv fn audit_reference(s: Sheet,fragment: str) -> u64 {
+    if fragment.len()>256 || fragment.contains("(") || fragment.contains("\"") { return BAND_BASE }
+    if (try tab_region(s,fragment)) is .Ok(area) {
+        if area.size()==1 { return area.key(0) }
+    }
+    BAND_BASE
+}
+
+priv fn audit_scalar(mut line: str,v: Value,w: u64,h: u64) {
+    let tag: u64 = if !v.error.is_empty() { 16 } else if v.logical { 4 } else if v.string || v.entity { 2 } else if blank(v) { 0 } else { 1 }
+    line.push("0\t$tag\t$w\t$h\t")
+    line.push(pack_field(display(v)))
+    line.push("\n")
+}
+
+priv fn record_step(mut s: Sheet,fragment: str,depth: u64,result: Value,last: bool) {
+    if !last && (s.audit.steps>=512 || s.audit.lines.len()>2097152) {
+        s.audit.clipped = true
+        return
+    }
+    let tag: u64 = if last { 28 } else { 27 }
+    let target = if last { BAND_BASE } else { audit_reference(s,fragment) }
+    let line = "${s.audit.owner}\t$tag\t$depth\t$target\t"
+    line.push(pack_field(fragment))
+    line.push("\n")
+    if result.matrix==0 { audit_scalar(mut line,result,1,1) }
+    else {
+        let i = result.matrix-1
+        let width = s.arrays[i].width
+        let height = s.arrays[i].height
+        for j in 0..std.num.min(width*height,9) {
+            audit_scalar(mut line,matrix_item(s,i,j),width,height)
+            if line.len()>262144 { break }
+        }
+    }
+    s.audit.steps += 1
+    s.audit.lines.push(line)
+}
+
+// The optional detailed transcript describes the operations the evaluator
+// actually performed. Do not re-evaluate expressions to guess branch choices.
+priv fn audit_event(mut s: Sheet,kind: u64,a: u64,b: u64,text: str) {
+    if s.audit.clipped { return }
+    if s.audit.events>=1024 || s.audit.lines.len()>2097152 {
+        s.audit.clipped = true
+        return
+    }
+    s.audit.events += 1
+    s.audit.lines.push("${s.audit.owner}\t$kind\t$a\t$b\t")
+    s.audit.lines.push(pack_field(text))
+    s.audit.lines.push("\n")
+}
+
+priv fn audit_operator(mut s: Sheet,left: str,op: str,depth: u64) {
+    if !s.audit.detail { return }
+    audit_event(mut s,30,chars_count(left.trim()),depth,op)
+}
+
+priv fn audit_choice(mut s: Sheet,op: str,condition: str,depth: u64,position: u64) {
+    if !s.audit.detail || !recording_steps(s) { return }
+    let selection: Vec<str> = [op.clone(),condition.clone()]
+    audit_event(mut s,31,depth,position,std.json.encode(selection))
+}
+
+// This second parse only separates the completed call's arguments. It uses
+// the same quoting, arrays and structured-reference grammar as evaluation.
+priv fn audit_call(mut s: Sheet,text: str,depth: u64) {
+    if !s.audit.detail || !text.ends_with(")") { return }
+    let at: u64 = 0
+    let name = word(text,mut at)
+    if name.is_empty() || !take(text,mut at,40) { return }
+    if (try arguments(text,mut at)) is .Ok(args) {
+        if at!=text.len() { return }
+        let parts: Vec<str> = [name]
+        for item in args { parts.push(item.clone()) }
+        audit_event(mut s,32,depth,args.len(),std.json.encode(parts))
+    }
+}
+
+priv fn audit_results(mut s: Sheet) -> str fails { Fault } {
+    if s.audit.graph {
+        let out = ""
+        for edge in s.edges {
+            out.push("${edge.owner}\t20\t${edge.first}\t${edge.last}\t\n")
+        }
+        if s.audit.clipped { out.push("0\t29\t0\t0\t\n") }
+        return out
+    }
+    let id = s.audit.owner
+    let source = s.cells.get(id) ?? ""
+    if !source.starts_with("=") { fail Fault { code: "Select a formula to evaluate." } }
+    let v = evaluate(mut s,id,0)
+    if s.audit.clipped { s.audit.lines.push("0\t29\t0\t0\t\n") }
+    record_step(mut s,source[1..],0,v,true)
+    if s.audit.detail && !s.edges.is_empty() {
+        let out = ""
+        for edge in s.edges {
+            if edge.owner==id { out.push("$id\t20\t${edge.first}\t${edge.last}\t\n") }
+        }
+        out.push(s.audit.lines)
+        return out
+    }
+    s.audit.lines.clone()
+}
+
+priv fn audited_atom(mut s: Sheet,source: str,mut at: u64,depth: u64) -> Value fails { Fault } {
+    let start = at
+    let result = try { atom(mut s,source,mut at,depth)? } catch {
+        Fault { code } => {
+            let text = source[start..at].trim()
+            audit_call(mut s,text,depth)
+            record_step(mut s,text,depth,Value { error: code.clone() },false)
+            fail Fault { code }
+        }
+    }
+    let text = source[start..at].trim()
+    if !text.is_empty() && !digit(text.byte(0)) && !text.starts_with("\"") && !text.starts_with("(") && !text.starts_with(".") {
+        audit_call(mut s,text,depth)
+        record_step(mut s,text,depth,result,false)
+    }
+    result
+}
+
+priv fn audited_binary(mut s: Sheet,text: str,lhs: Value,rhs: Value,op: u8,equal: bool,different: bool,depth: u64) -> Value fails { Fault } {
+    let result = try { array_binary(mut s,lhs,rhs,op,equal,different,depth)? } catch {
+        Fault { code } => {
+            record_step(mut s,text,depth,Value { error: code.clone() },false)
+            fail Fault { code }
+        }
+    }
+    record_step(mut s,text,depth,result,false)
+    result
+}

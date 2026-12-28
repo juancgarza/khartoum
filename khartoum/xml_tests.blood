@@ -1,0 +1,57 @@
+namespace khartoum
+
+test "FILTERXML reads elements, attributes, text, entities and XPath positions" {
+    let s = Sheet.new()
+    s.set("A1","<?xml version='1.0'?><store><!--stock--><bin><item cost='12'>Blue &amp; white</item><item cost='4'>Feed</item></bin><bin><item cost='7'>Caf&#233;</item><item cost='9'><![CDATA[<lot>]]> &#x1F434;</item></bin></store>")?
+    assert group_grid(mut s,"FILTERXML(A1,\"/store/bin/item/@cost\")")?=="12\n4\n7\n9"
+    assert s.eval("=SUM(FILTERXML(A1,\"//item/@cost\"))")=="32"
+    assert group_grid(mut s,"FILTERXML(A1,\"//item[1]\")")?=="Blue & white\nCafé"
+    assert group_grid(mut s,"FILTERXML(A1,\"//item[last()]/text()\")")?=="Feed\n<lot>\n 🐴"
+    assert s.eval("=FILTERXML(A1,\"(//item)[last()]\")")=="<lot> 🐴"
+    assert s.eval("=FILTERXML(A1,\"(//item)[last()-1]\")")=="Café"
+    assert s.eval("=FILTERXML(A1,\"//item[@cost='4']\")")=="Feed"
+    assert s.eval("=FILTERXML(A1,\"//item[contains(.,'white')]/@cost\")")=="12"
+    assert s.eval("=FILTERXML(A1,\"//item[starts-with(text(),'Caf')]\")")=="Café"
+    assert group_grid(mut s,"FILTERXML(A1,\"//item[@cost<10][position()=1]/@cost\")")?=="4\n7"
+    assert group_grid(mut s,"FILTERXML(A1,\"//item[string-length(.)=4]\")")?=="Feed\nCafé"
+}
+
+test "FILTERXML filters by child values, namespace and quoted delimiters" {
+    let s = Sheet.new()
+    s.set("A1","<r xmlns:t='urn:x'><t:row id='a]b'><x>19</x><slot>ok</slot></t:row><t:row><x>3</x><slot>no</slot></t:row></r>")?
+    assert s.eval("=FILTERXML(A1,\"/r/t:row[@id='a]b']/x\")")=="19"
+    assert s.eval("=FILTERXML(A1,\"//*[local-name()='row'][slot='no']/x\")")=="3"
+    assert s.eval("=FILTERXML(A1,\"//t:row[not(@id)]/x\")")=="3"
+    assert s.eval("=FILTERXML(A1,\"//t:row[x>10]/slot\")")=="ok"
+    assert group_grid(mut s,"FILTERXML(A1,\"//t:row[1]/*\")")?=="19\nok"
+    s.set("A1","<r><t>old</t><t>new</t></r>")?
+    s.set("B1","=FILTERXML(A1,\"//t[last()]\")")?
+    assert s.get("B1")?=="new"
+    s.set("A1","<r><t>changed</t></r>")?
+    assert s.get("B1")?=="changed"
+}
+
+test "FILTERXML feeds vector criteria into SUMIFS" {
+    let s = Sheet.from_tsv("Red\t3\nBlue\t4\nRed\t7\nSilver\t9")?
+    s.set("C1","Blue, Red")?
+    s.set("D1","=SUM(SUMIFS(B:B,A:A,FILTERXML(\"<k><m>\"&SUBSTITUTE(C1,\", \",\"</m><m>\")&\"</m></k>\",\"//m\")))")?
+    assert s.get("D1")?=="14"
+    s.set("C1","Silver")?
+    assert s.get("D1")?=="9"
+}
+
+test "FILTERXML rejects declarations, invalid characters, unsupported paths and excess depth" {
+    let s = Sheet.new()
+    for bad in ["","word","<a>","<a>1</b>","<a/><a/>","<a>&bad;</a>","<q:a/>","<a z='1' z='2'/>","<a><!-- -</a>","<a><![CDATA[bad</a>","<a>&#0;</a>","<a>&#xD800;</a>","<a>&#x110000;</a>","<!DOCTYPE a><a>1</a>","<!ENTITY x 'v'><a>&x;</a>","<a aa=b/>","<a>&#xg;</a>"] {
+        s.set("A1",bad)?
+        assert s.eval("=FILTERXML(A1,\"//*\")")=="#VALUE!"
+    }
+    s.set("A1","<k><m>1</m></k>")?
+    for path in ["","//n","///m","//m[","//m[]","//m[3]","//m[0]","//m[@]","//m[bad()]","//m[a='b]","//m/","//m|//k","doc('a')","//m[not()]"] {
+        s.set("B1",path)?
+        assert s.eval("=FILTERXML(A1,B1)")=="#VALUE!"
+    }
+    assert s.eval("=FILTERXML(REPT(\"<a>\",65)&REPT(\"</a>\",65),\"//a\")")=="#VALUE!"
+    assert s.eval("=FILTERXML(1/0,\"//a\")")=="#DIV/0!"
+    assert s.eval("=IFERROR(FILTERXML(\"<\",\"//a\"),27)")=="27"
+}

@@ -1,0 +1,174 @@
+namespace khartoum
+
+test "fixed CSE arrays repeat one dimension, crop extras and pad when both coordinates matter" {
+    let text = "T\tData\nZX0\t3\t3\n0\t={10,20}\nZX4\t1\t2\n4\t=SEQUENCE(4)\nZX6\t2\t2\n6\t=1/0\nZX9\t1\t1\n9\t=SEQUENCE(2,2,9)\n11\t=SUM(E1:E2)\n12\t=ROWS(A1#)\n13\t=ROWS(A2#)\n14\t=SUM(OFFSET(D1,0,1)#)"
+    let result = calculate_book(text,0.0)?
+    assert result.contains("0\t1\t3\t3\t10\n")
+    assert result.contains("16385\t1\t0\t0\t20\n")
+    assert result.contains("32770\t16\t0\t0\t#N/A\n")
+    assert result.contains("4\t1\t1\t2\t1\n")
+    assert result.contains("16388\t1\t0\t0\t2\n")
+    assert result.contains("16391\t16\t0\t0\t#DIV/0!\n")
+    assert result.contains("9\t1\t1\t0\t9\n")
+    assert result.contains("11\t1\t1\t1\t3\n")
+    assert result.contains("12\t1\t1\t1\t3\n")
+    assert result.contains("13\t16\t1\t1\t#REF!\n")
+    assert result.contains("14\t1\t1\t1\t3\n")
+}
+
+test "implicit intersection takes the current axis for value arguments, preserving reference arguments" {
+    let text = "T\tData\n0\t-1\n16384\t-2\n32768\t-3\nZX16385\t0\t0\n16385\t=ABS(A1:A3)+A1:A3*2\nZX5\t0\t0\n5\t=SUM(A1:A3)\nZX32769\t0\t0\n32769\t=TEXT(A:A,\"0.00\")\nZX49153\t0\t0\n49153\t=A1:A3\nZX4\t0\t0\n4\t=SUMPRODUCT(A1:A3*A1:A3)\nZX6\t0\t0\n6\t=ROW(B15:B30)\nZX7\t0\t0\n7\t=IFERROR(A2:A4,A1:A3)\n8\t=ABS(A1:A3)"
+    let r = calculate_book(text,0.0)?
+    assert r.contains("16385\t1\t1\t1\t-2\n")
+    assert r.contains("5\t1\t1\t1\t-6\n")
+    assert r.contains("32769\t2\t1\t1\t-3.00\n")
+    assert r.contains("49153\t16\t1\t1\t#VALUE!\n")
+    assert r.contains("4\t1\t1\t1\t14\n")
+    assert r.contains("6\t1\t1\t1\t15\n")
+    assert r.contains("7\t1\t1\t1\t-1\n")
+    assert r.contains("8\t1\t1\t3\t1\n")
+}
+
+test "INDEX selects a crossed grid, preserving per-pick faults and reference reductions" {
+    let s = Sheet.new()
+    assert s.eval("=SUM(INDEX({2,3,9;5,7,1;12,13,6},{1;3},{2,3}))")=="31"
+    assert s.eval("=SUM(INDEX({5,6,7,8},{1;3;4}))")=="20"
+    assert s.eval("=INDEX(INDEX({1;2},{1;3}),2)")=="#REF!"
+    s.set("A1","2")?
+    s.set("A2","4")?
+    s.set("A3","5")?
+    assert s.eval("=SUM(INDEX(A1:A3,{2;3}))")=="9"
+    assert s.eval("=SUM(A1:INDEX(A1:A3,2))")=="6"
+}
+
+test "blank references become numeric zero at the spill edge only" {
+    let result = calculate_book("T\tData\n1\t=TRANSPOSE(A1:A3)\n4\t=COUNT(B1#)\n5\t=COUNT(A1:A3)",0.0)?
+    assert result.contains("1\t1\t3\t1\t0\n")
+    assert result.contains("3\t1\t0\t0\t0\n")
+    assert result.contains("4\t1\t1\t1\t3\n")
+    assert result.contains("5\t1\t1\t1\t0\n")
+}
+
+test "legacy scalar cells keep nested array inputs intact" {
+    let r = calculate_book("T\tData\n0\t2\n16384\t4\n32768\t6\nZX1\t0\t0\n1\t=LET(n,A1:A3,SUM(FILTER(n,n>2)))\nZX2\t0\t0\n2\t=SUM(LET(n,{1,3}*2,n))\nZX3\t0\t0\n3\t=LOOKUP(12,A1:A3*2,A1:A3)\nZX4\t0\t0\n4\t=IFERROR(SUM(1/0),A1:A3)",0.0)?
+    assert r.contains("1\t1\t1\t1\t10\n")
+    assert r.contains("2\t1\t1\t1\t8\n")
+    assert r.contains("3\t1\t1\t1\t6\n")
+    assert r.contains("4\t1\t1\t1\t2\n")
+}
+
+test "a blocked dynamic result reports the intended size without occupying its neighbors" {
+    let r = calculate_book("T\tData\n0\t=SEQUENCE(4,3)\n2\tStop\n4\t=A1\n5\t=ERROR.TYPE(E1)",0.0)?
+    assert r.contains("0\t16\t1\t1\t#SPILL!\n0\t27\t3\t4\t\n")
+    assert r.contains("2\t2\t1\t1\tStop\n")
+    assert r.contains("4\t16\t1\t1\t#SPILL!\n")
+    assert !r.contains("4\t27\t")
+    assert r.contains("5\t1\t1\t1\t9\n")
+}
+
+test "ordinary reductions retain IF references but intersect scalar expressions" {
+    let raw = "T\tData\n0\tN\n16384\tS\n32768\tN\n49152\tS\n1\t3\n16385\t50\n32769\t15\n49153\t7"
+    let expr = "MAX(IF((A1:A4=A1)*(B1:B4>0),B1:B4))"
+    let text = "$raw\nZX2\t0\t0\n2\t=$expr\nZX3\t1\t1\n3\t=$expr\n4\t=$expr\nZX5\t0\t0\n5\t=SUM((IF(A1:A4=\"N\",IF(TRUE,B1:B4,1/0),0)))\nZX16389\t0\t0\n16389\t=SUM(IF(A1:A4=\"N\",1/0,2))\nZX6\t0\t0\n6\t=SUM(ABS(B1:B4),B1:B4+1)\nZX7\t0\t0\n7\t=SUM(IF(A1:A4=\"N\",B1:B4,0)+1)\nZX8\t0\t0\n8\t=SUM(IF({1;0;1;0},B1:B4))\nZX9\t0\t0\n9\t=SUMPRODUCT(IF(A1:A4=\"N\",B1:B4,0))\nZX65538\t0\t0\n65538\t=MAX(IF(A1:A4=\"N\",B1:B4))"
+    let r = calculate_book(text,0.0)?
+    assert r.contains("2\t1\t1\t1\t50\n")
+    assert r.contains("3\t1\t1\t0\t15\n")
+    assert r.contains("4\t1\t1\t1\t15\n")
+    assert r.contains("5\t1\t1\t1\t75\n")
+    assert r.contains("16389\t1\t1\t1\t2\n")
+    assert r.contains("6\t1\t1\t1\t7\n")
+    assert r.contains("7\t1\t1\t1\t4\n")
+    assert r.contains("8\t1\t1\t1\t18\n")
+    assert r.contains("9\t1\t1\t1\t18\n")
+    assert r.contains("65538\t16\t1\t1\t#VALUE!\n")
+}
+
+test "INDEX passes an entire computed column to a legacy reduction" {
+    let text = "T\tData\n0\t3\n16384\t50\n32768\t15\n49152\t7\nZX1\t0\t0\n1\t=SMALL(INDEX((A1:A4<10)*1E+300+A1:A4,0),1)\nZX2\t0\t0\n2\t=SUM(INDEX(A1:A4*2,0))\nZX3\t0\t0\n3\t=SUM(CHOOSE(2,1/0,A1:A4))\nZX4\t0\t0\n4\t=SUM(ABS(INDEX(A1:A4,0)))\nZX5\t0\t0\n5\t=SUM(TRANSPOSE(A1:A4)*2)"
+    let r = calculate_book(text,0.0)?
+    assert r.contains("1\t1\t1\t1\t15\n")
+    assert r.contains("2\t1\t1\t1\t150\n")
+    assert r.contains("3\t1\t1\t1\t75\n")
+    assert r.contains("4\t1\t1\t1\t3\n")
+    assert r.contains("5\t1\t1\t1\t150\n")
+}
+
+test "legacy summaries and direct logical text preserve selected cell types" {
+    let s=Sheet.from_tsv("5\t2\t=MAX(@A1:A3)\ntext\t3\t=MAX(@A1:A3)\n7\t4\t=MAX(@(A1:A3))")?
+    assert s.get("C1")?=="5"
+    assert s.get("C2")?=="0"
+    assert s.get("C3")?=="7"
+    s.set("C2","=ISREF(@A1:A3)")?
+    assert s.get("C2")?=="TRUE"
+    s.set("C2","=ROW(@A1:A3)")?
+    assert s.get("C2")?=="2"
+    s.set("C2","=SUM(@A1:A3)")?
+    assert s.get("C2")?=="0"
+    s.set("C2","=SUM(@SEQUENCE(2))")?
+    assert s.get("C2")?=="1"
+    let r=calculate_book("T\tData\n0\tfoo\n1\t1\nZX2\t0\t0\n2\t=AND(A1:B1,\"foo\")\nZX3\t0\t0\n3\t=OR(A1:B1,\"foo\")\nZX4\t0\t0\n4\t=XOR(A1:B1,\"foo\")\n",0.0)?
+    assert r.contains("2\t4\t1\t1\tTRUE\n")
+    assert r.contains("3\t4\t1\t1\tTRUE\n")
+    assert r.contains("4\t4\t1\t1\tTRUE\n")
+}
+
+test "a legacy summary intersects scalar expressions but keeps FILTER and CONCAT array arguments" {
+    let data="T\tData\n0\t10\n16384\t20\n1\t0\n16385\t0\n2\ta\n16386\tb\n"
+    let legacy=calculate_book("${data}ZX3\t0\t0\n3\t=SUM(FILTER(A1:A2,B1:B2,A1:A2))\nZX16387\t0\t0\n16387\t=SUM(FILTER(A1:A2,B1:B2,A1:A2))\nZX4\t0\t0\n4\t=CONCAT(C1:C2,UPPER(C1:C2))\nZX5\t0\t0\n5\t=SUM(FILTER(A1:A2,A1:A2>0,1/0))\n",0.0)?
+    assert legacy.contains("3\t1\t1\t1\t10\n")
+    assert legacy.contains("16387\t1\t1\t1\t20\n")
+    assert legacy.contains("4\t2\t1\t1\tabA\n")
+    assert legacy.contains("5\t1\t1\t1\t30\n")
+    let dynamic=calculate_book("${data}3\t=SUM(FILTER(A1:A2,B1:B2,A1:A2))\n4\t=CONCAT(C1:C2,UPPER(C1:C2))\n",0.0)?
+    assert dynamic.contains("3\t1\t1\t1\t30\n")
+    assert dynamic.contains("4\t2\t1\t1\tabAB\n")
+}
+
+test "a fixed array criterion may choose a reference but may not manufacture a range with IF" {
+    let data="T\tData\n0\t1\n16384\t1\n1\t2\n16385\t2\n2\t3\n16386\t4\n"
+    let r=calculate_book("${data}ZX3\t1\t1\n3\t=COUNTIF(IF(A1:A2=1,B1:B2,C1:C2),2)\nZX4\t1\t1\n4\t=COUNTIFS(IF(A1:A2=1,B1:B2,C1:C2),2)\nZX5\t1\t1\n5\t=COUNTIF(IF(A1=1,B1:B2,C1:C2),2)\n",0.0)?
+    assert r.contains("3\t16\t1\t0\t#VALUE!\n")
+    assert r.contains("4\t16\t1\t0\t#VALUE!\n")
+    assert r.contains("5\t1\t1\t0\t2\n")
+}
+
+test "a larger text key, then the first available blank, can match in either search direction" {
+    let s=Sheet.from_tsv("Amy\n\nJune")?
+    assert s.eval("=XMATCH(\"Beth\",A1:A5,1)")=="3"
+    assert s.eval("=XMATCH(\"Susan\",A1:A5,1)")=="2"
+    assert s.eval("=XMATCH(\"Susan\",A1:A5,1,-1)")=="5"
+    assert s.eval("=XMATCH(\"Susan\",A1:A5,-1)")=="3"
+    assert s.eval("=XMATCH(\"Susan\",A1:A5)")=="#N/A"
+    assert s.eval("=XMATCH(\"Susan\",A1:A1,1)")=="#N/A"
+}
+
+test "INDEX tolerates row reconstruction noise without rounding ordinary fractional indexes" {
+    let s=Sheet.from_tsv("11\t12\t13\n21\t22\t23\n31\t32\t33")?
+    s.set("D1","=10^6*MOD(18+2/10^6,1)")?
+    assert s.eval("=INT(D1)")=="1"
+    assert s.eval("=INDEX(A1:C3,D1,3)")=="23"
+    assert s.eval("=INDEX(A1:C3,1,D1)")=="12"
+    assert s.eval("=SUM(INDEX(A1:C3,D1,0))")=="66"
+    assert s.eval("=SUM(INDEX(A1:A3,D1):A3)")=="52"
+    assert s.eval("=INDEX(A1:A3,1.5)")=="11"
+    assert s.eval("=INDEX(A1:A3,1.999999)")=="11"
+    assert s.eval("=SUM(INDEX(A1:A3,{1;1.999999999;3}))")=="63"
+}
+
+test "legacy reductions keep arrays produced by nested calls without lifting sibling range arguments" {
+    let src="T\tData\n0\t-2\n16384\t3\n32768\t5\n1\t2\n16385\t4\n2\t-10\n16386\t20\n32770\t-30\n"
+    let expr="SUM(ABS(FREQUENCY(A1:A3,B1:B2)+ABS(C1:C3)))"
+    let r=calculate_book("${src}ZX3\t0\t0\n3\t=$expr\nZX16387\t0\t0\n16387\t=$expr\nZX49155\t0\t0\n49155\t=$expr\n4\t=$expr\nZX5\t0\t0\n5\t=SUM(ABS(TRANSPOSE(A1:A3)))\nZX6\t0\t0\n6\t=SUM(ABS(A1:A3)+{1;2;3})",0.0)?
+    assert r.contains("3\t1\t1\t1\t33\n")
+    assert r.contains("16387\t1\t1\t1\t63\n")
+    assert r.contains("49155\t16\t1\t1\t#VALUE!\n")
+    assert r.contains("4\t1\t1\t1\t63\n")
+    assert r.contains("5\t1\t1\t1\t10\n")
+    assert r.contains("6\t1\t1\t1\t12\n")
+}
+
+test "legacy summaries distinguish numeric text passed directly from a one-item array" {
+    let r = calculate_book("T\tData\nZX0\t0\t0\n0\t=SUM(\"7\",{\"7\"},TRUE)\nZX1\t0\t0\n1\t=COUNT(\"7\",{\"7\"})",0.0)?
+    assert r.contains("0\t1\t1\t1\t8\n")
+    assert r.contains("1\t1\t1\t1\t1\n")
+}

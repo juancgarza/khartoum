@@ -1,0 +1,52 @@
+#pageMode[aria-pressed=true]{background:var(--pale);color:var(--accent)}
+#pageMode{margin-right:6px}
+#breakTools,#pageBreakLayer{--boundary:#7eb1ff;--exclude:#5e6067}
+:root[data-theme=paper] :is(#breakTools,#pageBreakLayer){--boundary:#205abb;--exclude:#7a7c81}
+#breakTools:not([hidden]){display:flex;align-items:center;min-height:42px;flex:none;background:var(--panel);
+  border-bottom:1px solid var(--line);gap:8px;padding:3px 10px;overflow:auto;scrollbar-width:thin;white-space:nowrap}
+#breakTools>*{flex-shrink:0}
+#breakTools button{display:flex;align-items:center;gap:5px;font:600 12px var(--sans);height:30px}
+#breakTools button svg{width:15px;height:15px}
+#breakTools select{font:600 12px var(--mono);height:29px;padding:2px 7px;max-width:208px}
+.break-info,.break-hint,.break-legend{color:var(--muted);font:12px var(--sans)}
+.break-error{color:var(--warn);max-width:400px;white-space:normal}
+.break-legend,.break-legend span{display:flex;align-items:center;gap:6px}
+.break-legend span:before{display:block;content:"";width:22px;border-top:2px solid var(--boundary)}
+.break-legend .break-auto:before{border-top-style:dashed}
+.break-legend{gap:15px;margin-right:12px}
+.break-hint{font-style:italic;padding-right:10px}
+#breakTools .break-normal{border:1px solid var(--edge);background:var(--panel);color:var(--strong)}
+#breakTools .break-normal:hover{border-color:var(--accent);background:var(--pale)}
+#pageBreakLayer{position:absolute;pointer-events:none;overflow:hidden;z-index:13;user-select:none;contain:strict}
+.break-shade{display:block;position:absolute;inset:0;color:var(--exclude);opacity:.49}
+.break-page{font:700 48px var(--sans);letter-spacing:-.05em;position:absolute;display:grid;place-items:center;
+  white-space:nowrap;color:var(--strong);opacity:.145}
+#pageBreakLayer .break-line{display:block;padding:0;min-width:0;min-height:0;height:var(--handle);width:var(--handle);
+  pointer-events:auto;border:none;border-radius:0;position:absolute;touch-action:none;outline-offset:-2px;
+  background:transparent;transform:translateY(-50%);cursor:row-resize}
+#pageBreakLayer .break-line.break-x{cursor:col-resize;transform:translateX(-50%)}
+.break-line::before{content:"";position:absolute;inset:50% 0 auto 0;border-top:2px solid var(--boundary);transform:translateY(-50%)}
+.break-line.break-x::before{inset:0 auto 0 50%;border-top:0;border-left:2px solid var(--boundary);transform:translateX(-50%)}
+.break-line.automatic::before{border-top-style:dashed;border-left-style:dashed}
+.break-line.outer::before,.break-line.manual::before{border-top-width:3px}
+.break-line.break-x:not(.automatic)::before{border-top:0;border-left-width:3px}
+#pageBreakLayer .break-line:is(:hover,:focus-visible){background:color-mix(in srgb,var(--boundary) 21%,transparent);z-index:1}
+.break-ghost{position:absolute;z-index:2;top:0;left:0;color:var(--accent);border:0 solid currentColor}
+.break-ghost.y{width:100%;border-top-width:3px}
+.break-ghost.x{height:100%;border-left-width:3px}
+.break-ghost span{position:absolute;top:7px;left:7px;white-space:nowrap;font:600 14px var(--mono);color:var(--on-accent);
+  background:var(--accent);padding:.45em .75em;border-radius:.25em}
+.break-ghost.y span.reverse{top:auto;bottom:8px}
+.break-ghost.x span.reverse{left:auto;right:8px}
+@media (max-width:1230px){.break-hint{display:none}}
+@media (max-width:1090px){.break-legend{display:none}#breakTools .break-normal{position:sticky;right:0;box-shadow:0 0 0 4px var(--panel)}}
+@media (max-width:850px){#breakTools .break-info:not(.break-error),#breakTools .rule{display:none}#breakTools{gap:3px}}
+@media (max-width:600px){
+  #breakTools:not([hidden]){gap:3px;padding:4px 6px}
+  #breakTools button{padding:4px 6px}
+  #breakTools select{max-width:106px;padding:2px 4px;font-size:11px}
+  #breakTools button:is(.break-normal,.break-setup,.break-print){font-size:0;gap:0;min-width:31px;justify-content:center}
+  #breakTools .break-error{max-width:45vw;font-size:11px}
+}
+@media (max-width:390px){#breakTools .break-area{font-size:0;gap:0;min-width:31px;justify-content:center}}
+@media (max-width:332px){#breakTools .break-menu{font-size:0;gap:0;min-width:31px;justify-content:center}}

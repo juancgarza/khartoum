@@ -6,16 +6,60 @@ priv fn pattern_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> 
     let replace = op == "REGEXREPLACE"
     let test_only = op == "REGEXTEST"
     count_args(args,if replace { 3 } else { 2 },if replace { 5 } else if test_only { 3 } else { 4 })?
-    let input = text_at(mut sheet,args,0,depth)?
-    let pattern = text_at(mut sheet,args,1,depth)?
-    let mode = if test_only { 0 } else { int_at(mut sheet,args,if replace { 3 } else { 2 },0,depth)? }
-    let insensitive = int_at(mut sheet,args,if replace { 4 } else if test_only { 2 } else { 3 },0,depth)?
+    let inputs = point_inputs(mut sheet,args,depth)?
+    let count = element_count(sheet,inputs)?
+    let single = inputs.width*inputs.height==1
+    let data: Vec<Value> = []
+    let cache = PatternCache {}
+    let bytes: u64 = 0
+    for i in 0..count {
+        let v = try {
+            let values = input_values(mut sheet,inputs,i,depth)?
+            pattern_item(mut sheet,mut cache,values,replace,test_only,single)?
+        } catch { Fault {code} => {
+            if single { fail Fault {code} }
+            Value {error:code}
+        } }
+        if single { return v }
+        bytes += v.text.len()
+        if bytes>16777216 { fail Fault {code:"#SIZE!"} }
+        data.push(move v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
+}
+
+// One compiled program and reusable scratch area per call. A column of
+// text normally shares one pattern, even when occurrences vary per row.
+priv struct PatternCache {
+    key: str = "",
+    programs: Vec<regex.Pike> = [],
+    scratch: Vec<regex.PikeWork> = [],
+}
+
+priv fn pattern_item(mut sheet: Sheet,mut cache: PatternCache,values: Vec<Value>,replace: bool,test_only: bool,single: bool) -> Value fails { Fault } {
+    let input = display(values[0])
+    let pattern = display(values[1])
+    let rules = date_input(sheet)
+    let mode = if test_only { 0 } else { optional_int(values,if replace { 3 } else { 2 },0,rules)? }
+    let insensitive = optional_int(values,if replace { 4 } else if test_only { 2 } else { 3 },0,rules)?
     if insensitive<0 || insensitive>1 || (!replace && (mode<0 || mode>2)) { fail Fault { code: "#VALUE!" } }
     if input.len()>1048576 || pattern.len()>4096 { fail Fault { code: "#SIZE!" } }
-    let re = regex.pike_unicode(if insensitive==1 { "(?i)$pattern" } else { pattern.clone() }) ?? { fail Fault { code: "#VALUE!" } }
-    let work = re.work()
+    let key = if insensitive==1 { "(?i)$pattern" } else { pattern.clone() }
+    if cache.programs.is_empty() || cache.key!=key {
+        let re = regex.pike_unicode(key) ?? { fail Fault { code:"#VALUE!" } }
+        let work = re.work()
+        cache.programs.clear()
+        cache.scratch.clear()
+        cache.programs.push(move re)
+        cache.scratch.push(move work)
+        cache.key = key.clone()
+    }
+    let replacement = if replace { display(values[2]) } else { "" }
+    pattern_result(mut sheet,cache.programs[0],mut cache.scratch[0],input,mode,replace,replacement,test_only,single)?
+}
+
+priv fn pattern_result(mut sheet: Sheet,re: regex.Pike,mut work: regex.PikeWork,input: str,mode: i64,replace: bool,replacement: str,test_only: bool,single: bool) -> Value fails { Fault } {
     if test_only { return logical(regex.captures(re,mut work,input).is_some()) }
-    let replacement = if replace { text_at(mut sheet,args,2,depth)? } else { "" }
     let results: Vec<Value> = []
     let out = ""
     let last: u64 = 0
@@ -41,13 +85,14 @@ priv fn pattern_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> 
             }
         } else if mode==2 {
             for group in 1..hit.len() {
+                if !single { return string_value(hit.text(input,group) ?? "") }
                 results.push(string_value(hit.text(input,group) ?? ""))
             }
             let width = results.len()
             return matrix(mut sheet,width,results)?
         } else {
             let value = string_value(hit.text(input,0) ?? "")
-            if mode==0 { return value }
+            if mode==0 || !single { return value }
             results.push(move value)
         }
         pos = hi
@@ -61,7 +106,8 @@ priv fn pattern_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> 
         return limited_text(out)?
     }
     if results.is_empty() { fail Fault { code: "#N/A" } }
-    matrix(mut sheet,1,results)?
+    let width = results.len()
+    matrix(mut sheet,width,results)?
 }
 
 test "regular expressions run in Blood and preserve captures" {

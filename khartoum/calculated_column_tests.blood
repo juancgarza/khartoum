@@ -1,0 +1,135 @@
+namespace khartoum
+
+test "a calculated column expands a named table and stays live across edits" {
+    let sheet=Sheet.from_tsv("Seats\tUnit price\n2\t24\n5\t7.25\nTotal\t")?
+    sheet.add_table("Sales","A1:B4",true)?
+    assert sheet.eval("=COLUMNS(Sales)")== "2"
+    let gross=ColumnCalculation {name:"Gross",operation:"product",left:"Seats",right:"Unit price",digits:2,total:"sum"}
+    let plan=gross.expressions()?
+    assert plan.formula=="=ROUND([@Seats]*[@[Unit price]],2)"
+    assert plan.subtotal=="=SUBTOTAL(109,[Gross])"
+    sheet.add_calculated_column("sales",gross)?
+    assert sheet.get("C1")?=="Gross" && sheet.get("C2")?=="48" && sheet.get("C3")?=="36.25"
+    assert sheet.get("C4")?=="84.25" && sheet.eval("=COLUMNS(Sales)")== "3"
+    let net=ColumnCalculation {name:"House net",operation:"decrease_by",left:"Gross",value:"0.2",digits:2,total:"sum"}
+    sheet.add_calculated_column("Sales",net)?
+    assert sheet.get("D2")?=="38.4" && sheet.get("D3")?=="29" && sheet.get("D4")?=="67.4"
+    sheet.set("A2","3")?
+    assert sheet.get("C2")?=="72" && sheet.get("D4")?=="86.6"
+    assert sheet.eval("=SUM(Sales[House net])")=="86.6"
+}
+
+test "column selectors escape special characters without evaluating the heading" {
+    let sheet=Sheet.from_tsv("# Sales\tO'Brien [$] @ 2\n4\t12\n5\t2\nTotals\t")?
+    sheet.add_table("Rows1X","A1:B4",true)?
+    let c=ColumnCalculation {name:"Net #1",operation:"product",left:"# Sales",right:"O'Brien [$] @ 2",total:"average"}
+    assert c.expressions()?.formula=="=[@['# Sales]]*[@[O''Brien '[$'] '@ 2]]"
+    sheet.add_calculated_column("Rows1X",c)?
+    assert sheet.get("C2")?=="48" && sheet.get("C3")?=="10" && sheet.get("C4")?=="29"
+    let bad="a]]+100+[@[a"
+    let other=Sheet.from_tsv("$bad\t値\n4\t2")?
+    other.add_table("Inputs","A1:B2",false)?
+    other.add_calculated_column("Inputs",ColumnCalculation {name:"Total",operation:"sum",left:bad,right:"値"})?
+    assert other.get("C2")?=="6"
+}
+
+test "calculated columns keep the direction of percentages and signed operands" {
+    let sheet=Sheet.from_tsv("New\tOld\n10\t8\n12\t0")?
+    sheet.add_table("History","A1:B3",false)?
+    let c=ColumnCalculation {name:"Change",operation:"percent_change",left:"New",right:"Old"}
+    assert c.expressions()?.percent
+    sheet.add_calculated_column("History",c)?
+    assert sheet.get("C2")?=="0.25" && sheet.get("C3")?=="#DIV/0!"
+    c.name="Margin"
+    c.operation="margin"
+    sheet.add_calculated_column("History",c)?
+    assert sheet.get("D2")?=="0.2" && sheet.get("D3")?=="1"
+    c.name="Increase"
+    c.operation="increase_by"
+    c.right=""
+    c.value="-0.125"
+    assert c.expressions()?.formula=="=[@New]*(1+(-0.125))"
+    sheet.add_calculated_column("History",c)?
+    assert sheet.get("E2")?=="8.75"
+    c.name="Ratio"
+    c.operation="ratio"
+    c.value="2e0"
+    sheet.add_calculated_column("History",c)?
+    assert sheet.get("F2")?=="5"
+    c.name="Days"
+    c.operation="days_between"
+    assert (try c.expressions()) is .Err(_)
+    c.value=""
+    c.right="Old"
+    sheet.add_calculated_column("History",c)?
+    assert sheet.get("G2")?=="2"
+}
+
+test "column plans reject arbitrary text, missing operands and ambiguous names before writing" {
+    let c=ColumnCalculation {name:"Total",operation:"product",left:"Units",right:"Price"}
+    c.digits=13
+    assert (try c.expressions()) is .Err(_)
+    c.digits=0
+    c.value="9"
+    assert (try c.expressions()) is .Err(_)
+    c.right=""
+    for bad in ["","1+2","2)*WEBSERVICE(1)","=1","inf","nAn","1e999","(4)","A1","1/2"] {
+        c.value=bad.clone()
+        assert (try c.expressions()) is .Err(_)
+    }
+    c.value="1"
+    for bad in ["","=","=1+1","@test","'Quote"," price ","units","A\nB","+C2","-D2"] {
+        c.name=bad.clone()
+        assert (try c.expressions()) is .Err(_)
+    }
+    c.name="Output"
+    c.operation="=NOW()"
+    assert (try c.expressions()) is .Err(_)
+    c.operation="difference"
+    c.total="=HYPERLINK(1)"
+    assert (try c.expressions()) is .Err(_)
+}
+
+test "native column insertion checks the last destination, other tables and spills atomically" {
+    let sheet=Sheet.from_tsv("Units\tPrice\n2\t3\n3\t4\tkeep")?
+    sheet.add_table("Orders","A1:B3",false)?
+    let c=ColumnCalculation {name:"Total",operation:"product",left:"Units",right:"Price"}
+    assert (try sheet.add_calculated_column("Orders",c)) is .Err(_)
+    assert sheet.get("C1")?=="" && sheet.get("C2")?=="" && sheet.get("C3")?=="keep"
+    sheet.set("C3","")?
+    sheet.set("C2","=SEQUENCE(2)")?
+    sheet.enable_spills()
+    assert (try sheet.add_calculated_column("Orders",c)) is .Err(_)
+    sheet.set("C2","")?
+    c.left="Missing"
+    assert (try sheet.add_calculated_column("Orders",c)) is .Err(_)
+    c.left="Units"
+    c.total="sum"
+    assert (try sheet.add_calculated_column("Orders",c)) is .Err(_)
+    c.total=""
+    sheet.set("C1","Other")?
+    sheet.add_table("Adjacent","C1:C3",false)?
+    sheet.set("C1","")?
+    assert (try sheet.add_calculated_column("Orders",c)) is .Err(_)
+    assert sheet.eval("=COLUMNS(Orders)")=="2"
+}
+
+test "a rounded column preserves the unrounded fee and recalculates its subtotal" {
+    let sheet=Sheet.from_tsv("Fee\n0.825\n0.825\n0.825\n")?
+    sheet.add_table("Fees","A1:A5",true)?
+    let c=ColumnCalculation {name:"Billed",operation:"round",left:"Fee",digits:2,total:"sum"}
+    assert c.expressions()?.formula=="=ROUND([@Fee],2)"
+    sheet.add_calculated_column("Fees",c)?
+    assert sheet.get("A2")?=="0.825" && sheet.get("B2")?=="0.83"
+    assert sheet.eval("=ROUND(B5,2)")=="2.49"
+    sheet.set("A3","-0.825")?
+    assert sheet.get("B3")?=="-0.83" && sheet.get("B5")?=="0.83"
+    c.digits=-1
+    assert (try c.expressions()) is .Err(_)
+    c.digits=2
+    c.value="1"
+    assert (try c.expressions()) is .Err(_)
+    c.value=""
+    c.right="Fee"
+    assert (try c.expressions()) is .Err(_)
+}

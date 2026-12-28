@@ -1,0 +1,114 @@
+'use strict';
+const {join}=require('node:path'),fs=require('node:fs'),ExcelJS=require('exceljs');
+const {unzipSync,strFromU8}=require('fflate');
+require('./harness.cjs')('Array comparisons · cached XLSX children, private trials, a checked input, Undo and gaps in spill history',
+async({p,run,assert,go,press,menu,openFile,exportFile})=>{
+  const desk=p.locator('.agent-workbench[open]');
+  const dialog=p.getByRole('dialog',{name:'Show changes',exact:true});
+  const interval=p.getByRole('dialog',{name:'Explain interval',exact:true});
+  const btn=(name,root=desk)=>root.getByRole('button',{name,exact:true});
+  const click=(name,root)=>btn(name,root).click({timeout:5500});
+  const permit=(name,root=desk)=>root.getByRole('checkbox',{name}).check();
+  const download=async name=>{
+    const wait=p.waitForEvent('download');await click(name);
+    return fs.readFileSync(await (await wait).path());
+  };
+  const file=async n=>{
+    const w=new ExcelJS.Workbook(),s=w.addWorksheet('Seats');
+    s.getCell('A1').value=n;
+    s.fillFormula('B1:C2','A1*{1,2;3,4}',[n,2*n,3*n,4*n],'array');
+    s.getCell('E1').value={formula:'SUM(B1:C2)',result:n*10};
+    return Buffer.from(await w.xlsx.writeBuffer());
+  };
+  const save=(name,bytes)=>{if(process.env.AUDIT_OUT)fs.writeFileSync(join(process.env.AUDIT_OUT,name+'.xlsx'),bytes)};
+  const values=()=>run(()=>['A1','B1','C1','B2','C2','E1'].map(key=>+valueAt(...position(key))));
+  const state=()=>run(()=>[serializeBook(),undo.length,model.lastCalculation]);
+  const net=[];p.on('request',q=>{if(/^https?:/.test(q.url()))net.push(q.resourceType())});
+  await p.waitForFunction(()=>window.khartoumReady);
+  const a=await file(3),b=await file(5);
+  await openFile('Counter.xlsx',b);await p.waitForFunction(()=>book.name==='Counter');
+  assert.deepEqual(await values(),[5,5,10,15,20,50]);
+  const later=await state();
+  await go('Seats!B1:C2');await menu('Review','Compare a range…');
+  await desk.getByLabel('Baseline workbook').setInputFiles({name:'Opening.xlsx',mimeType:'application/octet-stream',buffer:a});
+  await permit(/Compare formulas and visible/);await permit(/Require every formula/);
+  await click('Compare range');
+  await desk.locator('.wm-review,.problem:not(:empty)').first().waitFor();
+  assert.equal(await desk.locator('.problem').innerText(),'');
+  assert.match(await desk.innerText(),/Earlier 4\/4 · Current 4\/4/);
+  assert.equal(await desk.locator('.wm-tile').count(),4);
+  await desk.locator('.wm-map').getByRole('button',{name:/C2 · Result changed/}).click();
+  assert.match(await desk.locator('.wm-selection').innerText(),/12 → 20/);
+  const redacted=await download('Excel report');
+  const xml=Object.entries(unzipSync(redacted)).filter(([key])=>key.endsWith('.xml')).map(([,v])=>strFromU8(v)).join('');
+  assert.doesNotMatch(xml,/Opening|Counter|A1\*|>12<|>20<|<f[ >]/);
+  save('Array-Map',redacted);
+  await click('Explain C2');assert(await desk.getByRole('checkbox',{name:/Require matching saved results/}).isChecked());
+  await permit(/Allow formula access/);await click('Explain change');
+  await desk.locator('.ch-results,.problem:not(:empty)').first().waitFor();
+  assert.equal(await desk.locator('.problem').innerText(),'');
+  assert.match(await desk.locator('.ch-body').innerText(),/Seats!B1/);
+  assert.match(await desk.innerText(),/2 of 2 matched/);
+  save('Array-Evidence',await download('Excel report'));
+  await click('All combinations (2)');await click('Review restoring all inputs');
+  assert.deepEqual(JSON.parse(await download('Save proposal')).edits,[{address:'Seats!A1',from:5,to:3}]);
+  assert.deepEqual((await state()).slice(0,2),later.slice(0,2));
+  assert(await btn('Apply 1 input').isDisabled());await click('Run checks');
+  await desk.getByText(/Proposed 2 of 2 passed/).first().waitFor();
+  await click('Apply 1 input');await desk.waitFor({state:'hidden'});
+  assert.deepEqual(await values(),[3,3,6,9,12,30]);
+  assert.equal(await run(()=>undo.length),later[1]+1);
+  save('Array-Reviewed',await exportFile('Excel workbook (.xlsx)'));
+  await press('Control+z');assert.deepEqual(await values(),[5,5,10,15,20,50]);
+  assert.deepEqual(await run(()=>current().arrayTargets.B1),[2,2]);
+  await run(async()=>{
+    loadBook({name:'Seats over time',index:0,sheets:[sheet('Hall',[['1','=SEQUENCE(2,2,A1)']])]});
+    await createVersion('Start');
+    change(()=>put(current(),0,0,'3'));await createVersion('Second');
+    change(()=>put(current(),1,0,'=SEQUENCE(1,2,A1)'));await createVersion('Narrow');
+    change(()=>put(current(),1,0,'=SEQUENCE(2,2,A1)'));await createVersion('Back');
+    change(()=>put(current(),0,0,'5'));await storageState.pending;
+  });
+  await go('Hall!B1:C2');const changed=await state();
+  await menu('Review','Show changes…');await permit(/Named versions only/,dialog);
+  await click('Compare versions',dialog);await dialog.locator('.hs-grid').waitFor();
+  assert.match(await dialog.innerText(),/2 of 4 intervals compared · 8 changes/);
+  await dialog.getByRole('button',{name:/C2 · Result changed/}).click();
+  await click('Explain interval…',dialog);await permit(/Allow formula access/,interval);await click('Explain change',interval);
+  await interval.locator('.ch-results').waitFor();assert.match(await interval.innerText(),/Hall!B1/);
+  assert.equal(await interval.getByRole('button',{name:/Apply|Review restoring|Reach a target/}).count(),0);
+  await click('Back to changes',interval);
+  for(const j of [1,2]){
+    await dialog.locator('.hs-interval').nth(j).click();
+    assert.match(await dialog.innerText(),/Interval unavailable/);
+    assert.equal(await btn('Explain interval…',dialog).count(),0);
+  }
+  await press('Escape');assert.deepEqual(await state(),changed);
+  // Identical text can conceal a change of entry mode. Both files
+  // must use the selected version's marker on every worker trial.
+  const legacy=async(n,fixed)=>{
+    const w=new ExcelJS.Workbook(),s=w.addWorksheet('Fees');
+    s.addRows([[n],[-4],[5]]);
+    const formula='SUM(IF(A1:A3>0,A1:A3,0))';
+    if(fixed)s.fillFormula('B1:B1',formula,[n+5],'array');
+    else s.getCell('B1').value={formula,result:n+1};
+    return Buffer.from(await w.xlsx.writeBuffer());
+  };
+  await openFile('Current.xlsx',await legacy(6,true));
+  await p.waitForFunction(()=>book.name==='Current');
+  await go('Fees!B1');const original=await state();
+  await menu('Review','Explain a change…');
+  await desk.getByLabel('Baseline workbook').setInputFiles({name:'Earlier.xlsx',mimeType:'application/octet-stream',buffer:await legacy(2,false)});
+  await permit(/Allow formula access/);await permit(/Include one revised/);await permit(/Require matching saved results/);
+  await click('Explain change');await desk.locator('.ch-results,.problem:not(:empty)').first().waitFor();
+  assert.equal(await desk.locator('.problem').innerText(),'');
+  assert.match(await desk.innerText(),/4 of 4 matched/);
+  assert.match(await desk.innerText(),/Formula mode · Implicit intersection → Fixed array/);
+  assert.deepEqual(await desk.locator('.ch-formula code').allTextContents(),Array(2).fill('=SUM(IF(A1:A3>0,A1:A3,0))'));
+  const report=await download('Excel report');
+  const xmlMode=Object.values(unzipSync(report)).map(strFromU8).join('');
+  assert.match(xmlMode,/Implicit intersection/);assert.match(xmlMode,/Fixed array/);
+  assert.doesNotMatch(xmlMode,/SUM\(IF\(/);
+  save('Array-Mode',report);
+  await click('Close');assert.deepEqual(await state(),original);assert.deepEqual(net,[]);
+},{offline:true});

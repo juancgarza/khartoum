@@ -1,0 +1,151 @@
+namespace khartoum
+
+// A worksheet range of separators describes one set of alternatives.
+// Only the text and its scalar options expand into output coordinates.
+priv struct TextMark {
+    raw: str, folded: str, row: bool,
+}
+
+priv struct Delimiters {
+    choices: Vec<TextMark> = [],
+    shortest: u64 = 1048577,
+    empty: bool = false,
+    error: str = "",
+}
+
+priv struct DelimiterHit {
+    start: u64, end: u64, row: bool = false,
+}
+
+priv fn collect_delimiters(mut sheet: Sheet,mut marks: Delimiters,arg: str,row: bool,split: bool,depth: u64) fails { Fault } {
+    // Classic single-cell formulas intersect a referenced TEXTBEFORE
+    // or TEXTAFTER argument. Literal arrays still supply all choices.
+    let src = if split || explicit_array(arg) { operand(mut sheet,arg,depth)? }
+        else { value_operand(mut sheet,arg,depth)? }
+    let count = stored_rows(sheet,src)*src.area.width()
+    if count>250000 { fail Fault { code:"#SIZE!" } }
+    for i in 0..count {
+        let v = fetch(mut sheet,src,i,depth)?
+        let text = formula_string(v)
+        if split && text.is_empty() { fail Fault {code:"#VALUE!"} }
+        if text.is_empty() {
+            marks.empty = true
+            continue
+        }
+        let chars = chars_count(text)
+        marks.shortest = std.num.min(marks.shortest,chars)
+        marks.choices.push(TextMark { raw:text.clone(),folded:case_key(text),row })
+    }
+}
+
+// Return byte offsets in the searched string. Traverse backwards for
+// negative instance numbers so even overlapping separators start at
+// the requested end. Only complete UTF-8 delimiters can match.
+priv fn next_delimiter(text: str,from: u64,marks: Delimiters,fold: bool,back: bool) -> DelimiterHit fails { Fault } {
+    let at = from
+    let work: u64 = 0
+    while (back && at>0) || (!back && at<text.len()) {
+        for mark in marks.choices {
+            work += 1
+            if work>32000000 { fail Fault {code:"#SIZE!"} }
+            let sep = if fold { mark.folded } else { mark.raw }
+            if back {
+                if at>=sep.len() && text.byte(at-sep.len())==sep.byte(0) && text[at-sep.len()..at]==sep {
+                    return DelimiterHit {start:at-sep.len(),end:at,row:mark.row}
+                }
+            } else if text[at..].starts_with(sep) {
+                return DelimiterHit {start:at,end:at+sep.len(),row:mark.row}
+            }
+        }
+        if back {
+            at -= 1
+            while at>0 && (text.byte(at) & 192)==128 { at -= 1 }
+        } else { at += std.text.decode_char(text,at).len }
+    }
+    DelimiterHit {start:at,end:at}
+}
+
+priv fn text_mode(v: Value,rules: DateInput) -> bool fails { Fault } {
+    let mode = number_in(v,rules)?
+    if mode!=0.0 && mode!=1.0 { fail Fault {code:"#VALUE!"} }
+    mode==1.0
+}
+
+priv fn text_part(before: bool,explicit_instance: bool,marks: Delimiters,values: Vec<Value>,rules: DateInput) -> Value fails { Fault } {
+    let source = values[0]
+    if !source.error.is_empty() { fail Fault {code:source.error.clone()} }
+    if !marks.error.is_empty() { fail Fault {code:marks.error.clone()} }
+    let text = formula_string(source)
+    let nth = std.f64.floor(number_in(values[1],rules)?)
+    let fold = text_mode(values[2],rules)?
+    let match_end = text_mode(values[3],rules)?
+    if nth==0.0 { fail Fault {code:"#VALUE!"} }
+    if text.is_empty() && source.string { return string_value("") }
+    let len = chars_count(text)
+    if std.f64.abs(nth)>len.to_f64() { fail Fault { code:"#VALUE!" } }
+    let back = nth<0.0
+    if marks.empty {
+        if before==back { return string_value(text) }
+        return string_value("")
+    }
+    if explicit_instance && marks.shortest>len { fail Fault {code:"#VALUE!"} }
+    let search = if fold { case_key(text) } else { text.clone() }
+    let at = if back { search.len() } else { 0 }
+    let need = std.f64.abs(nth).to_u64()
+    for n in 1..need+1 {
+        let hit = next_delimiter(search,at,marks,fold,back)?
+        if hit.start==hit.end {
+            if match_end && n==need {
+                if before!=back { return string_value(text) }
+                return string_value("")
+            }
+            let missing = values[4]
+            if blank(missing) { return string_value("") }
+            return missing.clone()
+        }
+        if n==need {
+            let edge = if before { hit.start } else { hit.end }
+            let pos = if fold { after_chars(text,0,chars_count(search[..edge])) } else { edge }
+            if before { return string_value(text[..pos].clone()) }
+            return string_value(text[pos..].clone())
+        }
+        at = if back { hit.start } else { hit.end }
+    }
+    fail Fault {code:"#N/A"}
+}
+
+priv fn split_text(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,2,6)?
+    let inputs = Inputs {}
+    add_input(mut inputs,element_operand(mut sheet,args[0],depth)?)
+    let marks = Delimiters {}
+    try { collect_delimiters(mut sheet,mut marks,args[1],false,false,depth)? }
+        catch { Fault { code } => { marks.error = code } }
+    for i in 2..6 {
+        if i<args.len() && !args[i].is_empty() {
+            add_input(mut inputs,element_operand(mut sheet,args[i],depth)?)
+        } else {
+            let value = if i==2 { number(1.0) } else if i==5 { Value { error:"#N/A" } } else { number(0.0) }
+            add_input(mut inputs,Operand {value})
+        }
+    }
+    let explicit_instance = args.len()>2 && !args[2].is_empty()
+    let size = element_count(sheet,inputs)?
+    let rules = date_input(sheet)
+    let data: Vec<Value> = Vec.with_capacity(size)
+    for i in 0..size {
+        // An error in if_not_found belongs only to a failed search.
+        let values: Vec<Value> = []
+        for src in inputs.sources {
+            values.push(broadcast(mut sheet,src,i%inputs.width,i/inputs.width,depth))
+        }
+        let v = try { text_part(op=="TEXTBEFORE",explicit_instance,marks,values,rules)? }
+            catch { Fault { code } => Value {error:code} }
+        if inputs.width*inputs.height==1 {
+            if !v.error.is_empty() { fail Fault {code:v.error.clone()} }
+            return v
+        }
+        data.push(v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
+}

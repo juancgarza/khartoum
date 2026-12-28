@@ -1,0 +1,154 @@
+namespace khartoum
+
+priv fn smooth_loss(v: f64,equal: bool) -> f64 {
+    if equal { std.f64.abs(v) } else { std.f64.max(0.0,v) }
+}
+
+priv fn smooth_violation(dom: SmoothDomain,values: Vec<f64>,goal: f64) -> f64 {
+    let residual = smooth_residuals(dom,values,goal)
+    let value: f64 = 0.0
+    for j in 0..residual.len() { value += dom.weights[j+1]*smooth_loss(residual[j],dom.equal[j]) }
+    value
+}
+
+priv fn smooth_prediction(step: Vec<f64>,model: SmoothModel) -> f64 {
+    let value: f64 = 0.0
+    for j in 0..model.rows.r.len() {
+        let residual = model.rows.r[j]+smooth_product(model.rows.a,j,step)
+        value += smooth_loss(residual,model.rows.equality[j])
+    }
+    value
+}
+
+priv fn smooth_feasible(req: SolverRequest,values: Vec<f64>) -> bool {
+    if values.len()!=req.rules.len()+1 { return false }
+    for i in 0..req.rules.len() {
+        let relation = req.rules[i].relation
+        let v = values[i+1]
+        if (relation!=3 && v>2e-8) || (relation!=1 && v< -2e-8) { return false }
+    }
+    req.direction!=3 || std.f64.abs(values[0]-req.goal)<=2e-9*std.f64.max(1.0,std.f64.abs(req.goal))
+}
+
+priv fn smooth_limits(model: SmoothModel,dom: SmoothDomain,x: Vec<f64>,radius: f64) -> SmoothRows {
+    let rows = model.rows.clone()
+    for j in 0..x.len() {
+        for sign in [1.0f64,-1.0] {
+            let room = if sign>0.0 { dom.upper[j]-x[j] } else { x[j]-dom.lower[j] }
+            rows.r.push(-std.f64.min(radius,std.f64.max(0.0,room/dom.scale[j])))
+            rows.equality.push(false)
+            for k in 0..x.len() { rows.a.push(if j==k { sign } else { 0.0 }) }
+        }
+    }
+    rows
+}
+
+priv fn smooth_lagrangian(model: SmoothModel,multipliers: Vec<f64>) -> Vec<f64> {
+    let g = model.gradient.clone()
+    for i in 0..model.rows.r.len() {
+        for j in 0..g.len() { g[j] += multipliers[i]*model.rows.a[i*g.len()+j] }
+    }
+    g
+}
+
+priv fn smooth_stationary(dom: SmoothDomain,x: Vec<f64>,model: SmoothModel,multipliers: Vec<f64>,tol: f64) -> bool {
+    let g = smooth_lagrangian(model,multipliers)
+    for j in 0..x.len() {
+        if g[j]>tol && x[j]-dom.lower[j]>2e-9*dom.scale[j] { return false }
+        if g[j]< -tol && dom.upper[j]-x[j]>2e-9*dom.scale[j] { return false }
+    }
+    for i in 0..dom.indices.len() {
+        if !dom.equal[i] && multipliers[i]>tol && model.rows.r[i]< -tol { return false }
+    }
+    true
+}
+
+// Powell's damped BFGS update keeps the quadratic model positive definite,
+// using the same multipliers for the two Lagrangian gradients.
+priv fn smooth_curvature(hessian: Vec<f64>,step: Vec<f64>,old: SmoothModel,next: SmoothModel,multipliers: Vec<f64>) -> Vec<f64> {
+    let n = step.len()
+    let y = smooth_lagrangian(next,multipliers)
+    let before = smooth_lagrangian(old,multipliers)
+    let bs = zeros(n)
+    for i in 0..n {
+        bs[i] = smooth_product(hessian,i,step)
+        y[i] -= before[i]
+    }
+    let sbs = smooth_inner(step,bs)
+    let sy = smooth_inner(step,y)
+    if sbs<1e-24 { return hessian.clone() }
+    if sy<0.2*sbs {
+        let theta = 0.8*sbs/(sbs-sy)
+        for j in 0..n { y[j] = theta*y[j]+(1.0-theta)*bs[j] }
+    }
+    let curvature = smooth_inner(step,y)
+    if curvature<1e-24 { return hessian.clone() }
+    let result = hessian.clone()
+    for i in 0..n {
+        for j in 0..=i {
+            let value = hessian[i*n+j]+y[i]*y[j]/curvature-bs[i]*bs[j]/sbs
+            if !std.f64.is_finite(value) || (i==j && (value<1e-15 || value>1e15)) { return smooth_identity(n) }
+            result[i*n+j] = value
+            result[j*n+i] = value
+        }
+    }
+    result
+}
+
+priv struct SmoothTrial {
+    x: Vec<f64> = [],
+    values: Vec<f64> = [],
+    delta: Vec<f64> = [],
+    alpha: f64 = 0.0,
+}
+
+priv fn smooth_move(mut sheet: Sheet,req: SolverRequest,dom: SmoothDomain,x: Vec<f64>,direction: Vec<f64>,alpha: f64,mut work: LinearWork) -> SmoothTrial fails { Fault } {
+    let trial = SmoothTrial {x:x.clone(),alpha}
+    for j in 0..x.len() {
+        trial.x[j] = smooth_clip(dom,j,x[j]+dom.scale[j]*alpha*direction[j])
+        trial.delta.push((trial.x[j]-x[j])/dom.scale[j])
+    }
+    trial.values = smooth_attempt(mut sheet,req,trial.x,mut work)?
+    trial
+}
+
+priv fn smooth_improvement(dom: SmoothDomain,base: Vec<f64>,trial: Vec<f64>,goal: f64,penalty: f64) -> f64 {
+    if trial.is_empty() { return -1e100 }
+    let cost = dom.weights[0]*dom.cost*(base[0]-trial[0])
+    let reduction = smooth_violation(dom,base,goal)-smooth_violation(dom,trial,goal)
+    cost+penalty*reduction
+}
+
+// A single correction to the tangent model can rescue an otherwise good
+// full step on a curved equality before backtracking along the direction.
+priv fn smooth_search(mut sheet: Sheet,req: SolverRequest,dom: SmoothDomain,current: SmoothTrial,model: SmoothModel,
+    hessian: Vec<f64>,rows: SmoothRows,direction: Vec<f64>,predicted: f64,penalty: f64,mut work: LinearWork) -> SmoothTrial fails { Fault } {
+    let alpha: f64 = 1.0
+    let base = current.values.clone()
+    let tolerance = 1e-14*std.f64.max(1.0,std.f64.abs(base[0])*dom.weights[0])
+    for i in 0..28 {
+        let trial = smooth_move(mut sheet,req,dom,current.x,direction,alpha,mut work)?
+        let gain = smooth_improvement(dom,base,trial.values,req.goal,penalty)
+        let cutoff = 1e-4*alpha*std.f64.max(predicted,0.0)
+        if gain>=cutoff && gain>0.0 { return trial }
+        if gain>= -tolerance && predicted<1e-11 && !trial.values.is_empty() && smooth_feasible(req,trial.values) { return trial }
+        if i==0 && !dom.indices.is_empty() && !trial.values.is_empty() {
+            let shifted = rows.clone()
+            let r = smooth_residuals(dom,trial.values,req.goal)
+            for j in 0..r.len() {
+                shifted.r[j] = dom.weights[j+1]*r[j]-smooth_product(rows.a,j,direction)
+            }
+            if (try smooth_qp(hessian,model.gradient,shifted,r.len(),penalty,mut work)) is .Ok(correction) {
+                let dist: f64 = 0.0
+                for j in 0..direction.len() { dist = std.f64.max(dist,std.f64.abs(correction.p[j]-direction[j])) }
+                if dist<0.6*smooth_size(direction) {
+                    let better = smooth_move(mut sheet,req,dom,current.x,correction.p,1.0,mut work)?
+                    let corrected = smooth_improvement(dom,base,better.values,req.goal,penalty)
+                    if corrected>cutoff { return better }
+                }
+            }
+        }
+        alpha *= 0.5
+    }
+    SmoothTrial {}
+}

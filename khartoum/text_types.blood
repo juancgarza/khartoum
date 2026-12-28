@@ -1,0 +1,165 @@
+namespace khartoum
+
+// Infer types on individual fields. A supplied value is data even if it looks
+// like a formula, an error, or a reference to a service.
+priv struct TextCell { value: Value, kind: str }
+
+priv fn text_locale(mut p: TextLayout,locale: str) fails { Fault } {
+    if locale.is_empty() { return }
+    let code = uppercase(locale.replace("_","-"))
+    let parts = code.split("-")
+    let lang = parts[0].clone()
+    let bad = Fault { code: "#VALUE!" }
+    if parts.len()>3 || !matches(" EN ES FR IT NL DE PL PT RU CS SE SV NO FI DA NB HU TR RO SK EL UK JA ZH KO HI ID AR HE TH VI ",lang) { fail bad }
+    for part in parts {
+        if part.len()<2 || part.len()>4 { fail bad }
+        for j in 0..part.len() {
+            if !letter(part.byte(j)) && !digit(part.byte(j)) { fail bad }
+        }
+    }
+    p.day_first = !matches(" EN EN-US EN-PH EN-CA ES-US ZH-TW ",code)
+    p.india = code.ends_with("-IN") || code=="HI"
+    if code.ends_with("-CH") {
+        p.grouping = "’"
+    } else if matches(" ES-MX ES-DO ES-GT ES-PA ES-PE ES-PR ES-SV ES-US ES-HN ES-NI EN-ZA ",code) {
+        p.decimal = "."
+        p.grouping = ","
+    } else if matches(" ES FR IT NL DE PL PT RU CS SE SV NO FI DA NB HU TR RO SK EL UK ID VI ",lang) {
+        p.decimal = ","
+        p.grouping = if matches(" FR RU CS SE SV NO FI NB PL SK HU UK ",lang) || code=="PT-PT" { " " } else { "." }
+    }
+}
+
+priv fn text_number_groups(text: str,p: TextLayout) -> str fails { Fault } {
+    let invalid = Fault { code: "#VALUE!" }
+    let decimal = text.split(p.decimal)
+    if decimal.len()>2 { fail invalid }
+    if p.decimal!="." && p.grouping!="." && text.contains(".") { fail invalid }
+    let whole = decimal[0].clone()
+    if !p.grouping.is_empty() && text.contains(p.grouping) {
+        if decimal.len()==2 && decimal[1].contains(p.grouping) { fail invalid }
+        let body = if whole.starts_with("-") || whole.starts_with("+") { whole[1..].clone() } else { whole.clone() }
+        let segments = body.split(p.grouping)
+        for j in 0..segments.len() {
+            let part = segments[j].clone()
+            let width: u64 = if p.india && j+1<segments.len() { 2 } else { 3 }
+            if part.is_empty() || part.len()>width || (j>0 && part.len()!=width) { fail invalid }
+            for k in 0..part.len() {
+                if !digit(part.byte(k)) { fail invalid }
+            }
+        }
+        whole = whole.replace(p.grouping,"")
+    }
+    if decimal.len()>1 { return "$whole.${decimal[1]}" }
+    whole
+}
+
+priv fn text_amount(raw: str,p: TextLayout) -> TextCell fails { Fault } {
+    text_amount_currency(raw,p,"")?
+}
+
+priv fn text_amount_currency(raw: str,p: TextLayout,currency: str) -> TextCell fails { Fault } {
+    let bad = Fault { code: "#VALUE!" }
+    let text = raw.trim()
+    if text.is_empty() || text.len()>140 { fail bad }
+    let negative = false
+    if p.trailing && text.ends_with("-") {
+        negative = true
+        text = text[..text.len()-1].trim()
+    } else if text.starts_with("(") && text.ends_with(")") {
+        negative = true
+        text = text[1..text.len()-1].trim()
+    }
+    if negative && (text.starts_with("-") || text.starts_with("+")) { fail bad }
+    let kind = "n"
+    if text.ends_with("%") {
+        kind = "p"
+        text = text[..text.len()-1].trim()
+    } else {
+        let symbols: Vec<str> = if currency.is_empty() { ["$$","€","£","¥","₹"] } else { [currency.clone()] }
+        for symbol in symbols {
+            if text.starts_with(symbol) {
+                text = text[symbol.len()..].trim()
+                break
+            }
+            if text.ends_with(symbol) {
+                text = text[..text.len()-symbol.len()].trim()
+                break
+            }
+            if text.starts_with("-$symbol") {
+                text = "-${text[symbol.len()+1..].trim()}"
+                break
+            }
+        }
+    }
+    if p.grouping==" " { text = text.replace("\u{a0}"," ").replace("\u{202f}"," ") }
+    if p.grouping=="’" { text = text.replace("'","’") }
+    if p.decimal!="." || (!p.grouping.is_empty() && text.contains(p.grouping)) {
+        text = text_number_groups(text,p)?
+    }
+    if text.starts_with("+") {
+        text = text[1..].clone()
+        if text.starts_with("-") || text.starts_with("+") { fail bad }
+    }
+    if text.is_empty() || !(digit(text.byte(0)) || text.starts_with("-") || text.starts_with(".")) { fail bad }
+    let n = std.num.parse_f64(text) ?? { fail bad }
+    if !std.f64.is_finite(n) || (negative && n<0.0) { fail bad }
+    if kind=="p" { n /= 100.0 }
+    TextCell { kind: kind, value: number(if negative { -n } else { n }) }
+}
+
+// Explicit date columns accept all six field orders, with separators or
+// compact six/eight-digit values. Reject e.g. 31 April rather than roll it.
+priv fn text_date_columns(text: str,kind: str) -> i64 fails { Fault } {
+    let bad = Fault { code: "#VALUE!" }
+    if text.len()<5 || text.len()>40 { fail bad }
+    let parts = text.replace("-","/").replace(".","/").replace(" ","/").split("/")
+    if parts.len()==1 && (text.len()==8 || text.len()==6) {
+        parts = []
+        let pos: u64 = 0
+        for j in 0..3 {
+            let size: u64 = if kind.byte(j)==121 && text.len()==8 { 4 } else { 2 }
+            parts.push(text[pos..pos+size].clone())
+            pos += size
+        }
+    }
+    if parts.len()!=3 { fail bad }
+    let year: i64 = 0
+    let month: i64 = 0
+    let day: i64 = 0
+    for j in 0..3 {
+        let part = parts[j].trim()
+        if kind.byte(j)==121 { year = input_year(part)? }
+        else if kind.byte(j)==100 { day = parse_part(part)? }
+        else if !part.is_empty() && letter(part.byte(0)) { month = month_number(uppercase(part))? }
+        else { month = parse_part(part)? }
+    }
+    if month<1 || month>12 || day<1 || day>month_length(year,month) { fail bad }
+    date_serial(year,month,day)?
+}
+
+priv fn text_cell(field: str,p: TextLayout,x: u64,now: f64) -> TextCell {
+    let shift: i64 = if p.date1904 { 1462 } else { 0 }
+    let kind = if x<p.kinds.len() { p.kinds[x].clone() } else { "general" }
+    if kind=="skip" { return TextCell { kind: "x", value: Value {} } }
+    let input = if p.trim { field.trim() } else { field.clone() }
+    if input.is_empty() { return TextCell { kind: "", value: Value {} } }
+    let text = input.trim()
+    if kind=="general" && text.len()<=140 && !text.is_empty() {
+        if digit(text.byte(0)) && digit(text.byte(text.len()-1)) && (p.decimal=="." || !text.contains(".")) &&
+           (p.grouping.is_empty() || !text.contains(p.grouping)) && (try std.num.parse_f64(text)) is .Ok(n) &&
+           std.f64.is_finite(n) { return TextCell { kind: "n", value: number(n) } }
+        if uppercase(text)=="TRUE" || uppercase(text)=="FALSE" {
+            return TextCell { kind: "b", value: logical(uppercase(text)=="TRUE") }
+        }
+        if (try text_amount(text,p)) is .Ok(amount) { return amount }
+        if (text.contains(":") || (text.len()>=5 && (text.contains("-") || text.contains("/") || text.contains(".")))) &&
+           (try date_time(text,DateInput { day_first:p.day_first, now:now, offset:shift })) is .Ok(date) {
+            let tag = if date.day<0 { "t" } else if date.timed { "m" } else { "d" }
+            return TextCell { kind: tag, value: number(serial_value(date)) }
+        }
+    } else if kind!="general" && kind!="text" && (try text_date_columns(text,kind)) is .Ok(day) {
+        if day>=shift { return TextCell { kind: "d", value: number((day-shift).to_f64()) } }
+    }
+    TextCell { kind: "s", value: string_value(input) }
+}

@@ -1,0 +1,158 @@
+namespace khartoum
+
+// Both the file functions and Text to Columns consume these logical records.
+// Newlines inside quotes don't contribute to skip_rows or take_rows. Worksheet
+// cells already have row boundaries, even if a cell embeds an unquoted LF.
+@derive(std.Json)
+priv struct TextLayout {
+    delimiter: str = "\t", qualifier: str = "\"", combine: bool = false,
+    alternatives: bool = false, breaks: Vec<u64> = [], kinds: Vec<str> = [],
+    skip_rows: i64 = 0, take_rows: i64 = 1048576, trim: bool = false,
+    trailing: bool = false, decimal: str = ".", grouping: str = ",",
+    day_first: bool = false, india: bool = false, date1904: bool = false,
+}
+
+priv struct TextRows {
+    fields: Vec<str> = [], ends: Vec<u64> = [], first: u64 = 0,
+    count: u64 = 0, width: u64 = 0,
+}
+
+priv fn check_layout(p: TextLayout) fails { Fault } {
+    let bad = Fault { code: "#VALUE!" }
+    if p.breaks.len()>=16384 || p.kinds.len()>16384 || p.take_rows< -9007199254740991 || p.take_rows>9007199254740991 ||
+       p.skip_rows< -9007199254740991 || p.skip_rows>9007199254740991 { fail bad }
+    if p.breaks.is_empty() {
+        if p.delimiter.is_empty() || p.delimiter.len()>128 || p.delimiter.contains("\n") ||
+           p.delimiter.contains("\r") || !(p.qualifier.is_empty() || p.qualifier=="\"" || p.qualifier=="'") ||
+           (!p.qualifier.is_empty() && p.delimiter.contains(p.qualifier)) { fail bad }
+    } else {
+        let previous: u64 = 0
+        for pos in p.breaks {
+            if pos<=previous || pos>4194304 { fail bad }
+            previous = pos
+        }
+    }
+    if chars_count(p.decimal)!=1 || chars_count(p.grouping)>1 || p.decimal==p.grouping { fail bad }
+    for kind in p.kinds {
+        if !matches(" general text skip mdy dmy ymd ydm dym myd ",kind) { fail bad }
+    }
+}
+
+priv fn text_divider(s: str,i: u64,p: TextLayout) -> u64 {
+    if i>=s.len() { return 0 }
+    if !p.alternatives {
+        if s.byte(i)!=p.delimiter.byte(0) || i+p.delimiter.len()>s.len() { return 0 }
+        for j in 1..p.delimiter.len() {
+            if s.byte(i+j)!=p.delimiter.byte(j) { return 0 }
+        }
+        return p.delimiter.len()
+    }
+    let size = std.text.decode_char(s,i).len
+    if p.delimiter.contains(s[i..i+size]) { size } else { 0 }
+}
+
+priv fn text_line_end(s: str,i: u64,cell: bool) -> bool {
+    i>=s.len() || (!cell && (s.byte(i)==10 || s.byte(i)==13))
+}
+
+priv fn text_field(s: str,mut at: u64,p: TextLayout,cell: bool) -> str fails { Fault } {
+    if !cell && p.delimiter=="," && p.qualifier=="\"" {
+        return read_field(s,mut at,44) ?? { fail Fault { code: "#VALUE!" } }
+    }
+    let start = at
+    if at<s.len() && !p.qualifier.is_empty() && s.byte(at)==p.qualifier.byte(0) {
+        at += 1
+        let mark = at
+        let out = ""
+        while at<s.len() {
+            if s.byte(at)!=p.qualifier.byte(0) { at += 1
+                continue }
+            out.push(s[mark..at])
+            at += 1
+            if text_line_end(s,at,cell) || text_divider(s,at,p)>0 { return out }
+            if s.byte(at)!=p.qualifier.byte(0) { break }
+            out.push(p.qualifier)
+            at += 1
+            mark = at
+        }
+        fail Fault { code: "#VALUE!" }
+    }
+    while !text_line_end(s,at,cell) && text_divider(s,at,p)==0 {
+        if p.alternatives { at += std.text.decode_char(s,at).len }
+        else { at += 1 }
+    }
+    s[start..at].clone()
+}
+
+priv fn push_text_field(mut rows: TextRows,start: u64,field: str) fails { Fault } {
+    if rows.fields.len()>=250000 || rows.fields.len()-start>=16384 || (field.len()>32767 && chars_count(field)>32767) {
+        fail Fault { code: "#SIZE!" }
+    }
+    rows.fields.push(field.clone())
+}
+
+priv fn text_row(mut rows: TextRows,s: str,mut at: u64,p: TextLayout,cell: bool) fails { Fault } {
+    let start = rows.fields.len()
+    if p.breaks.is_empty() {
+        while true {
+            let field = text_field(s,mut at,p,cell)?
+            push_text_field(mut rows,start,field)?
+            if text_line_end(s,at,cell) { break }
+            let offset = text_divider(s,at,p)
+            if offset==0 { fail Fault { code: "#VALUE!" } }
+            at += offset
+            if p.combine {
+                while at<s.len() {
+                    let next = text_divider(s,at,p)
+                    if next==0 { break }
+                    at += next
+                }
+            }
+        }
+    } else {
+        let begin = at
+        while !text_line_end(s,at,cell) { at += 1 }
+        let text = s[begin..at]
+        let previous: u64 = 0
+        let pos: u64 = 0
+        for cut in p.breaks {
+            let end = after_chars(text,pos,cut-previous)
+            push_text_field(mut rows,start,text[pos..end].clone())?
+            previous = cut
+            pos = end
+        }
+        push_text_field(mut rows,start,text[pos..].clone())?
+    }
+    rows.ends.push(rows.fields.len())
+    if at<s.len() {
+        if s.byte(at)==13 && at+1<s.len() && s.byte(at+1)==10 { at += 1 }
+        at += 1
+    }
+}
+
+priv fn text_start(rows: TextRows,y: u64) -> u64 {
+    if y==0 { 0 } else { rows.ends[y-1] }
+}
+
+priv fn text_rows(s: str,lines: Vec<str>,p: TextLayout) -> TextRows fails { Fault } {
+    check_layout(p)?
+    let rows = TextRows {}
+    if lines.is_empty() {
+        let at: u64 = if s.starts_with("\u{feff}") { 3 } else { 0 }
+        while at<s.len() { text_row(mut rows,s,mut at,p,false)? }
+    } else {
+        for line in lines {
+            let at: u64 = 0
+            text_row(mut rows,line,mut at,p,true)?
+        }
+    }
+    let rest = take_slice(rows.ends.len(),p.skip_rows,true)
+    let result = take_slice(rest.count,p.take_rows,false)
+    rows.first = rest.start+result.start
+    rows.count = result.count
+    for y in rows.first..rows.first+rows.count {
+        rows.width = std.num.max(rows.width,rows.ends[y]-text_start(rows,y))
+    }
+    let _ = array_size(rows.width,rows.count)?
+    rows
+}

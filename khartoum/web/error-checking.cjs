@@ -1,0 +1,42 @@
+'use strict';
+const fs=require('node:fs'),{strFromU8,unzipSync}=require('fflate');
+require('./harness.cjs')('Formula reviews, repair suggestions and saved exceptions',async({p,run,menu,assert,exportFile,openFile,go,press})=>{
+  await run(()=>{
+    const s=sheet('Seats',[['Rate','Offer','ID'],['10','=A2*1.2',"'032"],['20','=A3*1.5'],['40','=A4*1.2'],
+        ['=SUM(A2:A3)','=A5/0'],['=D6+1'],['=A2*2']]);
+    s.styles.A7={locked:false};
+    loadBook({name:'Review',index:0,sheets:[s,sheet('Other',[['=1/0']])]});
+  });
+  const pane=p.locator('.error-window'),item=pane.locator('.issue-box'),btn=name=>pane.getByRole('button',{name,exact:true});
+  const filter=kind=>pane.getByLabel('Check for',{exact:true}).selectOption(kind);
+  const ignore=()=>btn('Ignore error').click();
+  await menu('Audit','Error checking…');
+  assert.equal(await p.locator('#grid .issue-marker').count(),2);
+  assert.match(await item.textContent(),/Number stored as text/);
+  await ignore();assert.equal(await p.locator('#grid .issue-marker').count(),1);
+  await filter('formula');assert.equal(await pane.locator('.suggestion').textContent(),'=A3*1.2');
+  if(process.env.SHOTS)await p.screenshot({path:'/tmp/kh-issue.png'});
+  await btn('Match neighbors').click();
+  assert.equal(await run(()=>raw(1,2)),'=A3*1.2');
+  await press('Control+z');assert.equal(await run(()=>raw(1,2)),'=A3*1.5');
+  await press('Control+y');assert.equal(await run(()=>raw(1,2)),'=A3*1.2');
+  await filter('formulaRange');await btn('Include omitted cells').click();
+  assert.equal(await run(()=>valueAt(0,4)),'70');
+  await filter('emptyCellReference');assert.match(await item.textContent(),/D6/);
+  await filter('unlockedFormula');assert.match(await item.textContent(),/A7/);
+  await filter('evalError');assert.match(await item.textContent(),/#DIV\/0!/);
+  await ignore();assert.equal(await p.locator('#grid .issue-marker').count(),0);
+  await pane.getByLabel('Check range').selectOption('all');assert.match(await item.textContent(),/Other!A1/);
+  const bytes=await exportFile('Excel workbook (.xlsx)');
+  if(process.env.AUDIT_OUT)fs.writeFileSync(process.env.AUDIT_OUT+'/Issues.xlsx',bytes);
+  const xml=strFromU8(unzipSync(bytes)['xl/worksheets/sheet1.xml']);
+  assert.match(xml,/ignoredError sqref="C2" numberStoredAsText="1"/);
+  assert.match(xml,/ignoredError sqref="B5" evalError="1"/);
+  await openFile('Issues.xlsx',bytes);await p.waitForFunction(()=>book.name==='Issues');
+  assert.equal(await p.locator('#grid .issue-marker').count(),0);
+  await btn('Reset ignored').click();assert.equal(await p.locator('#grid .issue-marker').count(),2);
+  await filter('numberStoredAsText');await btn('Convert to number').click();
+  assert.deepEqual(await run(()=>[valueAt(2,1),model.getCellType(0,2,3)]),['32',1]);
+  await filter('evalError');await btn('Trace error').click();
+  assert.equal(await pane.count(),0);assert.equal(await p.locator('.trace-tool').count(),1);
+});

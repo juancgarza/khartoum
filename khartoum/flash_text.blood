@@ -1,0 +1,109 @@
+namespace khartoum
+
+// Flash Fill builds a short concatenation of literals and extractions from
+// fields in the same row. All byte offsets in a span are UTF-8 boundaries.
+@derive(std.Json)
+priv struct FillPart {
+    field: u64 = 0, kind: str = "whole", slot: i64 = 1,
+    offset: u64 = 0, length: u64 = 0, mode: str = "", text: str = "",
+}
+
+priv struct FillSpan { start: u64, end: u64 }
+priv struct FillSource {
+    input: str = "", words: Vec<FillSpan> = [], letters: Vec<FillSpan> = [],
+    numbers: Vec<FillSpan> = [], offsets: Vec<u64> = [], digits: str = "",
+}
+
+priv fn fill_class(n: u64) -> u64 {
+    if n<128 {
+        if letter(n.to_u8()) { return 1 }
+        if digit(n.to_u8()) { return 2 }
+        return 0
+    }
+    if case_lookup(UCD_LETTERS,n)!=0 || case_lookup(UCD_MARKS,n)!=0 { return 1 }
+    if n>=65296 && n<=65305 { return 2 }
+    0
+}
+
+priv fn fill_span(mut spans: Vec<FillSpan>,p: u64,end: u64) {
+    let i = spans.len()
+    if i>0 && spans[i-1].end==p { spans[i-1].end = end }
+    else { spans.push(FillSpan { start:p,end }) }
+}
+
+priv fn fill_parse(raw: str) -> FillSource {
+    let s = FillSource { input:raw.trim().clone() }
+    let p: u64 = 0
+    for ch in s.input.chars() {
+        let k = fill_class(ch.to_u64())
+        let end = p+std.text.decode_char(s.input,p).len
+        s.offsets.push(p)
+        if ch>32 && ch!=160 && ch!=12288 { fill_span(mut s.words,p,end) }
+        if k==1 { fill_span(mut s.letters,p,end) }
+        if k==2 {
+            fill_span(mut s.numbers,p,end)
+            std.text.push_scalar(mut s.digits,ch)
+        }
+        p = end
+    }
+    s.offsets.push(p)
+    s
+}
+
+priv fn fill_token(input: str,spans: Vec<FillSpan>,slot: i64) -> str {
+    let pos = if slot<0 { spans.len().to_i64()+slot } else { slot-1 }
+    if pos<0 || pos.to_u64()>=spans.len() { return "" }
+    let r = spans[pos.to_u64()]
+    input[r.start..r.end].clone()
+}
+
+priv fn fill_slice(s: FillSource,p: FillPart) -> str {
+    if p.kind=="whole" { return s.input.clone() }
+    if p.kind=="words" { return fill_token(s.input,s.words,p.slot) }
+    if p.kind=="letters" { return fill_token(s.input,s.letters,p.slot) }
+    if p.kind=="numbers" { return fill_token(s.input,s.numbers,p.slot) }
+    if p.kind=="digits" { return s.digits.clone() }
+    if p.kind=="compact" {
+        let out = ""
+        for w in s.words { out.push(s.input[w.start..w.end]) }
+        return out
+    }
+    if p.kind=="initials" {
+        let out = ""
+        for w in s.letters {
+            let end = after_chars(s.input,w.start,1)
+            out.push(s.input[w.start..end])
+        }
+        return out
+    }
+    if p.kind=="pad" {
+        if s.input.is_empty() || s.digits!=s.input { return "" }
+        let out = ""
+        while out.len()+s.input.len()<p.length { out.push("0") }
+        out.push(s.input)
+        return out
+    }
+    if p.kind=="before" || p.kind=="after" {
+        let at = s.input.find(p.text) ?? { return "" }
+        if p.kind=="before" { return s.input[0..at].trim().clone() }
+        return s.input[at+p.text.len()..].trim().clone()
+    }
+    if p.kind=="slice" {
+        let n = s.offsets.len()-1
+        if p.offset+p.length>n { return "" }
+        let start = if p.slot>0 { p.offset } else { n-p.offset-p.length }
+        return s.input[s.offsets[start]..s.offsets[start+p.length]].clone()
+    }
+    ""
+}
+
+priv fn fill_piece(s: FillSource,p: FillPart) -> str {
+    let part = fill_slice(s,p)
+    if p.mode=="first" || p.mode=="FIRST" || p.mode=="First" {
+        let n = after_chars(part,0,1)
+        if p.mode=="First" { return part[0..n].clone() }
+        return change_case(part[0..n],if p.mode=="first" { "LOWER" } else { "UPPER" })
+    }
+    if p.mode!="" { return change_case(part,p.mode) }
+    part
+}

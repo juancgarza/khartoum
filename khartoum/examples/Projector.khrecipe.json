@@ -1,0 +1,20 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "sweep",
+      "args": {
+        "input": "Plan!G5",
+        "values": [
+          100,
+          250,
+          500
+        ],
+        "watch": [
+          "Plan!D8",
+          "Plan!F8"
+        ]
+      }
+    }
+  ]
+}

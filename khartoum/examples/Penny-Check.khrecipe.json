@@ -1,0 +1,15 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "check_rounding",
+      "args": {
+        "table": "Charges",
+        "field": "Fee",
+        "places": 2,
+        "target": "Tickets!H5",
+        "basis": "both"
+      }
+    }
+  ]
+}

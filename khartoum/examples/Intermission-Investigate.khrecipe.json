@@ -1,0 +1,12 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "investigate",
+      "args": {
+        "address": "Statement!E5",
+        "budget": 8
+      }
+    }
+  ]
+}

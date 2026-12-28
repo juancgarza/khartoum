@@ -1,0 +1,99 @@
+namespace khartoum
+
+// Compile relative row numbers once, keeping quoted text, table fields,
+// absolute rows and names intact. Formulas in a criteria grid refer to the
+// first record and advance one row per candidate, independent of the grid's
+// own location. Bare column names are bound to the candidate's actual cells.
+priv struct CriteriaRowRef { start: u64, end: u64, row: u64 }
+priv struct CriteriaBinding { name: str, column: u64 }
+priv struct CriteriaExpression {
+    text: str = "",
+    tab: u64 = 0,
+    refs: Vec<CriteriaRowRef> = [],
+    names: Vec<CriteriaBinding> = [],
+}
+
+priv fn criteria_expression(sheet: Sheet,raw: str,tab: u64,headers: Map<str,u64>) -> CriteriaExpression fails { Fault } {
+    let invalid = Fault { code: "#VALUE!" }
+    if raw.len()<2 || (raw.byte(0)!=61 && raw.byte(0)!=43) { fail invalid }
+    let result = CriteriaExpression { text: raw.clone(),tab }
+    let at: u64 = 1
+    let seen: Set<u64> = Set.new()
+    while at<raw.len() {
+        let c = raw.byte(at)
+        if c==34 || c==39 {
+            at += 1
+            while at<raw.len() {
+                at += 1
+                if raw.byte(at-1)==c {
+                    if at>=raw.len() || raw.byte(at)!=c { break }
+                    at += 1
+                }
+            }
+            continue
+        }
+        if c==91 {
+            at = bracket_end(raw,at)?
+            continue
+        }
+        let start = at
+        let token = word(raw,mut at)
+        if start==at {
+            at += 1
+            continue
+        }
+        let next = at
+        skip(raw,mut next)
+        if next<raw.len() && (raw.byte(next)==40 || raw.byte(next)==33 || raw.byte(next)==91) { continue }
+        let end = at
+        while end>start && digit(raw.byte(end-1)) { end -= 1 }
+        if end<at && (end==start || raw.byte(end-1)!=36) {
+            let entire = end==start && ((start>0 && raw.byte(start-1)==58) || (at<raw.len() && raw.byte(at)==58))
+            if entire || (try address(token)).is_ok() {
+                let row = std.num.parse_u64(raw[end..at]) ?? { fail invalid }
+                if row==0 || row>TAB_ROWS { fail invalid }
+                result.refs.push(CriteriaRowRef { start:end,end:at,row })
+                continue
+            }
+        }
+        if (try headers.get(token)) is .Ok(x) {
+            if !seen.contains(x) && (try local_name(token)).is_ok() && defined_on(sheet,tab,token,true).formula.is_empty() {
+                let _ = seen.insert(x)
+                result.names.push(CriteriaBinding { name: token.clone(),column:x })
+            }
+        }
+    }
+    result
+}
+
+priv fn matches_expression(mut sheet: Sheet,formula: CriteriaExpression,source: Operand,row: u64,depth: u64) -> bool {
+    let expr = ""
+    let pos: u64 = 1
+    for ref in formula.refs {
+        let target = ref.row+row-1
+        if target>TAB_ROWS { return false }
+        expr.push(formula.text[pos..ref.start])
+        expr.push("$target")
+        pos = ref.end
+    }
+    expr.push(formula.text[pos..])
+    let prior = enter_definition(mut sheet,formula.tab)
+    let first = sheet.bindings.len()
+    defer {
+        unbind(mut sheet,first,0)
+        leave_definition(mut sheet,prior)
+    }
+    for label in formula.names {
+        let x = source.area.left+label.column
+        let y = source.area.top+row
+        let cell = if source.range {
+            Operand { range:true,area:Region { left:x,right:x,top:y,bottom:y } }
+        } else {
+            Operand { value:item(mut sheet,source,row*source.area.width()+label.column,depth) }
+        }
+        bind_operand(mut sheet,label.name,cell)
+    }
+    let v = calculate(mut sheet,expr,0,depth+1)
+    if v.matrix>0 || !v.error.is_empty() { return false }
+    truth(v) ?? false
+}

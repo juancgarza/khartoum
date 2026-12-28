@@ -1,0 +1,44 @@
+'use strict';
+const fs=require('node:fs'),{resolve}=require('node:path');
+require('./harness.cjs')('A recipe cannot authorize formula access on import, in the editor or in a batch',
+async({p,run,assert,press,go})=>{
+  const work=p.locator('.agent-workbench[open]'),btn=name=>work.getByRole('button',{name,exact:true});
+  const click=name=>btn(name).click(),field=name=>work.getByLabel(name,{exact:true});
+  const problem=()=>work.locator('.problem').innerText();
+  const picker=work.locator('input[type=file]');
+  const grant=field('Allow formula text and intermediate values for explanation steps in this run');
+  const save=async name=>{
+    const pending=p.waitForEvent('download');await click(name);
+    return JSON.parse(fs.readFileSync(await (await pending).path()));
+  };
+  const requests=[];p.on('request',r=>{if(/^https?:/i.test(r.url()))requests.push(r.url())});
+  await run(()=>loadBook(matineeWorkbook()));await go('Orders!E3');
+  const before=await run(()=>serializeBook());
+  await p.click('#agent');await click('Recipes');
+  await field('Check to add').selectOption('explain_formula');
+  assert.equal(await field('Formula cell').inputValue(),'Orders!E3');
+  await click('Add step');assert(!await grant.isChecked());
+  const created=await save('Save recipe');
+  assert.deepEqual(created.steps.at(-1),{tool:'explain_formula',args:{address:'Orders!E3'}});
+  const job={format:created.format,steps:[{tool:'read_range',args:{range:'Orders!E3'}},created.steps.at(-1)]};
+  await picker.setInputFiles({name:'Explain.khrecipe.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(job))});
+  await btn('Remove step 2 · Explain formula').waitFor();
+  assert(!await grant.isChecked());
+  await click('Run recipe');assert.match(await problem(),/Allow formula access/);
+  await grant.check();await click('Run recipe');await btn('Save results').waitFor({timeout:7000});
+  assert.match(await work.innerText(),/Multiply \[@Seats\] by \[@Price\]/);
+  const receipt=await save('Save results');
+  assert(!('source' in receipt.steps[0].result.cells[0]));
+  assert.equal(receipt.steps[1].result.result.value,48);
+  assert.deepEqual(receipt.steps[1].result.inputs.map(input=>input.result.value),[2,24]);
+  await click('Edit recipe');assert(!await grant.isChecked());
+  await click('Check files…');
+  const filesGrant=field('Allow formula access for the selected files in this run');
+  await picker.setInputFiles(resolve(__dirname,'../examples/Matinee.xlsx'));
+  assert(!await filesGrant.isChecked());await click('Run on files');
+  assert.match(await problem(),/Allow formula access/);
+  await filesGrant.check();await click('Run on files');await btn('Excel report').waitFor({timeout:25000});
+  assert.match(await work.innerText(),/1 of 1 files returned identical results twice/);
+  assert.doesNotMatch(await work.innerText(),/Multiply \[@Seats\] by \[@Price\]/);
+  await press('Escape');assert.equal(await run(()=>serializeBook()),before);assert.deepEqual(requests,[]);
+},{offline:true});

@@ -133,8 +133,9 @@ function insertSQLParam(editor,done){
 // table names, whitespace and comments byte-for-byte intact.
 function adjustQueryParams(index,name,shiftRange=null){
   const queries=[...(book.queries||[]),...book.sheets.map(s=>s.query).filter(Boolean)];
+  for(const {source} of transformSources())if(source.sql)queries.push(source);
   for(const query of queries){
-    if(!query.sql.includes("@{"))continue;
+    if(!query.sql?.includes("@{"))continue;
     let result="",at=0;
     walkSQL(query.sql,(token,key,pos)=>{
       if(!key.includes("!"))return token;

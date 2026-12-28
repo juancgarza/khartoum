@@ -9,7 +9,9 @@ const names=await readdir(root);
 if(names.length!==1||names[0]!=="index.html"){
   throw Error("Expected a fresh, single-file Vite build. Run npm run build:cloudflare.");
 }
-const html=await readFile(file("index.html"),"utf8");
+const html=(await readFile(file("index.html"),"utf8")).replace("<head>",'<head><meta name="kh-network" content="offline">');
+if(!html.includes('name="kh-network"'))throw Error("Cannot mark the Cloudflare build as offline.");
+await writeFile(file("index.html"),html);
 if(Buffer.byteLength(html)>25*1024*1024)throw Error("The page exceeds the Cloudflare 25 MiB asset limit.");
 
 // HTML parsing normalizes newlines before a browser verifies script hashes.

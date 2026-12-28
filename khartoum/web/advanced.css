@@ -1,0 +1,13 @@
+.advanced-panel .row>input{flex:1}
+.advanced-panel .row>button{flex:none}
+.advanced-panel .analysis-hint{display:block;margin-top:5px}
+.advanced-panel .check{margin-top:3px}
+.advanced-panel .analysis-size{font-variant-numeric:tabular-nums}
+.advanced-panel .trial-grid{max-height:178px}
+.advanced-panel section>div:empty{display:none}
+.advanced-help summary{cursor:pointer;color:var(--accent);font-size:12px}
+.advanced-help p{padding-top:7px}
+@media(max-width:460px){
+ .advanced-panel .row{flex-wrap:wrap}
+ .advanced-panel .row>input{min-width:105px}
+}

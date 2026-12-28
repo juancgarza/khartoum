@@ -57,36 +57,6 @@ priv fn parse_part(text: str) -> i64 fails { Fault } {
     n
 }
 
-priv fn date_text(text: str) -> i64 fails { Fault } {
-    let parts = text.trim().replace("/", "-").split("-")
-    if parts.len() != 3 { fail Fault { code: "#VALUE!" } }
-    let iso = parts[0].len() == 4
-    let year = parse_part(parts[if iso { 0 } else { 2 }])?
-    let month = parse_part(parts[if iso { 1 } else { 0 }])?
-    let day = parse_part(parts[if iso { 2 } else { 1 }])?
-    if year < 1900 || month < 1 || month > 12 || day < 1 || day > month_length(year,month) { fail Fault { code: "#VALUE!" } }
-    date_serial(year, month, day)?
-}
-
-priv fn time_text(text: str) -> f64 fails { Fault } {
-    let input = uppercase(text.trim())
-    let am = input.ends_with("AM")
-    let pm = input.ends_with("PM")
-    if am || pm { input = input[..input.len()-2].trim() }
-    let parts = input.split(":")
-    if parts.len() < 2 || parts.len() > 3 { fail Fault { code: "#VALUE!" } }
-    let h = parse_part(parts[0])?
-    let m = parse_part(parts[1])?
-    let s: i64 = if parts.len() == 3 { parse_part(parts[2])? } else { 0 }
-    if am || pm {
-        if h == 0 || h > 12 { fail Fault { code: "#VALUE!" } }
-        h = h % 12
-        if pm { h += 12 }
-    }
-    if h >= 24 || m >= 60 || s >= 60 { fail Fault { code: "#VALUE!" } }
-    (h * 3600 + m * 60 + s).to_f64() / 86400.0
-}
-
 priv fn monday_index(day: i64) -> i64 { (day+5) % 7 }
 
 priv fn week_start(kind: i64) -> i64 fails { Fault } {
@@ -104,15 +74,33 @@ priv fn iso_week(day: i64, year: i64) -> i64 {
     (thursday - jan_one(y)) / 7 + 1
 }
 
-priv fn get_date(mut sheet: Sheet, arg: str, depth: u64) -> i64 fails { Fault } {
-    let value = scalar(mut sheet,arg,depth)?
-    if value.string && (value.text.contains("-") || value.text.contains("/")) { return date_text(value.text)? }
-    let n = as_integer(value)?
-    if n < 0 || n > 2958465 { fail Fault { code: "#NUM!" } }
-    n
+// The calendar works in 1900 serials, including Excel's extra leap day.
+// Values visible to formulas stay in the source workbook's own system.
+// Convert only where a date crosses the calendar boundary. Never shift
+// intervals, general numeric values, or times of day.
+priv fn worksheet_day(day: i64,offset: i64) -> f64 fails { Fault } {
+    if day<offset || day>2958465 { fail Fault {code:"#NUM!"} }
+    (day-offset).to_f64()
 }
 
-priv fn weekends(input: Value) -> str fails { Fault } {
+priv fn get_date(mut sheet: Sheet, arg: str, depth: u64) -> i64 fails { Fault } {
+    let value = scalar(mut sheet,arg,depth)?
+    date_number(value,date_input(sheet))?
+}
+
+priv fn date_number(value: Value,rules: DateInput) -> i64 fails { Fault } {
+    let n = as_integer(number(number_in(value,rules)?))?
+    if n < 0 || n > 2958465-rules.offset { fail Fault { code: "#NUM!" } }
+    n+rules.offset
+}
+
+priv fn weekends(input: Value,workday: bool) -> str fails { Fault } {
+    if !input.error.is_empty() {
+        // The weekend selector is validated separately from date values.
+        // Internal faults and cycles must still reach the caller.
+        let _=expression_error(input.error)?
+        fail Fault {code:if workday { "#NUM!" } else { "#VALUE!" }}
+    }
     if input.string {
         if input.text.len() != 7 || !input.text.replace("0","").replace("1","").is_empty() { fail Fault { code: "#VALUE!" } }
         return input.text.clone()
@@ -125,59 +113,187 @@ priv fn weekends(input: Value) -> str fails { Fault } {
     fail Fault { code: "#NUM!" }
 }
 
-priv fn business_days(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
+// Keep holidays sorted by weekday. Range counts then need at most
+// seven pairs of lower bounds, even for intervals covering centuries.
+priv struct WeekdayHolidays { days: Vec<i64> = [] }
+
+priv fn holiday_index(days: Vec<i64>,date: i64) -> i64 {
+    let lo: u64 = 0
+    let hi = days.len()
+    while lo<hi {
+        let mid = lo+(hi-lo)/2
+        if days[mid]<date { lo=mid+1 } else { hi=mid }
+    }
+    lo.to_i64()
+}
+
+priv fn working_count(a: i64,b: i64,mask: str,closed: Vec<WeekdayHolidays>) -> i64 {
+    let first = std.num.min(a,b)
+    let last = std.num.max(a,b)
+    let size = last-first+1
+    let weekday = monday_index(first)
+    let count: i64 = 0
+    for k in 0..7 {
+        if mask.byte(k)!=48 { continue }
+        count += size/7
+        if (k.to_i64()+7-weekday)%7<size%7 { count+=1 }
+        if !closed.is_empty() && !closed[k].days.is_empty() {
+            count -= holiday_index(closed[k].days,last+1)-holiday_index(closed[k].days,first)
+        }
+    }
+    count
+}
+
+priv fn working_result(workday: bool,x: Value,y: Value,z: Value,closed: Vec<WeekdayHolidays>,rules: DateInput) -> Value fails { Fault } {
+    if x.logical || y.logical { fail Fault {code:"#VALUE!"} }
+    let start = date_number(x,rules)?
+    if !workday {
+        let finish = date_number(y,rules)?
+        let span = working_count(start,finish,weekends(z,workday)?,closed)
+        return number((if finish<start { -span } else { span }).to_f64())
+    }
+    let days = as_integer(number(std.f64.floor(number_in(y,rules)?)))?
+    if days==0 { return number(worksheet_day(start,rules.offset)?) }
+    let mask = weekends(z,workday)?
+    if mask=="1111111" { fail Fault {code:"#VALUE!"} }
+    let direction: i64 = if days<0 { -1 } else { 1 }
+    let amount = direction*days
+    let available = if days<0 { start-rules.offset } else { 2958465-start }
+    if amount>available { fail Fault {code:"#NUM!"} }
+
+    // Skip whole weeks, leaving a final partial week so the returned
+    // date is itself a working day, including for exact multiples.
+    let open: i64 = 0
+    for k in 0..7 {
+        if mask.byte(k)==48 { open+=1 }
+    }
+    let whole = (amount-1)/open
+    let distance = whole*7
+    let remaining = amount-whole*open
+    if distance>available { fail Fault {code:"#NUM!"} }
+    while remaining>0 {
+        distance+=1
+        if distance>available { fail Fault {code:"#NUM!"} }
+        if mask.byte(monday_index(start+direction*distance).to_u64())==48 { remaining-=1 }
+    }
+    if !closed.is_empty() {
+        // The weekend-only answer is a lower bound. Search forward
+        // for the first distance that also accounts for all holidays.
+        let first = start+direction
+        let high = available+1
+        while distance<high {
+            let mid = distance+(high-distance)/2
+            let span = working_count(first,start+direction*mid,mask,closed)
+            if span<amount { distance=mid+1 } else { high=mid }
+        }
+        if distance>available { fail Fault {code:"#NUM!"} }
+    }
+    number(worksheet_day(start+direction*distance,rules.offset)?)
+}
+
+priv fn business_days(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
     let workday = op.starts_with("WORKDAY")
     let holiday: u64 = if op.ends_with(".INTL") { 3 } else { 2 }
-    count_args(args, 2, holiday + 1)?
-    let start = get_date(mut sheet,args[0],depth)?
-    let steps = if workday { int_at(mut sheet,args,1,0,depth)? } else { get_date(mut sheet,args[1],depth)? - start }
-    let mask = "0000011"
-    if holiday == 3 && args.len() > 2 && !args[2].is_empty() { mask = weekends(scalar(mut sheet,args[2],depth)?)? }
-    if mask == "1111111" {
-        if workday { fail Fault { code: "#VALUE!" } }
-        return number(0.0)
-    }
-    let closed: Set<i64> = Set.new()
-    if args.len() > holiday {
+    count_args(args,2,holiday+1)?
+    if args[0].is_empty() || args[1].is_empty() { fail Fault {code:"#N/A"} }
+    let rules = date_input(sheet)
+    let a = argument_value(mut sheet,args[0],depth)
+    let b = argument_value(mut sheet,args[1],depth)
+    let c = if holiday==3 && args.len()>2 && !args[2].is_empty() {
+        argument_value(mut sheet,args[2],depth)
+    } else { number(1.0) }
+    let closed: Vec<WeekdayHolidays> = []
+    if args.len()>holiday && !args[holiday].is_empty() {
         let dates = operand(mut sheet,args[holiday],depth)?
-        for i in 0..dates.area.size() {
-            let v = fetch(mut sheet, dates, i, depth)?
-            if v.numeric { closed.insert(as_integer(v)?) }
+        let unique: Set<i64> = Set.new()
+        for i in 0..scan_size(sheet,dates) {
+            let v = fetch(mut sheet,dates,i,depth)?
+            if blank(v) || (v.string && v.text.is_empty()) { continue }
+            if v.logical { fail Fault {code:"#VALUE!"} }
+            let serial = date_number(v,rules)?
+            if unique.contains(serial) { continue }
+            unique.insert(serial)
+            if closed.is_empty() {
+                for _ in 0..7 { closed.push(WeekdayHolidays {}) }
+            }
+            closed[monday_index(serial).to_u64()].days.push(serial)
         }
+        for k in 0..closed.len() { closed[k].days.sort() }
     }
-    let inc: i64 = if steps < 0 { -1 } else { 1 }
-    let day = start
-    let n: i64 = 0
-    if workday {
-        while n != steps {
-            day += inc
-            if day < 0 || day > 2958465 { fail Fault { code: "#NUM!" } }
-            if mask.byte(monday_index(day).to_u64()) == 48 && !closed.contains(day) { n += inc }
-        }
-        return number(day.to_f64())
+    if a.matrix==0 && b.matrix==0 && c.matrix==0 { return working_result(workday,a,b,c,closed,rules)? }
+    let inputs = Inputs {}
+    add_input(mut inputs,as_operand(sheet,a))
+    add_input(mut inputs,as_operand(sheet,b))
+    add_input(mut inputs,as_operand(sheet,c))
+    let n = element_count(sheet,inputs)?
+    let out: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let value = try {
+            let x=broadcast(mut sheet,inputs.sources[0],i%inputs.width,i/inputs.width,depth)
+            let y=broadcast(mut sheet,inputs.sources[1],i%inputs.width,i/inputs.width,depth)
+            let z=broadcast(mut sheet,inputs.sources[2],i%inputs.width,i/inputs.width,depth)
+            working_result(workday,x,y,z,closed,rules)?
+        } catch { Fault {code} => Value {error:code} }
+        out.push(move value)
     }
-    while day != start + steps + inc {
-        if mask.byte(monday_index(day).to_u64()) == 48 && !closed.contains(day) { n += inc }
-        day += inc
-    }
-    number(n.to_f64())
+    matrix_rows(mut sheet,inputs.width,inputs.height,out)?
 }
 
 priv fn date_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
     if op == "NOW" || op == "TODAY" {
         count_args(args,0,0)?
         if sheet.now < 0.0 { fail Fault { code: "#N/A" } }
-        return number(if op == "TODAY" { std.f64.floor(sheet.now) } else { sheet.now })
+        let today = sheet.now-sheet.day_offset.to_f64()
+        return number(if op == "TODAY" { std.f64.floor(today) } else { today })
     }
     if op.starts_with("NETWORKDAYS") || op.starts_with("WORKDAY") { return business_days(mut sheet,op,args,depth)? }
+    let two = matches(" DAYS DAYS360 EDATE EOMONTH ",op)
+    let three = matches(" DATE TIME DATEDIF ",op)
+    let optional = op=="WEEKDAY" || op=="WEEKNUM"
+    count_args(args,if three { 3 } else if two { 2 } else { 1 },if three || op=="DAYS360" { 3 } else if two || optional { 2 } else { 1 })?
+    if op=="WEEKNUM" && args[0].is_empty() { fail Fault {code:"#N/A"} }
+    let single = matches(" EDATE EOMONTH WEEKNUM ",op)
+    let first = if single { single_reference_value(mut sheet,args[0],depth)? } else { argument_value(mut sheet,args[0],depth) }
+    let second = if args.len()<2 || args[1].is_empty() { number(if optional && (args.len()<2 || op=="WEEKNUM") { 1.0 } else { 0.0 }) } else if single { single_reference_value(mut sheet,args[1],depth)? } else { argument_value(mut sheet,args[1],depth) }
+    let third = if args.len()==3 { argument_value(mut sheet,args[2],depth) } else { Value {} }
+    let rules = date_input(sheet)
+    if first.matrix==0 && second.matrix==0 && third.matrix==0 { return date_item(op,first,second,third,rules)? }
+    // Preserve the shape of a date column for GROUPBY, FILTER and arithmetic.
+    // An invalid date is local to its position, including a text header.
+    let a = as_operand(sheet,first)
+    let b = as_operand(sheet,second)
+    let c = as_operand(sheet,third)
+    let w = std.num.max(a.area.width(),std.num.max(b.area.width(),c.area.width()))
+    let h = std.num.max(a.area.height(),std.num.max(b.area.height(),c.area.height()))
+    let size = triple_size(sheet,w,h,a,b,c)?
+    let out: Vec<Value> = []
+    for j in 0..size {
+        let x = broadcast(mut sheet,a,j%w,j/w,depth)
+        let y = broadcast(mut sheet,b,j%w,j/w,depth)
+        let z = broadcast(mut sheet,c,j%w,j/w,depth)
+        let v = try { date_item(op,x,y,z,rules)? } catch { Fault { code } => Value { error: code } }
+        out.push(move v)
+    }
+    matrix_rows(mut sheet,w,h,out)?
+}
+
+priv fn time_component(op: str,value: Value,rules: DateInput) -> i64 fails { Fault } {
+    let n=number_in(value,rules)?
+    as_integer(number(if op=="TIME" { std.f64.floor(n) } else { n }))?
+}
+
+priv fn date_item(op: str,x: Value,y: Value,z: Value,rules: DateInput) -> Value fails { Fault } {
+    if !x.error.is_empty() { fail Fault { code: x.error.clone() } }
+    if op=="DAYS360" { return number(days360_value(x,y,truth(z)?,rules)?) }
+    if matches(" WEEKNUM EDATE EOMONTH ",op) && x.logical { fail Fault {code:"#VALUE!"} }
     if op == "DATE" || op == "TIME" {
-        count_args(args,3,3)?
-        let a = int_at(mut sheet,args,0,0,depth)?
-        let b = int_at(mut sheet,args,1,0,depth)?
-        let c = int_at(mut sheet,args,2,0,depth)?
+        let a = time_component(op,x,rules)?
+        let b = time_component(op,y,rules)?
+        let c = time_component(op,z,rules)?
         if op == "DATE" {
+            if b>32767 || b < -32768 || c>32767 || c < -32768 { fail Fault { code: "#NUM!" } }
             if a >= 0 && a < 1900 { a += 1900 }
-            return number(date_serial(a,b,c)?.to_f64())
+            return number(worksheet_day(date_serial(a,b,c)?,rules.offset)?)
         }
         if a > 32767 || b > 32767 || c > 32767 || a < -32767 || b < -32767 || c < -32767 { fail Fault { code: "#NUM!" } }
         let total = a*3600 + b*60 + c
@@ -185,57 +301,92 @@ priv fn date_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> 
         return number((total%86400).to_f64() / 86400.0)
     }
     if op == "DATEVALUE" || op == "TIMEVALUE" {
-        count_args(args,1,1)?
-        let input = text_at(mut sheet,args,0,depth)?
-        if op == "DATEVALUE" { return number(date_text(input)?.to_f64()) }
-        return number(time_text(input)?)
+        let input = display(x)
+        if input.contains(":") && input.len()>10 && upper(input.byte(10))==84 { fail Fault {code:"#VALUE!"} }
+        let parsed = date_time(input,rules)?
+        // Clock text may exceed one day. Split its integer and
+        // fractional parts without losing precision on long serials.
+        let rollover = std.f64.floor(parsed.time)
+        if op=="DATEVALUE" { return number(std.num.max(0i64,parsed.day).to_f64()+rollover) }
+        return number(parsed.time-rollover)
     }
     if matches(" HOUR MINUTE SECOND ", op) {
-        count_args(args,1,1)?
-        let v = scalar(mut sheet,args[0],depth)?
-        let n = if v.string { time_text(v.text)? } else { as_number(v)? }
+        let n = number_in(x,rules)?
         if n < 0.0 { fail Fault { code: "#NUM!" } }
         let seconds = std.f64.round((n - std.f64.floor(n)) * 86400.0).to_i64() % 86400
         if op == "HOUR" { return number((seconds/3600).to_f64()) }
         if op == "MINUTE" { return number((seconds/60%60).to_f64()) }
         return number((seconds%60).to_f64())
     }
-    let two = matches(" DAYS EDATE EOMONTH ", op)
-    count_args(args, if two { 2 } else if op == "DATEDIF" { 3 } else { 1 }, if two || op == "WEEKDAY" || op == "WEEKNUM" { 2 } else if op == "DATEDIF" { 3 } else { 1 })?
-    let day = get_date(mut sheet,args[0],depth)?
+    if op=="WEEKDAY" {
+        let serial = number_in(x,rules)?
+        let kind = integer_value(y,rules)?
+        let day = date_number(number(serial),rules)?
+        let start = week_start(kind)?
+        return number(((monday_index(day)+7-start)%7 + (if kind==3 { 0 } else { 1 })).to_f64())
+    }
+    let day = date_number(x,rules)?
+    if matches(" WEEKNUM EDATE EOMONTH ",op) && y.logical { fail Fault {code:"#VALUE!"} }
     let date = calendar(day)?
     if op == "YEAR" { return number(date.year.to_f64()) }
     if op == "MONTH" { return number(date.month.to_f64()) }
     if op == "DAY" { return number(date.day.to_f64()) }
-    if op == "DAYS" { return number((day - get_date(mut sheet,args[1],depth)?).to_f64()) }
+    if op == "DAYS" { return number((day - date_number(y,rules)?).to_f64()) }
     if op == "DATEDIF" {
-        let last = get_date(mut sheet,args[1],depth)?
+        let last = date_number(y,rules)?
         if day > last { fail Fault { code: "#NUM!" } }
         let end = calendar(last)?
-        let unit = uppercase(text_at(mut sheet,args,2,depth)?)
+        if !z.error.is_empty() { fail Fault {code:z.error.clone()} }
+        let unit = uppercase(display(z))
         let months = (end.year-date.year)*12 + end.month - date.month
         if end.day < date.day { months -= 1 }
         if unit == "M" { return number(months.to_f64()) }
         if unit == "Y" { return number((months/12).to_f64()) }
         if unit == "D" { return number((last-day).to_f64()) }
         if unit == "YM" { return number((months%12).to_f64()) }
-        if unit == "YD" { return number((last-date_serial(date.year+months/12,date.month,date.day)?).to_f64()) }
+        if unit == "YD" {
+            // Count the remaining complete months in the starting
+            // calendar, then add the partial month in the final one.
+            let stop = date_serial(date.year,date.month+months%12,date.day)?
+            let remainder = last-date_serial(date.year,date.month+months,date.day)?
+            return number((stop-day+remainder).to_f64())
+        }
         if unit == "MD" { return number((last-date_serial(date.year,date.month+months,date.day)?).to_f64()) }
         fail Fault { code: "#NUM!" }
     }
-    if op == "WEEKDAY" || op == "WEEKNUM" || op == "ISOWEEKNUM" {
-        let kind = int_at(mut sheet,args,1,1,depth)?
+    if op == "WEEKNUM" || op == "ISOWEEKNUM" {
+        let kind = as_integer(number(number_in(y,rules)?))?
         if op == "ISOWEEKNUM" || (kind == 21 && op == "WEEKNUM") { return number(iso_week(day,date.year).to_f64()) }
         let start = week_start(kind)?
-        if op == "WEEKDAY" { return number(((monday_index(day)+7-start)%7 + (if kind == 3 { 0 } else { 1 })).to_f64()) }
         if kind == 3 { fail Fault { code: "#NUM!" } }
+        if day==0 && start==6 { return number(0.0) }
         let jan = jan_one(date.year)
         return number(((day - jan + (monday_index(jan)+7-start)%7)/7 + 1).to_f64())
     }
-    let months = int_at(mut sheet,args,1,0,depth)?
+    let months = as_integer(number(number_in(y,rules)?))?
     let first = date_serial(date.year,date.month+months,1)?
     let shifted = calendar(first)?
-    let last = month_length(shifted.year,shifted.month)
+    // The worksheet can display serial 60, but these two functions
+    // clamp month ends against the Gregorian calendar.
+    let last = if shifted.year==1900 && shifted.month==2 { 28 } else { month_length(shifted.year,shifted.month) }
     let d = if op == "EDATE" { std.num.min(date.day,last) } else { last }
-    number((first+d-1).to_f64())
+    number(worksheet_day(first+d-1,rules.offset)?)
+}
+
+test "business calendars count distinct holidays once and support arrays in both directions" {
+    let s = Sheet.new()
+    assert s.eval("=NETWORKDAYS.INTL(1,700000,1)")=="500000"
+    assert s.eval("=NETWORKDAYS.INTL(700000,1,1,{10,10,12,14})")=="-499998"
+    assert s.eval("=WORKDAY.INTL(45000,0,\"invalid\")")=="45000"
+    assert s.eval("=WORKDAY.INTL(1000,-0.9)")=="999"
+    assert s.eval("=WORKDAY(1000,-1.9)")=="998"
+    assert s.eval("=WORKDAY(0,-1)")=="#NUM!"
+    assert s.eval("=WORKDAY(2958465,1)")=="#NUM!"
+    assert s.eval("=WORKDAY(2958464,1,2958465)")=="#NUM!"
+    assert s.eval("=WORKDAY(,1)")=="#N/A"
+    assert s.eval("=NETWORKDAYS(1,TRUE)")=="#VALUE!"
+    assert s.eval("=WORKDAY.INTL(100,1,\"1111111\")")=="#VALUE!"
+    assert s.eval("=NETWORKDAYS.INTL(100,110,\"1111111\")")=="0"
+    assert s.eval("=SUM(NETWORKDAYS.INTL(1,{7,14}, {1;11}))")=="33"
+    assert s.eval("=SUM(WORKDAY(2,{4,5,6},{4,5,5,9}))")=="36"
 }

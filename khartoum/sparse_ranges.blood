@@ -1,0 +1,84 @@
+namespace khartoum
+
+// For dense inputs a simple scan is cheapest. On a sparse worksheet a
+// single cell in row 1,048,576 must not require visiting every row of
+// every column. Return offsets in normal row-major order. Always watch
+// the entire source rectangle, including the holes, before calling here.
+priv struct RangeVisit {
+    count: u64,
+    offsets: Vec<u64> = [],
+}
+
+priv fn visit_offset(plan: RangeVisit,i: u64) -> u64 {
+    if plan.offsets.is_empty() { i } else { plan.offsets[i] }
+}
+
+priv fn occupied(mut offsets: Vec<u64>,area: Region,ids: [u64]) fails { Fault } {
+    for id in ids {
+        let row=id/16384
+        let col=id%16384
+        if row<area.top || row>area.bottom || col<area.left || col>area.right { continue }
+        if offsets.len()>=3*TAB_ROWS { fail Fault {code:"#SIZE!"} }
+        offsets.push((row-area.top)*area.width()+col-area.left)
+    }
+}
+
+priv fn sparse_preferred(sheet: Sheet,n: u64) -> bool {
+    n>TAB_ROWS || (n>32768 && n>3*(sheet.cells.len()+sheet.probe.literals+sheet.cache.len()+sheet.prior_spills.len()))
+}
+
+priv fn sparse_visit(mut sheet: Sheet,src: Operand,n: u64) -> RangeVisit fails { Fault } {
+    if !src.range || src.value.matrix>0 || !sparse_preferred(sheet,n) {
+        if n>TAB_ROWS { fail Fault {code:"#SIZE!"} }
+        return RangeVisit {count:n}
+    }
+    let offsets: Vec<u64>=[]
+    visit_region(mut sheet,src.area,mut offsets)?
+    ordered_visit(move offsets)?
+}
+
+priv fn visit_region(mut sheet: Sheet,area: Region,mut offsets: Vec<u64>) fails { Fault } {
+    // Omitted columns have no keys in the sparse maps below. They can
+    // intersect the area even when every *loaded* column is empty.
+    if !sheet.probe.absent.is_empty() {
+        for col in area.left..area.right+1 { require_column(mut sheet,area.top*16384+col) }
+    }
+    occupied(mut offsets,area,sheet.cells.keys_view())?
+    // Includes host-supplied values during partial calculation, current
+    // array children, and spills whose anchor still needs to be evaluated.
+    occupied(mut offsets,area,sheet.cache.keys_view())?
+    occupied(mut offsets,area,sheet.prior_spills.keys_view())?
+}
+
+priv fn ordered_visit(move offsets: Vec<u64>) -> RangeVisit fails { Fault } {
+    offsets.sort()
+    let count: u64=0
+    for i in 0..offsets.len() {
+        if count>0 && offsets[count-1]==offsets[i] { continue }
+        offsets[count]=offsets[i]
+        count+=1
+    }
+    if count>TAB_ROWS { fail Fault {code:"#SIZE!"} }
+    RangeVisit {count,offsets}
+}
+
+test "sparse reductions visit real cells through the last worksheet row" {
+    let s=Sheet.from_tsv("1\t3\n2\t4")?
+    s.set("B1048576","5")?
+    s.set("A1048576","6")?
+    s.set("B1048575","=A1+3")?
+    assert s.eval("=SUM(A:B)")=="25"
+    assert s.eval("=MEDIAN(A:B)")=="4"
+    assert s.eval("=COUNTBLANK(A:B)")=="2097145"
+    assert s.eval("=COUNTBLANK(A:XFD)")=="17179869177"
+    assert s.eval("=COUNTA(A:XFD)")=="7"
+    assert s.eval("=AVERAGE(A:B)")=="3.5714285714285716"
+    s.set("C1","=SUM(A:B)")?
+    assert s.get("C1")?=="25"
+    s.set("A1","5")?
+    s.set("B800","12")?
+    s.set("A1048576","")?
+    assert s.get("C1")?=="39"
+    s.set("A1048576","=1/0")?
+    assert s.get("C1")?=="#DIV/0!"
+}

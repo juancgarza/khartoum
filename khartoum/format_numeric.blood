@@ -1,0 +1,203 @@
+namespace khartoum
+
+priv struct DecimalParts { whole: str, fraction: str }
+
+// Normalize once to worksheet precision, then round the decimal digits.
+// Multiplying 1.005 directly by 100, for example, can land below 100.5.
+// Appending zeroes as text also keeps very large amounts out of i64 casts.
+priv fn mask_decimal(n: f64,places: u64) -> DecimalParts fails { Fault } {
+    if places>30 || !std.f64.is_finite(n) || n<0.0 { fail Fault { code: "#VALUE!" } }
+    let digits = "0"
+    if n>0.0 {
+        let order = std.f64.floor(std.f64.log10(n)).to_i64()
+        if order+places.to_i64()>= -1 {
+            let amount = std.f64.round(n*std.f64.pow(10.0,(14-order).to_f64())).to_i64()
+            let shift = order+places.to_i64()-14
+            if shift<0 {
+                let unit: i64 = 1
+                for _ in 0..(-shift).to_u64() { unit *= 10 }
+                amount = (amount+unit/2)/unit
+            }
+            digits = "$amount"
+            while shift>0 {
+                digits.push("0")
+                shift -= 1
+            }
+        }
+    }
+    while digits.len()<=places { digits = "0$digits" }
+    let cut = digits.len()-places
+    DecimalParts { whole: digits[..cut].clone(), fraction: digits[cut..].clone() }
+}
+
+priv fn count_slots(fields: Vec<MaskField>,start: u64,end: u64) -> u64 {
+    let count: u64 = 0
+    for i in start..end { if mask_slot(fields[i].code) { count += 1 } }
+    count
+}
+
+// Place digits from the right, leaving embedded punctuation in place. This
+// covers identifiers, phone numbers and sexagesimal formats as well as money.
+priv fn mask_integer(fields: Vec<MaskField>,start: u64,end: u64,number_text: str,show_zero: bool,grouping: bool) -> str {
+    let remaining = count_slots(fields,start,end)
+    let digits = if number_text=="0" && !show_zero { "" } else { number_text.clone() }
+    let group = false
+    let first = remaining
+    for i in start..end {
+        let c = fields[i].code.clone()
+        if grouping && c=="," && first>0 && first<remaining { group = true }
+        if !mask_slot(c) { continue }
+        if c=="0" { while digits.len()<first { digits = "0$digits" } }
+        first -= 1
+    }
+    let pos: u64 = 0
+    let width = remaining
+    let out = ""
+    for i in start..end {
+        let c = fields[i].code.clone()
+        if c=="," {
+            if grouping && remaining==width { out.push(",") }
+            continue
+        }
+        if !mask_slot(c) {
+            out.push(fields[i].text)
+            continue
+        }
+        if digits.len()-pos<remaining && c=="?" {
+            out.push(" ")
+            if group && remaining>1 && (remaining-1)%3==0 { out.push(" ") }
+        }
+        remaining -= 1
+        while digits.len()-pos>remaining {
+            if group && pos>0 && (digits.len()-pos)%3==0 { out.push(",") }
+            out.push(digits[pos..pos+1])
+            pos += 1
+        }
+    }
+    if pos<digits.len() { out.push(digits[pos..]) }
+    out
+}
+
+priv fn mask_decimals(fields: Vec<MaskField>,start: u64,end: u64,digits: str) -> str {
+    let needed = digits.len()
+    while needed>0 && digits.byte(needed-1)==48 { needed -= 1 }
+    let pos: u64 = 0
+    for i in start..end {
+        if mask_slot(fields[i].code) { pos += 1 }
+        if fields[i].code=="0" && pos>needed { needed = pos }
+    }
+    let out = "."
+    pos = 0
+    for i in start..end {
+        let c = fields[i].code.clone()
+        if c=="," { continue }
+        if !mask_slot(c) { out.push(fields[i].text) }
+        else {
+            if pos<needed { out.push(digits[pos..pos+1]) }
+            else if c=="?" { out.push(" ") }
+            pos += 1
+        }
+    }
+    out
+}
+
+// Both rendering and precision-as-displayed must agree about which
+// commas scale the number, including those before the decimal point.
+priv struct NumberLayout { end:u64,point:u64,slash:u64,slot:u64,scale:i64 }
+
+priv fn number_layout(fields: Vec<MaskField>) -> NumberLayout fails { Fault } {
+    let end = fields.len()
+    let point = end
+    let slash = end
+    let slot = end
+    let scale: i64 = 0
+    for i in 0..fields.len() {
+        let c = fields[i].code.clone()
+        if c=="exp" {
+            if end!=fields.len() { fail Fault { code: "#VALUE!" } }
+            end = i
+            if point>end { point = end }
+        }
+        if c=="%" { scale += 2 }
+        // A later decimal point is punctuation embedded between
+        // fractional digits, as in the identifier mask 000.00.00.
+        if c=="." && point==fields.len() { point = i }
+        if c=="/" { slash = i }
+        if mask_slot(c) && i<end { slot = i }
+    }
+
+    let at = slot+1
+    while at<end && fields[at].code=="," {
+        scale -= 3
+        at += 1
+    }
+    // Each trailing comma on either side of the decimal scales by a
+    // thousand. Commas within the digits are grouping separators.
+    if slot>point && point>0 {
+        let k=point
+        while k>0 && fields[k-1].code=="," { k-=1 }
+        if k>0 && mask_slot(fields[k-1].code) { scale-=(point-k).to_i64()*3 }
+    }
+    NumberLayout { end,point,slash,slot,scale }
+}
+
+priv fn mask_numeric(value: f64,fields: Vec<MaskField>) -> str fails { Fault } {
+    let n = std.f64.abs(value)
+    let layout=number_layout(fields)?
+    if layout.slot==fields.len() {
+        // A literal-only mask keeps the implicit sign. An omitted
+        // section or explicit magnitude format already handles it.
+        let literal = mask_literal(fields,0,fields.len())
+        if value<0.0 && !fields.is_empty() { return "-$literal" }
+        return literal
+    }
+    let end=layout.end
+    let point=layout.point
+    let scale=layout.scale
+    let slash=layout.slash
+    // In exponential notation percent signs are literal and the
+    // exponent, not a trailing comma, sets the order of magnitude.
+    if end==fields.len() && scale!=0 { n *= std.f64.pow(10.0,scale.to_f64()) }
+    if !std.f64.is_finite(n) { fail Fault { code: "#VALUE!" } }
+    let out = if value<0.0 { "-" } else { "" }
+    if slash<end && count_slots(fields,0,slash)>0 {
+        out.push(mask_fraction(n,fields,slash)?)
+        return out
+    }
+    let places = if point<end { count_slots(fields,point+1,end) } else { 0 }
+    let width = count_slots(fields,0,point)
+    let exponent: i64 = 0
+    if end<fields.len() {
+        if width==0 || width>30 || count_slots(fields,end+1,fields.len())==0 { fail Fault { code: "#VALUE!" } }
+        if n!=0.0 {
+            let stride = width.to_f64()
+            exponent = (std.f64.floor(std.f64.log10(n)/stride)*stride).to_i64()
+            // Split the scale so subnormal inputs avoid an infinite power.
+            if exponent < -300 { n = (n*1e300)*std.f64.pow(10.0,(-exponent-300).to_f64()) }
+            else { n *= std.f64.pow(10.0,(-exponent).to_f64()) }
+        }
+    }
+    let body = mask_decimal(n,places)?
+    if end<fields.len() && body.whole.len()>width {
+        exponent += width.to_i64()
+        body = mask_decimal(1.0,places)?
+    }
+    if body.whole=="0" && body.fraction.replace("0","").is_empty() { out="" }
+    if end<fields.len() && n==0.0 { body.whole=pad_integer(0,width) }
+    out.push(mask_integer(fields,0,point,body.whole,end<fields.len(),true))
+    if point<end { out.push(mask_decimals(fields,point+1,end,body.fraction)) }
+    if end<fields.len() {
+        out.push(fields[end].text[..1])
+        // Literals between the E and the exponent belong outside its sign.
+        let first=end+1
+        while first<fields.len() && !mask_slot(fields[first].code) {
+            if fields[first].code!="," { out.push(fields[first].text) }
+            first+=1
+        }
+        if exponent<0 { out.push("-") }
+        else if fields[end].text.byte(1)==43 { out.push("+") }
+        let amount = if exponent<0 { -exponent } else { exponent }
+        out.push(mask_integer(fields,first,fields.len(),"$amount",true,false))
+    }
+    out
+}

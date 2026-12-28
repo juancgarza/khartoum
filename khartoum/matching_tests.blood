@@ -1,0 +1,37 @@
+namespace khartoum
+
+test "caseless matches compose accents and expand folds without changing spelling" {
+    let s=Sheet.from_tsv("Straße\nSTRASSE\nÉ\né\ne\n가\n가")?
+    assert group_grid(mut s,"UNIQUE(A1:A7)")?=="Straße\nÉ\ne\n가"
+    assert group_grid(mut s,"UNIQUE(A1:A7,,TRUE)")?=="e"
+    assert s.eval("=MATCH(\"strasse\",A1:A7,0)")=="1"
+    assert s.eval("=COUNTIF(A1:A7,\"É\")")=="2"
+    assert s.eval("=EXACT(A3,A4)")=="FALSE"
+    assert s.eval("=LEN(A4)")=="2"
+    assert s.eval("=A3=A4")=="TRUE"
+    assert s.eval("=A1&\".\"")=="Straße."
+    assert comparison_key("à̧")==comparison_key("à̧")
+    assert comparison_key("ﬃ")==comparison_key("FFI")
+    assert comparison_key("Σςσ")==comparison_key("σσσ")
+    assert comparison_key("i")!=comparison_key("ı")
+    assert comparison_key("Déjà")!=comparison_key("Deja")
+}
+
+test "sort compares complete words and keeps empty cells last after errors" {
+    let s=Sheet.from_tsv("=NA()\n2\n=1/0\nTRUE\nnorth\n-1")?
+    assert group_grid(mut s,"SORT(A1:A7)")?=="-1\n2\nnorth\nTRUE\n#DIV/0!\n#N/A\n0"
+    assert group_grid(mut s,"SORT(A1:A7,1,-1)")?=="#N/A\n#DIV/0!\nTRUE\nnorth\n2\n-1\n0"
+    assert group_grid(mut s,"SORT({\"Zebra\";\"écume\";\"eau\";\"Café\";\"Cafe\"})")?=="Cafe\nCafé\neau\nécume\nZebra"
+}
+
+test "SORT uses several stable keys, sorted columns and array directions" {
+    let s=Sheet.from_tsv("B\t4\ta\nA\t2\tb\nB\t4\tc\nA\t5\td")?
+    let expected="A|5|d\nA|2|b\nB|4|a\nB|4|c"
+    assert group_grid(mut s,"SORT(A1:C4,{1,2},{1,-1})")?==expected
+    assert group_grid(mut s,"SORTBY(A1:C4,A1:A4,1,B1:B4,-1)")?==expected
+    assert group_grid(mut s,"SORT(TRANSPOSE(A1:C4),{1;2},{1;-1},TRUE)")?=="A|A|B|B\n5|2|4|4\nd|b|a|c"
+    assert group_grid(mut s,"SORTBY(C1:C4,B1:B4,{1,-1,0})")?=="b|d|#VALUE!"
+    assert group_grid(mut s,"UNIQUE({2,2;2,2},{FALSE,TRUE},{FALSE;TRUE})")?=="2|2\n0|0"
+    assert s.eval("=SORT(A1:C4,{1,4})")=="#VALUE!"
+    assert s.eval("=SORT(A1:C4,{1,2},{1,-1,1})")=="#VALUE!"
+}

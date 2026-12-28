@@ -1,0 +1,74 @@
+namespace khartoum
+
+// A parameter is a reference to a typed value. Resolve it from this
+// refresh's snapshot, including when the source is another saved query.
+priv fn data_parameter(a: DataFrame,b: DataFrame,fields: Vec<u64>,step: DataStep) -> DataFrame fails { Fault } {
+    data_args(step,1,1,0)?
+    if fields.len()!=1 || !matches(" eq ne lt le gt ge ",step.mode) {
+        fail Fault { code: "Choose a column and a comparison for the parameter." }
+    }
+    if step.count<0 || step.count.to_u64()>=frame_rows(b) {
+        fail Fault { code: "The parameter row is outside the source." }
+    }
+    let col = data_column(b,step.args[0])?
+    let value = b.cells[step.count.to_u64()*b.columns.len()+col].clone()
+    if value.starts_with("e") { fail Fault { code: "The parameter contains an error." } }
+    let condition = DataStep { op:"filter",mode:step.mode.clone(),fields:step.fields.clone(),ignore_case:step.ignore_case,args:[move value] }
+    data_rows(a,fields,condition)?
+}
+
+// A nested join followed by an aggregation needs one group per matched
+// key, not the Cartesian product. Compute a group only the first time it
+// is used. Duplicate left rows still produce separate output rows.
+priv fn data_join_measures(a: DataFrame,b: DataFrame,fields: Vec<u64>,step: DataStep,index: Map<str,u64>,groups: Vec<RowList>) -> DataFrame fails { Fault } {
+    let m = step.labels.len()
+    let base = fields.len()+1
+    if m==0 || m>32 || step.args.len()!=base+m*2 || (step.mode!="left" && step.mode!="inner") {
+        fail Fault { code: "Choose a left or inner join and 1–32 measures." }
+    }
+    let out = DataFrame { columns:a.columns.clone() }
+    let measures: Vec<u64> = []
+    let operations: Vec<str> = []
+    let empty: Vec<str> = []
+    for j in 0..m {
+        let op = step.args[base+2*j].clone()
+        if !matches(" rows count unique sum average min max first last median stddev ",op) {
+            fail Fault { code: "Choose a supported aggregation." }
+        }
+        let col = if op=="rows" && step.args[base+2*j+1].is_empty() { 0 } else { data_column(b,step.args[base+2*j+1])? }
+        empty.push(if matches(" rows count unique ",op) { "n0" } else { "" })
+        measures.push(col)
+        operations.push(move op)
+        out.columns.push(step.labels[j].clone())
+    }
+    frame_check(out)?
+    let cached: Vec<u64> = []
+    for i in 0..groups.len() { cached.push(0) }
+    let results = empty
+    let cost: u64 = 0
+    for i in 0..frame_rows(a) {
+        let offset = i*a.columns.len()
+        let key = data_key(a,offset,fields,step.ignore_case)
+        let start: u64 = 0
+        if (try index.get(key)) is .Ok(slot) {
+            if cached[slot]==0 {
+                cached[slot] = results.len()
+                for j in 0..m {
+                    let result = data_reduce(b,groups[slot],measures[j],operations[j])?
+                    results.push(move result)
+                }
+            }
+            start = cached[slot]
+        } else if step.mode=="inner" { continue }
+        frame_budget(out.columns.len(),frame_rows(out)+1)?
+        for j in 0..a.columns.len() {
+            data_cost(mut cost,a.cells[offset+j])?
+            out.cells.push(a.cells[offset+j].clone())
+        }
+        for j in 0..m {
+            data_cost(mut cost,results[start+j])?
+            out.cells.push(results[start+j].clone())
+        }
+    }
+    out
+}

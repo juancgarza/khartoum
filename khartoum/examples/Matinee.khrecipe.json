@@ -1,0 +1,13 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "column_profile",
+      "args": {
+        "table": "BoxOffice",
+        "rows": 1000,
+        "matchCase": true
+      }
+    }
+  ]
+}

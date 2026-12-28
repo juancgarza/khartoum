@@ -1,0 +1,59 @@
+namespace khartoum
+
+test "long forward dependencies recalculate after edits without relaxing expression limits" {
+    let s = Sheet.new()
+    for i in 1..2000 { s.set("A$i","=A${i+1}+1")? }
+    s.set("A2000","4")?
+    assert s.get("A1")?=="2003"
+    assert s.get("A253")?=="1751"
+    s.set("A2000","5")?
+    assert s.get("A1")?=="2004"
+    s.set("A2000","=A43")?
+    assert s.get("A1")?=="#CYCLE!"
+    s.set("A2000","=1/0")?
+    assert s.get("A1")?=="#DIV/0!"
+    s.set("A2000","8")?
+    assert s.eval("=A1+1")=="2008"
+    assert s.eval("=LET(f,LAMBDA(x,f(x)),f(1))")=="#DEPTH!"
+    assert !s.chain.busy && s.chain.suspended.is_empty()
+}
+
+test "deferred cross-sheet chains preserve branches, spill ranges and their audit edges" {
+    let raw = "T\tPlan\nT\tSource\n0\t=SEQUENCE(2,1,Source!A1)\n1\t=SUM(A1#)\n"
+    let start: u64 = TAB_SIZE
+    for i in 0..256 {
+        raw.push("${start+i*16384}\t=IF(TRUE,A${i+2}+1,Plan!B1)\n")
+    }
+    raw.push("${start+256*16384}\t10\n")
+    let result = calculate_book(raw,0.0)?
+    assert result.contains("0\t1\t1\t2\t266\n")
+    assert result.contains("16384\t1\t0\t0\t267\n")
+    assert result.contains("1\t1\t1\t1\t533\n")
+    assert !result.contains("#DEPTH!") && !result.contains("#CYCLE!")
+    let graph = calculate_book("${raw}A\t*\n",0.0)?
+    assert graph.split("\t20\t").len()==259
+    let steps = calculate_book("${raw}A\t0\n",0.0)?
+    assert !steps.contains("#DEPTH!")
+    assert steps.ends_with("0\t1\t1\t2\t266\n0\t1\t1\t2\t267\n")
+}
+
+test "an iterative back edge spans all suspended cells and excludes its dependent" {
+    let raw = "T\tReturns\nP\t1\n1\t=A1+5\n"
+    for i in 0..149 { raw.push("${i*16384}\t=A${i+2}\n") }
+    raw.push("${149u64*16384}\t=(A1+2)/2\n")
+    assert calculate_book(raw,0.0)?.contains("1\t16\t1\t1\t#CYCLE!")
+    let solved = calculate_book("${raw}E\t100\t0.001\n",0.0)?
+    assert solved.contains("1\t1\t1\t1\t6.9990234375\n")
+    assert solved.contains("\t25\t150\t1\t")
+    assert !solved.contains("\n1\t26\t")
+}
+
+test "an indirect chain resumes from its current target and does not poison lazy branches" {
+    let s = Sheet.new()
+    for i in 1..120 { s.set("C$i","=LET(v,INDIRECT(\"C${i+1}\"),IF(ISERROR(v),-1000,v+1))")? }
+    s.set("C120","3")?
+    assert s.get("C1")?=="122"
+    s.set("C60","=IF(FALSE,C1,9)")?
+    assert s.get("C1")?=="68"
+    assert s.get("C61")?=="62"
+}

@@ -1,0 +1,173 @@
+namespace khartoum
+
+// Keep field values typed. References to other records and arrays are
+// immutable, one-based handles into the current calculation, like spills.
+priv struct CellField {
+    name: str,
+    key: str,
+    value: Value,
+}
+
+priv struct CellRecord {
+    fields: Vec<CellField> = [],
+    table: str = "",
+    picture: PictureInfo = PictureInfo {},
+    icon: u64 = 0,
+    formatted: bool = false,
+    format: str = "",
+}
+
+priv fn record_details(sheet: Sheet,v: Value) -> CellRecord {
+    if v.record==0 { return CellRecord {} }
+    sheet.records[v.record-1].clone()
+}
+
+priv fn with_record(mut sheet: Sheet,v: Value,details: CellRecord) -> Value fails { Fault } {
+    let result = v.clone()
+    result.matrix = 0
+    result.singleton = false
+    if !result.entity && details.fields.is_empty() && details.icon==0 && !details.formatted {
+        result.record = 0
+        return result
+    }
+    if sheet.allocated+details.fields.len()+1>2000000 { fail Fault { code: "#SIZE!" } }
+    // Account for metadata separately so large arrays of text fields cannot
+    // amplify a small input beyond the workbook output limit.
+    sheet.record_bytes += details.format.len()+details.table.len()+details.picture.source.len()+details.picture.key.len()+64
+    for field in details.fields {
+        sheet.record_bytes += 96+field.name.len()+field.key.len()+field.value.text.len()+field.value.link.len()+field.value.error.len()
+    }
+    if sheet.record_bytes>67108864 { fail Fault { code: "#SIZE!" } }
+    sheet.allocated += details.fields.len()+1
+    for field in details.fields { retain_matrix(mut sheet,field.value) }
+    sheet.records.push(details.clone())
+    result.record = sheet.records.len()
+    result
+}
+
+// An entity captures the format from a referenced cell along with its
+// number. Plain arithmetic still produces ordinary, unformatted numbers.
+priv fn field_input(mut sheet: Sheet,src: Operand,i: u64,depth: u64) -> Value fails { Fault } {
+    let v = item(mut sheet,src,i,depth)
+    if v.numeric && src.range && src.value.matrix==0 && !sheet.formats.is_empty() {
+        if (try sheet.formats.get(src.area.key(i))) is .Ok(fmt) {
+            let record = record_details(sheet,v)
+            record.formatted = true
+            record.format = fmt
+            return with_record(mut sheet,v,record)?
+        }
+    }
+    v
+}
+
+priv fn put_field(mut fields: Vec<CellField>,mut slots: Map<str,u64>,name: str,v: Value) fails { Fault } {
+    if name.is_empty() || chars_count(name)>255 { fail Fault { code: "#VALUE!" } }
+    let key = case_key(name)
+    let field = CellField { name: name.clone(),key: key.clone(),value: v.clone() }
+    if (try slots.get(key)) is .Ok(i) { fields[i] = field }
+    else {
+        if fields.len()>=250000 { fail Fault { code: "#SIZE!" } }
+        slots.insert(move key,fields.len())
+        fields.push(field)
+    }
+}
+
+priv fn sorted_fields(mut fields: Vec<CellField>) {
+    fields.sort_by { a,b =>
+        if a.key<b.key { std.Ordering.Less } else if a.key>b.key { std.Ordering.Greater } else { std.Ordering.Equal }
+    }
+}
+
+priv fn field_index(sheet: Sheet,v: Value,name: str) -> u64 {
+    if v.record==0 { return 0 }
+    let id = v.record-1
+    let key = case_key(name)
+    let low: u64 = 0
+    let high = sheet.records[id].fields.len()
+    while low<high {
+        let mid = low+(high-low)/2
+        if sheet.records[id].fields[mid].key==key { return mid+1 }
+        if sheet.records[id].fields[mid].key<key { low = mid+1 } else { high = mid }
+    }
+    0
+}
+
+priv fn record_field(sheet: Sheet,v: Value,name: str,exists: bool) -> Value fails { Fault } {
+    if !v.error.is_empty() { fail Fault { code: v.error.clone() } }
+    let slot = field_index(sheet,v,name)
+    if exists {
+        if !v.entity && (v.record==0 || sheet.records[v.record-1].fields.is_empty()) { fail Fault { code: "#VALUE!" } }
+        return logical(slot>0)
+    }
+    if slot==0 { fail Fault { code: "#FIELD!" } }
+    let result = sheet.records[v.record-1].fields[slot-1].value.clone()
+    if result.matrix==0 && !result.error.is_empty() { fail Fault { code: result.error } }
+    result
+}
+
+priv fn fields_from_pairs(mut sheet: Sheet,args: Vec<str>,start: u64,depth: u64) -> Vec<CellField> fails { Fault } {
+    if args.len()<=start || (args.len()-start)%2!=0 || args.len()-start>252 { fail Fault { code: "#VALUE!" } }
+    let fields: Vec<CellField> = []
+    let slots: Map<str,u64> = Map.new()
+    let i = start
+    while i<args.len() {
+        let names = operand(mut sheet,args[i],depth)?
+        let values = try { operand(mut sheet,args[i+1],depth)? }
+            catch { Fault { code } => Operand { value: Value { error: code } } }
+        if names.area.size()==1 && values.area.size()>1 {
+            let name = display(fetch(mut sheet,names,0,depth)?)
+            let v = materialize(mut sheet,values,depth)?
+            put_field(mut fields,mut slots,name,v)?
+        } else {
+            if names.area.width()!=values.area.width() || names.area.height()!=values.area.height() { fail Fault { code: "#VALUE!" } }
+            let _ = array_size(names.area.width(),names.area.height())?
+            for j in 0..names.area.size() {
+                let name = display(fetch(mut sheet,names,j,depth)?)
+                let v = field_input(mut sheet,values,j,depth)?
+                put_field(mut fields,mut slots,name,v)?
+            }
+        }
+        i += 2
+    }
+    sorted_fields(mut fields)
+    fields
+}
+
+priv fn table_entities(mut sheet: Sheet,name: str,depth: u64) -> Value fails { Fault } {
+    for index in 0..sheet.tables.len() {
+        if sheet.tables[index].name!=name && !(name.is_empty() && inside_area(sheet.tables[index].area,sheet.active)) { continue }
+        let table = sheet.tables[index].clone()
+        let area = table_slice(table,"#Data",sheet.active)?
+        let w = area.width()
+        let _ = array_size(w,area.height())?
+        watch_region(mut sheet,area)
+        let src = Operand { range: true,area }
+        let data: Vec<Value> = []
+        for row in 0..area.height() {
+            let fields: Vec<CellField> = []
+            for col in 0..w {
+                let value = field_input(mut sheet,src,row*w+col,depth)?
+                fields.push(CellField { name: table.labels[col].clone(),key: table.columns[col].clone(),value })
+            }
+            let label = display(fields[0].value)
+            sorted_fields(mut fields)
+            data.push(with_record(mut sheet,Value { entity: true,text: label },CellRecord { fields,table: table.name.clone() })?)
+        }
+        return matrix(mut sheet,1,data)?
+    }
+    fail Fault { code: "#NAME?" }
+}
+
+priv fn record_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    if op=="ENTITY" {
+        count_args(args,3,253)?
+        let label = text_at(mut sheet,args,0,depth)?
+        let fields = fields_from_pairs(mut sheet,args,1,depth)?
+        return with_record(mut sheet,Value { entity: true,text: label },CellRecord { fields })?
+    }
+    let read = op=="FIELDVALUE"
+    count_args(args,if read { 2 } else { 1 },2)?
+    let value = scalar(mut sheet,args[0],depth)?
+    let param = if args.len()>1 { scalar(mut sheet,args[1],depth)? } else { Value {} }
+    record_each(mut sheet,value,if read { "FIELDVALUE" } else { "SETNUMBERFORMAT" },param,args.len()<2,depth)?
+}

@@ -1,0 +1,99 @@
+/* The diagram and accessible list share a selection. Both themes use the
+   worksheet palette. Only the diagram can scroll horizontally. */
+.panel.worksheet-links{width:min(1110px,97vw);max-height:96dvh;overflow:auto;padding:21px 24px;color:var(--ink)}
+.worksheet-links [hidden]{display:none!important}
+.worksheet-links form,.worksheet-links section{min-width:0}
+.worksheet-links h2{white-space:nowrap}
+.worksheet-links .wl-book{font:12px var(--mono);margin-left:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.worksheet-links .wl-top{display:flex;justify-content:space-between;flex-wrap:wrap}
+.wl-filters,.wl-summary{display:flex;align-items:center;gap:8px}
+.wl-summary{gap:17px;color:var(--muted);font-size:12px;flex-wrap:wrap}
+.wl-summary span{display:flex;align-items:center;gap:6px}
+.wl-summary strong{font:600 17px var(--mono);color:var(--strong)}
+.worksheet-links .wl-filters select{width:auto;max-width:235px;font:13px var(--sans);padding:8px 9px}
+.worksheet-links .wl-filters button{height:34px}
+.worksheet-links .wl-filters select:disabled{opacity:.65}
+.wl-plot{border:1px solid var(--line);border-radius:5px;overflow:hidden;
+  background-color:var(--ground);background-image:radial-gradient(var(--line) .75px,transparent .75px);background-size:18px 18px}
+.wl-frame{display:grid;align-items:center;overflow:auto;max-height:clamp(170px,calc(93dvh - 490px),360px);min-height:172px;
+  overscroll-behavior:contain;scrollbar-width:thin}
+.wl-board{position:relative;margin:auto;flex:none}
+.wl-board>svg{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}
+.wl-board g{cursor:pointer;color:var(--quiet)}
+.wl-hit{stroke:transparent;stroke-width:14px;fill:none}
+.wl-board g:is(:hover,.wl-current){color:var(--accent)}
+.wl-stroke{stroke:currentColor;stroke-width:1.7;fill:none}
+.wl-current .wl-stroke{stroke-width:2.6}
+.wl-tip{fill:currentColor}
+.worksheet-links .wl-node{position:absolute;display:grid;grid-template-rows:22px 18px;justify-content:stretch;
+  gap:4px;text-align:left;cursor:grab;border:1px solid var(--edge);border-radius:6px;padding:10px 12px;
+  background:var(--panel);box-shadow:0 3px 8px var(--shadow);color:var(--ink);user-select:none}
+.worksheet-links .wl-node:active{cursor:grabbing;z-index:2}
+.worksheet-links .wl-node:focus-visible,.worksheet-links .wl-pair:focus-visible,.worksheet-links .wl-cell:focus-visible{outline:2px solid var(--link);outline-offset:-2px}
+.worksheet-links .wl-node:is(:hover,[aria-pressed=true]){background:var(--raised);border-color:var(--strong)}
+.worksheet-links .wl-node[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:2px}
+.worksheet-links .wl-node.wl-from{border-color:var(--accent)}
+.worksheet-links .wl-node.wl-to{border-color:var(--accent);background:var(--pale)}
+.wl-label,.wl-counts{display:flex;min-width:0;gap:7px;align-items:center}
+.wl-label strong{font:600 14px var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wl-symbol,.wl-mutual{display:flex;align-items:center;color:var(--muted)}
+:is(.wl-from,.wl-to) .wl-symbol{color:var(--accent)}
+.wl-counts{gap:13px;font:12px var(--mono);padding-left:24px;color:var(--muted)}
+.wl-mutual{margin-left:auto;color:var(--warn)}
+.wl-mutual svg{width:15px}
+.worksheet-links .wl-caption{display:flex;justify-content:space-between;gap:0 13px;flex-wrap:wrap}
+.wl-empty{display:grid;justify-content:center;text-align:center;gap:6px;padding:16px 22px 22px;background:var(--surface);font-size:14px}
+.wl-details{display:grid;grid-template-columns:minmax(0,.84fr) minmax(0,1fr);gap:18px;min-height:162px}
+.wl-page{display:flex;align-items:center;gap:7px;height:36px}
+.wl-page h3{margin:0 auto 0 0;line-height:1.25;font-size:13px;color:var(--strong)}
+.worksheet-links .wl-page button{width:27px;height:26px;padding:3px;justify-content:center}
+.wl-paging{font:11px var(--mono);color:var(--muted);white-space:nowrap}
+.wl-rows{display:grid;border-block:1px solid var(--line);max-height:210px;overflow:auto}
+.worksheet-links .wl-pair,.wl-example{display:grid;grid-template-columns:minmax(0,1fr) 21px minmax(0,1fr) 55px;
+  text-align:left;align-items:center;justify-items:start;height:34px;gap:4px;padding:0 10px;border:none;
+  border-radius:0;min-width:0;width:100%;color:var(--ink);font:13px var(--sans)}
+.wl-rows>:not(:last-child){border-bottom:1px solid var(--line)}
+.wl-pair span{width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wl-pair strong{font:12px var(--mono);color:var(--muted);justify-self:end}
+.wl-arrow{color:var(--muted)}
+.worksheet-links .wl-pair:is(:hover,[aria-pressed=true]){background:var(--hover)}
+.worksheet-links .wl-pair[aria-pressed=true]{background:var(--pale);box-shadow:inset 3px 0 var(--accent)}
+.worksheet-links .wl-pair[aria-pressed=true] :is(.wl-arrow,strong){color:var(--accent)}
+.wl-example{grid-template-columns:minmax(0,1.1fr) 20px minmax(0,1fr);padding-inline:3px}
+.worksheet-links .wl-cell{display:block;min-width:0;max-width:100%;padding:5px;color:var(--link);
+  font:12px var(--mono);text-overflow:ellipsis;white-space:nowrap;overflow:hidden;text-align:left}
+.worksheet-links .wl-cell:hover{text-decoration:underline}
+@media(max-width:830px){
+  .panel.worksheet-links{padding:16px}
+  .worksheet-links .wl-top{gap:10px}
+  .wl-filters{width:100%}
+  .worksheet-links .wl-filters select{flex:1;min-width:0}
+  .wl-help{display:none}
+}
+@media(max-width:670px){
+  .panel.worksheet-links{padding:13px}
+  .worksheet-links .wl-top{display:grid;grid-template-columns:minmax(0,1fr)}
+  .wl-details{grid-template-columns:minmax(0,1fr);gap:12px}
+  .wl-filters{display:grid;grid-template-columns:1fr 1fr auto}
+  .worksheet-links .wl-filters select{width:100%;max-width:none;font-size:12px}
+  .wl-filters select:first-child{grid-column:span 2}
+  .wl-filters button{grid-area:1/3}
+  .wl-filters select:nth-child(3){grid-column:span 2}
+  .wl-summary{gap:4px 13px}
+  .wl-summary strong{font-size:14px}
+  .wl-hint,.wl-book{display:none}
+  .wl-frame{min-height:128px;max-height:223px}
+  .wl-board{margin:auto}
+  .worksheet-links .wl-node{grid-template-rows:17px 13px;gap:4px;padding:8px 6px}
+  .wl-label{gap:4px}
+  .wl-label strong{font-size:12px}
+  .wl-symbol svg,.wl-mutual svg{width:13px;height:13px}
+  .wl-counts{gap:7px;font:10px var(--mono);padding-left:4px}
+  .wl-mutual{margin-left:0}
+  .worksheet-links .wl-pair{grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr) 49px;padding:0 8px;height:38px}
+  .worksheet-links .wl-cell{font-size:11px;white-space:normal;overflow-wrap:anywhere;padding:6px 3px}
+  .wl-example{height:auto;min-height:38px}
+  .worksheet-links form>.row:last-child{flex-wrap:wrap;justify-content:flex-end}
+  .worksheet-links form>.row:last-child button{font-size:12px;padding:7px}
+  .worksheet-links form>.row:last-child .grow{display:none}
+}

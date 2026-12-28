@@ -1,0 +1,144 @@
+namespace khartoum
+
+// Caseless data keys are independent of identifier casing, wildcard
+// positions and the spelling returned by UPPER. Compare canonical
+// decompositions both before and after the full Unicode case fold.
+priv fn expand_code(mut out: Vec<u64>,code: u64,mapping: str,multiple: str) {
+    let single=case_lookup(mapping,code)
+    if single!=0 { out.push(single)
+        return }
+    let left: u64=0
+    let right=multiple.len()/32
+    while left<right {
+        let mid=left+(right-left)/2
+        let p=mid*32
+        let source=case_hex(multiple,p)
+        if code<source { right=mid }
+        else if code>source { left=mid+1 }
+        else {
+            let count=multiple.byte(p+6).to_u64()-48
+            for j in 0..count { out.push(case_hex(multiple,p+7+6*j)) }
+            return
+        }
+    }
+    out.push(code)
+}
+
+priv fn combining_class(code: u64) -> u64 {
+    if code<768 { 0 } else { case_lookup(UCD_CLASS,code) }
+}
+
+@derive(Copy)
+priv struct Accent { value: u64,order: u64,index: u64 }
+
+// Sort only out-of-order mark runs. Equal classes retain their input
+// order. Stable ordering must never carry a mark across a starter.
+priv fn order_marks(mut codes: Vec<u64>) {
+    let first: u64=0
+    let last: u64=0
+    let changed=false
+    for i in 0..codes.len()+1 {
+        let order=if i==codes.len() { 0 } else { combining_class(codes[i]) }
+        if order==0 {
+            if changed {
+                let marks: Vec<Accent>=[]
+                for j in first..i { marks.push(Accent {value:codes[j],order:combining_class(codes[j]),index:j}) }
+                marks.sort_by { a,b =>
+                    if a.order<b.order || (a.order==b.order && a.index<b.index) { std.Ordering.Less }
+                    else if a.index==b.index { std.Ordering.Equal } else { std.Ordering.Greater }
+                }
+                for j in 0..marks.len() { codes[first+j]=marks[j].value }
+            }
+            first=i+1
+            changed=false
+        } else if order<last { changed=true }
+        last=order
+    }
+}
+
+priv fn fold_codes(input: str) -> Vec<u64> {
+    let decomposed: Vec<u64>=[]
+    for scalar in input.chars() {
+        let code=scalar.to_u64()
+        if code<192 { decomposed.push(code) }
+        else if code>=44032 && code<55204 {
+            // Hangul syllable decomposition from Unicode Standard section 3.12.
+            let s=code-44032
+            decomposed.push(4352+s/588)
+            decomposed.push(4449+(s%588)/28)
+            if s%28!=0 { decomposed.push(4519+s%28) }
+        } else { expand_code(mut decomposed,code,UCD_DECOMP,UCD_DECOMP_MULTI) }
+    }
+    order_marks(mut decomposed)
+    let folded: Vec<u64>=[]
+    for code in decomposed {
+        if code<128 { folded.push(code) }
+        else { expand_code(mut folded,code,UCD_FOLD,UCD_FOLD_MULTI) }
+    }
+    order_marks(mut folded)
+    folded
+}
+
+priv fn comparison_key(input: str) -> str {
+    for i in 0..input.len() {
+        if input.byte(i)>=128 {
+            let folded=fold_codes(input)
+            let out=""
+            for code in folded {
+                // Use the same ASCII spelling as the fast path, including
+                // Latin letters produced by a multi-character fold.
+                let n=if code>=97 && code<=122 { code-32 } else { code }
+                out.push(std.text.from_scalar(n.to_u32()))
+            }
+            return out
+        }
+    }
+    case_key(input)
+}
+
+// Compare complete base strings before accent differences. Hyphens
+// and apostrophes have secondary weight, so 25-34 sorts like 2534
+// while the spelling still matters in an exact match.
+priv fn base_letters(key: str) -> str {
+    let out=""
+    for scalar in key.chars() {
+        let cp = scalar.to_u64()
+        if cp!=45 && cp!=39 && combining_class(cp)==0 { out.push(std.text.from_scalar(cp.to_u32())) }
+    }
+    out
+}
+
+// English worksheet order groups punctuation and symbols before
+// digits, then letters. Byte order alone puts '<' and '>' after '9'.
+priv fn text_weight(c: u8) -> u64 {
+    if c>=128 { return 384+c.to_u64() }
+    if letter(c) { return 256+c.to_u64() }
+    if digit(c) { return 128+c.to_u64() }
+    c.to_u64()
+}
+
+priv fn text_order(a: str,b: str) -> i64 {
+    for i in 0..std.num.min(a.len(),b.len()) {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x!=y { return if text_weight(x)<text_weight(y) { -1 } else { 1 } }
+    }
+    if a.len()==b.len() { 0 } else if a.len()<b.len() { -1 } else { 1 }
+}
+
+priv fn compare_keys(left: str,right: str) -> i64 {
+    if left==right { return 0 }
+    let secondary=false
+    for i in 0..left.len() { if left.byte(i)>=128 || left.byte(i)==45 || left.byte(i)==39 { secondary=true
+        break } }
+    if !secondary {
+        for i in 0..right.len() { if right.byte(i)>=128 || right.byte(i)==45 || right.byte(i)==39 { secondary=true
+            break } }
+    }
+    if secondary {
+        let a=base_letters(left)
+        let b=base_letters(right)
+        if a!=b { return text_order(a,b) }
+    }
+    text_order(left,right)
+}

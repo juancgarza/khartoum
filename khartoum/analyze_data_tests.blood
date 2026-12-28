@@ -1,0 +1,126 @@
+namespace khartoum
+
+test "analyze data keeps tied groups across pages and tracks the original member rows" {
+    let q = AnalysisRequest {field:"Sales",by:"Store",limit:1,frame:DataFrame {
+        columns:["Store","Sales"],
+        cells:["sNorth","n20","sSouth","n30","sNORTH","n10","sEast","n5","sNorth","","sWest","s"]
+    }}
+    let a = analyze_frame(q)?
+    assert a.groups==4 && a.total=="n65" && a.used==4 && a.matched==6
+    assert a.items.len()==1 && a.items[0].label=="sNorth" && a.items[0].value=="n30"
+    assert a.items[0].tied==2 && a.items[0].rank==1 && a.items[0].used==2
+    assert a.items[0].members.len()==3 && a.items[0].members[2]==5
+    q.offset=1
+    q.limit=4
+    let b = analyze_frame(q)?
+    assert b.items.len()==3 && b.items[0].rank==1 && b.items[0].tied==2 && b.items[0].label=="sSouth"
+    assert b.items[1].rank==3 && b.items[2].rank==0 && b.items[2].value==""
+    q.order="asc"
+    q.offset=0
+    let c = analyze_frame(q)?
+    assert c.items[0].label=="sEast" && c.items[0].rank==1
+    assert c.items[1].label=="sNorth" && c.items[2].rank==2 && c.items[3].label=="sWest"
+}
+
+test "analyze data aggregates original records for totals, handles filters and keeps literal types" {
+    let q = AnalysisRequest {field:"Units",by:"Team",aggregate:"average",frame:DataFrame {
+        columns:["Team","Units","SKU"],
+        cells:["sStraße","n1","s12","sSTRASSE","n5","n12.0","sStraße","n3","n12","sEast","n11","s12"]
+    }}
+    let a = analyze_frame(q)?
+    assert a.items.len()==2 && a.total=="n5" && a.items[0].value=="n11" && a.items[1].value=="n3"
+    q.aggregate="median"
+    let b = analyze_frame(q)?
+    assert b.total=="n4" && b.items[1].value=="n3"
+    q.filter_field="SKU"
+    q.filter_value="n12"
+    let c = analyze_frame(q)?
+    assert c.matched==2 && c.total=="n4" && c.items[0].members[0]==2
+    q.filter_value="s12"
+    q.aggregate="max"
+    let d = analyze_frame(q)?
+    assert d.groups==2 && d.total=="n11"
+    q.filter_value="s013"
+    let empty = analyze_frame(q)?
+    assert empty.total=="" && empty.matched==0 && empty.groups==0
+    q.field=""
+    q.aggregate="rows"
+    q.filter_field="Team"
+    q.filter_value="sstrasse"
+    let rows = analyze_frame(q)?
+    assert rows.matched==3 && rows.total=="n3"
+}
+
+test "analyze data distinguishes calendar periods across years and calendar dates from numbers" {
+    let q = AnalysisRequest {field:"N",by:"Day",order:"label",period:"quarter",frame:DataFrame {
+        columns:["Day","N"],cells:["d45658","n3","d45292","n1","d45351.125","n2","d45383","n4","d45291","n8"]
+    }}
+    let a = analyze_frame(q)?
+    assert a.groups==4 && a.total=="n18" && a.items[0].label=="s2023 Q4"
+    assert a.items[1].label=="s2024 Q1" && a.items[1].value=="n3" && a.items[1].rank==0
+    assert a.items[3].label=="s2025 Q1"
+    q.period="month"
+    let b = analyze_frame(q)?
+    assert b.groups==5 && b.items[2].label=="s2024-02"
+    q.period="day"
+    assert analyze_frame(q)?.items[2].label=="d45351"
+    q.period="year"
+    let c = analyze_frame(q)?
+    assert c.items[1].label=="n2024" && c.items[1].value=="n7"
+    q.by="N"
+    assert (try analyze_frame(q)) is .Err(_)
+}
+
+test "analyze data rejects inconsistent columns and errors instead of reporting partial numeric totals" {
+    let q = AnalysisRequest {field:"Amount",by:"Key",frame:DataFrame {
+        columns:["Key","Amount"],cells:["s=2+2","n30","sB","e#VALUE!","sC","s3"]
+    }}
+    assert (try analyze_frame(q)) is .Err(_)
+    q.filter_field="Key"
+    q.filter_value="sC"
+    assert (try analyze_frame(q)) is .Err(_)
+    q.filter_value="s=2+2"
+    let valid = analyze_frame(q)?
+    assert valid.total=="n30" && valid.items[0].label=="s=2+2"
+    q.limit=0
+    assert (try analyze_frame(q)) is .Err(_)
+    q.limit=1
+    q.aggregate="sum average"
+    assert (try analyze_frame(q)) is .Err(_)
+    q.aggregate="min"
+    q.by=""
+    assert analyze_frame(q)?.total=="n30"
+    q.field="Missing"
+    assert (try analyze_frame(q)) is .Err(_)
+}
+
+test "analysis shares, unusual groups and ordered date trends use all groups before paging" {
+    let q = AnalysisRequest {field:"Visits",by:"Day",order:"label",limit:2,frame:DataFrame {
+        columns:["Day","Visits"],cells:["d10","n2","d11","n3","d12","n4","d13","n5",
+            "d14","n6","d15","n7","d16","n8","d17","n65"]
+    }}
+    let a=analyze_frame(q)?
+    assert a.total=="n100" && a.trend=="increasing" && a.outliers==1
+    assert a.q1=="n3.75" && a.q3=="n7.25"
+    assert a.items[0].share=="n0.02" && a.items[0].outlier==""
+    q.offset=6
+    let b=analyze_frame(q)?
+    assert b.items[1].share=="n0.65" && b.items[1].outlier=="high"
+    q.frame.cells[1]="n-20"
+    q.offset=0
+    let c=analyze_frame(q)?
+    assert c.outliers==2 && c.items[0].outlier=="low" && c.items[0].share==""
+    q.frame.cells[1]="n5"
+    assert analyze_frame(q)?.trend==""
+    q.frame.cells[1]="n3.0"
+    q.aggregate="min"
+    q.order="asc"
+    let d=analyze_frame(q)?
+    assert d.items[0].tied==2 && d.items[1].rank==1 && d.items[0].share==""
+    q.frame.cells=["d12","n3","d10","n5","d14","n1","d13","n2"]
+    q.order="label"
+    let e=analyze_frame(q)?
+    assert e.trend=="decreasing" && e.outliers==0 && e.q1==""
+    q.frame.cells[1]=""
+    assert analyze_frame(q)?.trend==""
+}

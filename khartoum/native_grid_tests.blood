@@ -1,0 +1,64 @@
+namespace khartoum
+
+test "a native grid discovers later arrays, resizes, blocks and clears spills on edits" {
+    let s=Sheet.from_tsv("=D3*10\t=SUM(C1#)\t=SEQUENCE(3,2)")?
+    s.enable_spills()
+    assert s.get("D3")?=="6"
+    assert s.get("A1")?=="60"
+    assert s.get("B1")?=="21"
+    assert s.eval("=SUM(C:D)")=="21"
+    assert s.to_tsv()?=="60\t21\t1\t2\n\t\t3\t4\n\t\t5\t6\n"
+    assert s.to_csv()?=="60,21,1,2\n,,3,4\n,,5,6\n"
+    assert export_text(mut s,true,",")?=="=D3*10,=SUM(C1#),\"=SEQUENCE(3,2)\"\n"
+    s.set("C1","=SEQUENCE(2,1,7)")?
+    assert s.get("D3")?==""
+    assert s.get("A1")?=="0"
+    assert s.to_tsv()?=="0\t15\t7\n\t\t8\n"
+    s.set("C2","stop")?
+    assert s.get("C1")?=="#SPILL!"
+    assert s.get("B1")?=="#SPILL!"
+    s.set("C2","")?
+    assert s.get("B1")?=="15"
+    s.set("C1","=SEQUENCE(1)")?
+    assert s.get("C2")?==""
+    assert s.get("B1")?=="1"
+    s.set("C1","")?
+    assert s.get("B1")?=="#REF!"
+}
+
+test "standalone evaluations preserve rectangular values, errors, quotes and changing spill dimensions" {
+    let s=Sheet.new()
+    assert s.eval_grid("=SEQUENCE(2,3,4,2)",false)?=="4\t6\t8\n10\t12\t14"
+    assert s.eval_grid("=HSTACK(\"a,b\",{\"say \"\"hi\"\"\",#DIV/0!})",true)?=="\"a,b\",\"say \"\"hi\"\"\",#DIV/0!"
+    assert s.eval_grid("=TRANSPOSE({1;2;3})",true)?=="1,2,3"
+    assert s.eval_grid("=1+2",false)?=="3"
+    s.set("A1","=SEQUENCE(3)")?
+    assert s.eval_grid("=A1#*3",false)?=="3\n6\n9"
+    s.set("D1","=B2+1")?
+    s.set("B1","=SEQUENCE(A3,1,10)")?
+    assert s.get("D1")?=="12"
+    assert s.get("B3")?=="12"
+    s.set("A1","=SEQUENCE(1)")?
+    assert s.get("B3")?==""
+    assert s.get("B1")?=="#CALC!"
+}
+
+test "terminal macros can assert, evaluate and freeze the children of a dynamic formula" {
+    let s=Sheet.new()
+    s.enable_spills()
+    let copy=automate(s,"SET A1 =SEQUENCE(2,2)\nASSERT B2 4\nFREEZE A1:B2\nASSERT B2 4\n","")?
+    assert export_text(mut copy,true,"\t")?=="1\t2\n3\t4\n"
+    assert copy.to_tsv()?=="1\t2\n3\t4\n"
+}
+
+test "trial values reach native spill dependents without altering the source grid" {
+    let s=Sheet.from_tsv("2\t=SEQUENCE(2,1,A1)\t=B2*2")?
+    s.enable_spills()
+    assert s.get("C1")?=="6"
+    let copy=automate(s,"GOALSEEK C1 24 A1\nASSERT A1 11\nASSERT C1 24\n","")?
+    assert copy.get("B2")?=="12"
+    assert s.get("B2")?=="3"
+    assert copy.eval_grid("=VSTACK(1,{#N/A;3})",false)?=="1\n#N/A\n3"
+    assert copy.eval_grid("=VSTACK(#NAME?,1)",false)?=="#NAME?"
+    assert copy.eval_grid("=HSTACK(#NAME?,1)",false)?=="#NAME?"
+}

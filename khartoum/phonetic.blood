@@ -1,0 +1,79 @@
+namespace khartoum
+
+// SpreadsheetML rPh spans refer to UTF-16 offsets in the original string.
+// Keep unannotated punctuation, spaces and characters in their positions.
+priv struct Reading {
+    start: u64,
+    end: u64,
+    text: str,
+}
+
+priv fn kana_text(text: str,mode: u64) -> str {
+    if mode==0 { return text.clone() }
+    let out = ""
+    let input = widen(text)
+    for ch in input.chars() {
+        let scalar = ch.to_u64()
+        if mode==2 && scalar>=12449 && scalar<=12534 { scalar -= 96 }
+        if mode!=2 && scalar>=12353 && scalar<=12438 { scalar += 96 }
+        if scalar>=65281 && scalar<=65374 { scalar -= 65248 }
+        if scalar==12288 { scalar = 32 }
+        std.text.push_scalar(mut out,scalar.to_u32())
+    }
+    if mode==3 { narrow(out) } else { out }
+}
+
+priv fn reading_record(mut sheet: Sheet,field: str,text: str) fails { Fault } {
+    let invalid = Fault { code: "Invalid phonetic annotation" }
+    let parts = field[1..].clone().split(":")
+    if parts.len()!=4 || text.is_empty() || text.len()>131068 { fail invalid }
+    let id = std.num.parse_u64(parts[0]) ?? { fail invalid }
+    let start = std.num.parse_u64(parts[1]) ?? { fail invalid }
+    let end = std.num.parse_u64(parts[2]) ?? { fail invalid }
+    let mode = std.num.parse_u64(parts[3]) ?? { fail invalid }
+    if id/TAB_SIZE>=sheet.tabs.len() || start>=end || end>65534 || mode>3 { fail invalid }
+    let spans = sheet.readings.remove(id) ?? []
+    if spans.len()>=32767 || (!spans.is_empty() && spans[spans.len()-1].end>start) { fail invalid }
+    spans.push(Reading { start,end,text: kana_text(text,mode) })
+    sheet.readings.insert(id,move spans)
+}
+
+priv fn read_phonetic(text: str,spans: Vec<Reading>) -> str fails { Fault } {
+    let pos: u64 = 0
+    let index: u64 = 0
+    let result = ""
+    for scalar in text.chars() {
+        let next = pos+if scalar>65535 { 2u64 } else { 1u64 }
+        if index==spans.len() || pos<spans[index].start {
+            if index<spans.len() && next>spans[index].start { fail Fault { code: "#VALUE!" } }
+            std.text.push_scalar(mut result,scalar)
+        } else {
+            if pos==spans[index].start { result.push(spans[index].text) }
+            if next>spans[index].end { fail Fault { code: "#VALUE!" } }
+            if next==spans[index].end { index += 1 }
+        }
+        pos = next
+    }
+    if index!=spans.len() { fail Fault { code: "#VALUE!" } }
+    result
+}
+
+priv fn phonetic(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    if args.len()>1 { fail Fault { code: "#N/A" } }
+    count_args(args,1,1)?
+    let area = resolve_region(mut sheet,args[0],depth) ?? { fail Fault { code: "#N/A" } }
+    let src = Operand { range: true,area }
+    let limit = scan_size(sheet,src)
+    if limit>1048576 { fail Fault { code: "#SIZE!" } }
+    watch_region(mut sheet,area)
+    let output = ""
+    for i in 0..limit {
+        let value = fetch(mut sheet,src,i,depth)?
+        if value.string && sheet.readings.get_view(area.key(i)) is .Some(spans) {
+            output.push(read_phonetic(value.text,spans)?)
+        } else { output.push(display(value)) }
+        if output.len()>131068 { fail Fault { code: "#VALUE!" } }
+    }
+    if chars_count(output)>32767 { fail Fault { code: "#VALUE!" } }
+    string_value(output)
+}

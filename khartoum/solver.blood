@@ -1,0 +1,298 @@
+namespace khartoum
+
+// R selects a worksheet objective. RA adds a changing cell with a domain
+// (0 continuous, 1 integer, 2 binary). RC compares two cells or a cell with
+// a constant. Addresses include the tab, as in the rest of the sparse ABI.
+@derive(Copy)
+priv struct SolverRule {
+    left: u64,
+    relation: u64,
+    right: u64 = BAND_BASE,
+    number: f64 = 0.0,
+}
+
+priv struct SolverRequest {
+    objective: u64 = BAND_BASE,
+    direction: u64 = 1,
+    goal: f64 = 0.0,
+    nonnegative: bool = true,
+    smooth: bool = false,
+    starts: u64 = 1,
+    iterations: u64 = 200,
+    forward: bool = false,
+    cells: Vec<u64> = [],
+    domains: Vec<u64> = [],
+    rules: Vec<SolverRule> = [],
+}
+
+priv fn solver_record(mut sheet: Sheet,mut req: SolverRequest,tag: str,raw: str) fails { Fault } {
+    let bad = Fault { code: "Invalid Solver model." }
+    let fields = raw.split("\t")
+    let id = std.num.parse_u64(fields[0]) ?? { fail bad }
+    if id/TAB_SIZE>=sheet.tabs.len() { fail bad }
+    if tag=="R" {
+        if (fields.len()!=4 && fields.len()!=8) || req.objective!=BAND_BASE { fail bad }
+        if fields.len()==8 {
+            if fields[4]!="1" || (fields[7]!="0" && fields[7]!="1") { fail bad }
+            req.smooth = true
+            req.starts = std.num.parse_u64(fields[5]) ?? { fail bad }
+            req.iterations = std.num.parse_u64(fields[6]) ?? { fail bad }
+            if req.starts==0 || req.starts>16 || req.iterations==0 || req.iterations>500 { fail bad }
+            req.forward = fields[7]=="1"
+        }
+        req.objective = id
+        req.direction = std.num.parse_u64(fields[1]) ?? { fail bad }
+        req.goal = std.num.parse_f64(fields[2]) ?? { fail bad }
+        if req.direction<1 || req.direction>3 || !std.f64.is_finite(req.goal) { fail bad }
+        if fields[3]!="0" && fields[3]!="1" { fail bad }
+        req.nonnegative = fields[3]=="1"
+        return
+    }
+    if req.objective==BAND_BASE { fail bad }
+    if tag=="RS" {
+        // A solved formula may refer to a child before the array anchor.
+        // Sizes are routing hints only. The actual spill is recomputed.
+        if fields.len()!=3 || !sheet.cells.contains(id) { fail bad }
+        let w = std.num.parse_u64(fields[1]) ?? { fail bad }
+        let h = std.num.parse_u64(fields[2]) ?? { fail bad }
+        let n = array_size(w,h)?
+        if id%16384+w>16384 || id%TAB_SIZE/16384+h>TAB_ROWS || sheet.prior_spills.len()+n-1>2000000 { fail bad }
+        for j in 1..n {
+            let child = id+j/w*16384+j%w
+            if sheet.prior_spills.contains(child) { fail bad }
+            sheet.prior_spills.insert(child,id)
+        }
+        mark_row(mut sheet,id+(h-1)*16384+w-1)
+        return
+    }
+    if tag=="RA" {
+        if fields.len()!=2 || req.cells.len()>=200 || id==req.objective { fail bad }
+        let domain = std.num.parse_u64(fields[1]) ?? { fail bad }
+        if domain>2 { fail bad }
+        for cell in req.cells { if cell==id { fail bad } }
+        req.cells.push(id)
+        req.domains.push(domain)
+        mark_row(mut sheet,id)
+        return
+    }
+    if tag!="RC" || fields.len()!=3 || req.rules.len()>=1024 { fail bad }
+    let relation = std.num.parse_u64(fields[1]) ?? { fail bad }
+    if relation<1 || relation>3 { fail bad }
+    let rule = SolverRule { left: id,relation }
+    if fields[2].starts_with("@") {
+        rule.right = std.num.parse_u64(fields[2][1..]) ?? { fail bad }
+        if rule.right/TAB_SIZE>=sheet.tabs.len() { fail bad }
+    } else {
+        rule.number = std.num.parse_f64(fields[2]) ?? { fail bad }
+        if !std.f64.is_finite(rule.number) { fail bad }
+    }
+    req.rules.push(rule)
+}
+
+priv fn solver_cell(mut sheet: Sheet,id: u64) -> f64 fails { Fault } {
+    let v = evaluate(mut sheet,id,0)
+    if sheet.trial_reads>4000000 { fail linear_limit() }
+    if !v.numeric || v.logical || !v.error.is_empty() || !std.f64.is_finite(v.number) {
+        let cell = "${column(id%16384)}${id%TAB_SIZE/16384+1}"
+        let reason = if v.error.is_empty() { "expected a number" } else { v.error.clone() }
+        fail Fault { code: "Solver cannot evaluate ${cell} (${reason}). Check the model at zero and at trial values." }
+    }
+    v.number
+}
+
+// Solver owns an isolated sparse request. Each pass evaluates all the
+// constraints together. Only invariant numbers can outlive one trial.
+// Never write the new point back into the source cells here.
+priv fn solver_values(mut sheet: Sheet,req: SolverRequest,x: Vec<f64>) -> Vec<f64> fails { Fault } {
+    for _ in 0..16 {
+        sheet.new_spill = false
+        let values = solver_pass(mut sheet,req,x)?
+        if !sheet.new_spill { return values }
+        // A growing array can cover a cell that was empty when read.
+        // Drop all memoized scalars and rerun with its new owner.
+        sheet.solver_constants = Map.new()
+        for id in req.cells {
+            if sheet.spill_owners.contains(id) { fail Fault { code: "A spill overlaps a changing cell." } }
+        }
+        sheet.prior_spills = std.mem.replace(mut sheet.spill_owners,Map.new())
+    }
+    fail Fault { code: "Unstable spill ranges in the Solver model." }
+}
+
+priv fn solver_pass(mut sheet: Sheet,req: SolverRequest,x: Vec<f64>) -> Vec<f64> fails { Fault } {
+    sheet.trial = true
+    sheet.cache = Map.new()
+    sheet.spill_owners = Map.new()
+    sheet.arrays = []
+    sheet.allocated = 0
+    sheet.records = []
+    sheet.cube = CubeCache {}
+    sheet.last_fit = ForecastCache {}
+    sheet.record_bytes = 0
+    sheet.image_requests = []
+    for j in 0..x.len() { install_trial(mut sheet,req.cells[j],number(x[j])) }
+    let out: Vec<f64> = []
+    out.push(solver_cell(mut sheet,req.objective)?)
+    for rule in req.rules {
+        let left = solver_cell(mut sheet,rule.left)?
+        let right = if rule.right==BAND_BASE { rule.number } else { solver_cell(mut sheet,rule.right)? }
+        let diff = left-right
+        if !std.f64.is_finite(diff) { fail unstable_model() }
+        out.push(diff)
+    }
+    out
+}
+
+priv struct LinearFit {
+    origin: Vec<f64>,
+    coefficients: Vec<f64>,
+}
+
+priv fn check_linear(fit: LinearFit,point: Vec<f64>,values: Vec<f64>) fails { Fault } {
+    let n = point.len()
+    for i in 0..fit.origin.len() {
+        let estimate = fit.origin[i]
+        let scale = std.f64.abs(estimate)
+        for j in 0..n {
+            let term = point[j]*fit.coefficients[i*n+j]
+            estimate += term
+            scale += std.f64.abs(term)
+        }
+        if !std.f64.is_finite(estimate) || std.f64.abs(values[i]-estimate)>2e-8*std.f64.max(scale,1.0) {
+            let part = if i==0 { "objective" } else { "constraint ${i}" }
+            fail Fault { code: "The ${part} is nonlinear or changes during calculation. Simplex LP needs linear formulas." }
+        }
+    }
+}
+
+// Extract the affine response of the worksheet. These are numerical
+// linearity checks, not a symbolic proof. Test mixtures and extrapolations
+// separately, then evaluate the actual proposed point again at the end.
+priv fn solver_fit(mut sheet: Sheet,req: SolverRequest,start: Vec<f64>) -> LinearFit fails { Fault } {
+    let n = start.len()
+    let x = zeros(n)
+    let origin = solver_values(mut sheet,req,x)?
+    let rows = origin.len()
+    let fit = LinearFit { origin: move origin,coefficients: zeros(n*rows) }
+    for j in 0..n {
+        let step = std.f64.max(1.0,std.f64.abs(start[j]))
+        x[j] = step
+        let values = solver_values(mut sheet,req,x)?
+        for i in 0..rows {
+            let v = (values[i]-fit.origin[i])/step
+            if !std.f64.is_finite(v) { fail unstable_model() }
+            fit.coefficients[i*n+j] = v
+        }
+        x[j] = 0.0
+    }
+    check_linear(fit,start,solver_values(mut sheet,req,start)?)?
+    for k in 0..4 {
+        for j in 0..n {
+            let size = std.f64.max(1.0,std.f64.abs(start[j]))
+            let mix = ((j*17+3+k*5)%31+1).to_f64()/32.0
+            x[j] = size*(if k==0 { 2.0 } else if k==1 { mix } else if k==2 { mix*123.0 }
+                else if req.nonnegative { 1.0+mix } else { -2.0-mix })
+        }
+        check_linear(fit,x,solver_values(mut sheet,req,x)?)?
+    }
+    fit
+}
+
+priv fn solver_row(mut lp: LinearModel,fit: LinearFit,index: u64,relation: u64,target: f64) {
+    let n = lp.cost.len()
+    for side in [1.0f64,-1.0] {
+        if side>0.0 && relation==3 || side<0.0 && relation==1 { continue }
+        for j in 0..n { lp.matrix.push(side*fit.coefficients[index*n+j]) }
+        lp.rhs.push(side*(target-fit.origin[index]))
+    }
+}
+
+priv fn solver_model(req: SolverRequest,fit: LinearFit) -> LinearModel {
+    let lp = LinearModel { domains: req.domains.clone(),nonnegative: req.nonnegative }
+    let direction = if req.direction==1 { 1.0 } else if req.direction==2 { -1.0 } else { 0.0 }
+    for j in 0..req.cells.len() { lp.cost.push(direction*fit.coefficients[j]) }
+    for i in 0..req.rules.len() { solver_row(mut lp,fit,i+1,req.rules[i].relation,0.0) }
+    if req.direction==3 { solver_row(mut lp,fit,0,2,req.goal) }
+    lp
+}
+
+priv fn solver_inputs(sheet: Sheet,req: SolverRequest) -> Vec<f64> fails { Fault } {
+    let formula = sheet.cells.get(req.objective) ?? ""
+    if !formula.starts_with("=") && !formula.starts_with("+") && !formula.starts_with("@") {
+        fail Fault { code: "Set the objective to a formula cell." }
+    }
+    if req.cells.is_empty() { fail Fault { code: "Supply the changing cells." } }
+    let start: Vec<f64> = []
+    for cell in req.cells {
+        let text = sheet.cells.get(cell) ?? ""
+        let value = input_literal(text,date_input(sheet))
+        if sheet.prior_spills.contains(cell) || sheet.spill_owners.contains(cell) || sheet.pictures.contains(cell) ||
+            (!text.is_empty() && (!value.numeric || value.logical || !std.f64.is_finite(value.number))) {
+            fail Fault { code: "Changing cells must contain numbers or be empty." }
+        }
+        start.push(value.number)
+    }
+    start
+}
+
+priv fn solver_response(req: SolverRequest,point: LinearPoint,actual: f64,work: LinearWork) -> str {
+    let out = "${req.objective}\t1\t1\t1\t${display(number(actual))}\n"
+    for j in 0..req.cells.len() { out.push("${req.cells[j]}\t1\t1\t1\t${display(number(point.x[j]))}\n") }
+    // The reduction from >= or = to <= reverses the corresponding dual
+    // prices. Undo the change in direction for minimization as well.
+    if req.smooth {
+        out.push("${BAND_BASE}\t24\t${work.nodes}\t${work.pivots}\tNLP\t${req.starts}\n")
+        return out
+    }
+    let stats = "${BAND_BASE}\t24\t${work.nodes}\t${work.pivots}\tLP"
+    let mixed = false
+    for mode in req.domains { if mode>0 { mixed = true } }
+    if mixed { stats.push("\tMIP") }
+    else if req.direction!=3 {
+        let sign = if req.direction==2 { -1.0 } else { 1.0 }
+        for v in point.reduced { stats.push("\t${display(number(v*sign))}") }
+        let row: u64 = 0
+        for rule in req.rules {
+            let price = 0.0
+            if rule.relation!=3 {
+                price += point.prices[row]
+                row += 1
+            }
+            if rule.relation!=1 {
+                price -= point.prices[row]
+                row += 1
+            }
+            stats.push("\t${display(number(price*sign))}")
+        }
+    }
+    out.push(stats)
+    out.push("\n")
+    out
+}
+
+priv struct OptimizedCells { point: LinearPoint, value: f64, work: LinearWork }
+
+priv fn optimize_cells(mut sheet: Sheet,req: SolverRequest) -> OptimizedCells fails { Fault } {
+    let start = solver_inputs(sheet,req)?
+    if req.smooth { return optimize_smooth(mut sheet,req,start)? }
+    let fit = solver_fit(mut sheet,req,start)?
+    let lp = solver_model(req,fit)
+    let work = LinearWork {}
+    let answer = solve_linear(lp,start,mut work)?
+    let values = solver_values(mut sheet,req,answer.x)?
+    check_linear(fit,answer.x,values)?
+    if req.direction==3 && std.f64.abs(values[0]-req.goal)>1e-7*std.f64.max(1.0,std.f64.abs(req.goal)) {
+        fail unstable_model()
+    }
+    for i in 0..req.rules.len() {
+        let relation = req.rules[i].relation
+        let v = values[i+1]
+        if (relation!=3 && v>1e-7) || (relation!=1 && v< -1e-7) { fail unstable_model() }
+    }
+    OptimizedCells { point: move answer,value: values[0],work: move work }
+}
+
+priv fn worksheet_solver(mut sheet: Sheet,req: SolverRequest) -> str fails { Fault } {
+    let solution = optimize_cells(mut sheet,req)?
+    solver_response(req,solution.point,solution.value,solution.work)
+}

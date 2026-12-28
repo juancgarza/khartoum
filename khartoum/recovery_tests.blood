@@ -1,0 +1,51 @@
+namespace khartoum
+
+test "a recovery must match every checkpoint and leave no errors" {
+    let q=RecoveryQuestion {initial:13,expected:["n4380","n18"],trials:[
+        RecoveryObservation {cleared:13,actual:["n4400","n18"]},
+        RecoveryObservation {cleared:13,actual:["n4380","n18.0"]},
+        RecoveryObservation {cleared:13,introduced:1,actual:["n4380","n18"]},
+        RecoveryObservation {cleared:10,actual:["?","n18"]},
+    ]}
+    let a=recovery_answer(q)?
+    assert a.status=="proposed" && a.matches.len()==1 && a.matches[0]==1
+    assert a.remaining[1]==0 && a.remaining[2]==1 && a.remaining[3]==3
+    assert a.passed[0]==1 && a.passed[1]==2 && a.passed[3]==1
+    q.trials[1].actual[0]="n4380.00000000001"
+    assert recovery_answer(q)?.status=="unresolved"
+}
+
+test "a tie, unavailable candidate or missing observation precludes a recommendation" {
+    let right=RecoveryObservation {cleared:1,actual:["n0"]}
+    let q=RecoveryQuestion {initial:1,expected:["n0"],trials:[right.clone(),right.clone()]}
+    assert recovery_answer(q)?.status=="ambiguous"
+    q.trials[1]=RecoveryObservation {unavailable:true}
+    assert recovery_answer(q)?.status=="incomplete"
+    q.trials[1]=RecoveryObservation {}
+    assert !(try recovery_answer(q)).is_ok()
+    q.trials[1]=RecoveryObservation {cleared:2,actual:["n0"]}
+    assert !(try recovery_answer(q)).is_ok()
+    q.trials[1]=RecoveryObservation {cleared:1,actual:["nNaN"]}
+    assert !(try recovery_answer(q)).is_ok()
+    q.trials=[right.clone()]
+    assert !(try recovery_answer(q)).is_ok()
+}
+
+test "silent recovery needs all visible saved answers as well as the receipt" {
+    let q=RecoveryQuestion {initial:0,saved:5,expected:["n1.5","n3.25"],trials:[
+        RecoveryObservation {different:1,actual:["n1.5","n3.25"]},
+        RecoveryObservation {introduced:1,actual:["n1.5","n3.25"]},
+        RecoveryObservation {actual:["n1.501","n3.25"]},
+    ]}
+    assert recovery_answer(q)?.status=="unresolved"
+    q.tolerance=["n0.002","n0"]
+    let result=recovery_answer(q)?
+    assert result.status=="proposed" && result.matches[0]==2
+    q.tolerance=["n-1","n0"]
+    assert !(try recovery_answer(q)).is_ok()
+    q.tolerance=["n0.1"]
+    assert !(try recovery_answer(q)).is_ok()
+    q.tolerance=[]
+    q.trials[1].different=6
+    assert !(try recovery_answer(q)).is_ok()
+}

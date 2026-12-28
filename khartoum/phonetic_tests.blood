@@ -1,0 +1,22 @@
+namespace khartoum
+
+test "PHONETIC reads ordered UTF-16 offsets, script choices and adjacent cells" {
+    let r = calculate_book("T\tJapan\nK0:2:4:1\tとうきょう\nK0:5:7:2\tウマヤ\nK1:0:1:3\tが\n0\t🐴東京 馬屋-42\n1\t賀\n2\t=PHONETIC(A1:B1)\n3\t=PHONETIC(A1)\n",0.0)?
+    assert r.contains("2\t2\t1\t1\t🐴トウキョウ うまや-42ｶﾞ\n")
+    assert r.contains("3\t2\t1\t1\t🐴トウキョウ うまや-42\n")
+    let s = Sheet.new()
+    s.set("A1","未定")?
+    s.set("B1","42")?
+    s.set("B2","🐴")?
+    assert s.eval("=PHONETIC(A1)")=="未定"
+    assert s.eval("=PHONETIC(A1:B2)")=="未定42🐴"
+    assert s.eval("=PHONETIC(C2)")==""
+    assert s.eval("=PHONETIC(A1,A3)")=="#N/A"
+}
+
+test "PHONETIC rejects invalid bounds and split surrogate pairs" {
+    assert (try calculate_book("T\tHorse\nK0:0:3:1\tうま\nK0:1:3:2\tうま\n",0.0)) is .Err(_)
+    assert (try calculate_book("T\tHorse\nK0:0:3:7\tうま\n",0.0)) is .Err(_)
+    let r = calculate_book("T\tHorse\nK0:1:2:0\thorse\n0\t🐴\n1\t=PHONETIC(A1)\n",0.0)?
+    assert r.contains("#VALUE!")
+}

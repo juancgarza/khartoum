@@ -1,0 +1,142 @@
+namespace khartoum
+
+// Back edges are the only reads that may see a previous result. A normal
+// cell, including one supplied with a saved value, always evaluates its
+// current formula. Record every cell on a loop, excluding its dependents.
+priv struct Iteration {
+    limit: u64 = 0,
+    tolerance: f64 = 0.001,
+    pass: u64 = 0,
+    change: f64 = 0.0,
+    status: u64 = 0,
+    reads: u64 = 0,
+    path: Vec<u64> = [],
+    members: Vec<u64> = [],
+    seen: Set<u64>,
+    previous: Map<u64,Value>,
+}
+
+priv fn iteration_record(mut sheet: Sheet,field: str,raw: str) fails { Fault } {
+    let invalid = Fault { code: "Invalid iterative calculation settings." }
+    if field=="E" {
+        if sheet.iteration.limit!=0 { fail invalid }
+        let options = raw.split("\t")
+        if options.len()!=2 { fail invalid }
+        let limit = std.num.parse_u64(options[0]) ?? { fail invalid }
+        let tolerance = std.num.parse_f64(options[1]) ?? { fail invalid }
+        if limit<1 || limit>32767 || tolerance<0.0 || !std.f64.is_finite(tolerance) { fail invalid }
+        sheet.iteration.limit = limit
+        sheet.iteration.tolerance = tolerance
+        return
+    }
+    let id = std.num.parse_u64(field[1..]) ?? { fail invalid }
+    if sheet.iteration.limit==0 || id/TAB_SIZE>=sheet.tabs.len() || sheet.iteration.previous.contains(id) { fail invalid }
+    let v = cached_scalar(raw)?
+    if v.error.is_empty() { sheet.iteration.previous.insert(id,move v) }
+}
+
+priv fn back_edge(mut state: Iteration,id: u64) -> Value {
+    let found = false
+    for cell in state.path {
+        if cell==id { found = true }
+        if found && !state.seen.contains(cell) {
+            let _ = state.seen.insert(cell)
+            state.members.push(cell)
+        }
+    }
+    // #CYCLE! can also be a propagated error outside the recursion stack.
+    if !found { return Value { error: "#CYCLE!" } }
+    state.previous.get(id) ?? number(0.0)
+}
+
+priv fn iteration_change(a: Value,b: Value) -> f64 {
+    if a.numeric && b.numeric && !a.logical && !b.logical { return std.f64.abs(a.number-b.number) }
+    if a.numeric==b.numeric && a.logical==b.logical && a.number==b.number && a.text==b.text && a.error==b.error { return 0.0 }
+    1e300
+}
+
+priv fn iteration_done(mut sheet: Sheet) -> bool {
+    if sheet.iteration.members.is_empty() { return true }
+    sheet.needs_full = true
+    sheet.iteration.pass += 1
+    let delta = 0.0
+    let values: Map<u64,Value> = Map.new()
+    for id in sheet.iteration.members {
+        let v = sheet.cache.get(id) ?? Value {}
+        let prior = sheet.iteration.previous.get(id) ?? number(0.0)
+        delta = std.f64.max(delta,iteration_change(prior,v))
+        // A prior pass must not leave references into its array, record
+        // or cube arena. Retain the scalar value of the anchor only.
+        v.matrix = 0
+        v.cube = 0
+        v.record = 0
+        v.entity = false
+        v.singleton = false
+        values.insert(id,move v)
+    }
+    sheet.iteration.change = delta
+    if delta==0.0 || delta<sheet.iteration.tolerance {
+        sheet.iteration.status = 1
+        return true
+    }
+    if sheet.iteration.pass>=sheet.iteration.limit { return true }
+    // Stop between complete passes so a large nonconverging import never
+    // leaves a partly updated grid.
+    if sheet.iteration.reads>=8000000 || sheet.trial_reads>=4000000 {
+        sheet.iteration.status = 2
+        return true
+    }
+    sheet.iteration.previous = move values
+    false
+}
+
+priv fn reset_workbook_pass(mut sheet: Sheet,seed: u64) {
+    if sheet.audit.owner!=BAND_BASE || sheet.audit.graph {
+        sheet.audit = FormulaAudit { owner: sheet.audit.owner,graph: sheet.audit.graph,detail:sheet.audit.detail }
+        sheet.edges = []
+    }
+    sheet.prior_spills = std.mem.replace(mut sheet.spill_owners,Map.new())
+    sheet.new_spill = false
+    sheet.needs_full = true
+    sheet.cache = Map.new()
+    sheet.criteria = CriteriaCache {}
+    sheet.arrays = []
+    sheet.records = []
+    sheet.cube = CubeCache {}
+    sheet.last_fit = ForecastCache {}
+    sheet.record_bytes = 0
+    sheet.allocated = 0
+    // Remove the unresolved-source markers along with their queue so an
+    // IMAGE still present on the next pass can request its picture again.
+    for source in sheet.image_requests { let _ = sheet.image_sources.remove(source) ?? "" }
+    sheet.image_requests = []
+    sheet.seed = seed
+    if sheet.iteration.limit!=0 {
+        sheet.iteration.seen = Set.new()
+        sheet.iteration.members = []
+    }
+}
+
+priv fn evaluate_workbook(mut sheet: Sheet,ids: Vec<u64>,seed: u64,held: Vec<HeldFormula>) fails { Fault } {
+    // A spill can itself depend on a later spill's child. Rediscover the
+    // anchor addresses before comparing the results of a circular pass.
+    while true {
+        hold_values(mut sheet,held)?
+        for id in ids { let _ = evaluate(mut sheet,id,0) }
+        for _ in 0..16 {
+            if !sheet.new_spill { break }
+            reset_workbook_pass(mut sheet,seed)
+            hold_values(mut sheet,held)?
+            for id in ids { let _ = evaluate(mut sheet,id,0) }
+        }
+        if sheet.iteration.limit==0 || iteration_done(mut sheet) { break }
+        reset_workbook_pass(mut sheet,seed)
+    }
+}
+
+priv fn iteration_report(state: Iteration,mut out: str) {
+    if state.members.is_empty() { return }
+    let change = if std.f64.is_finite(state.change) { state.change } else { 1e300 }
+    out.push("${state.pass}\t25\t${state.members.len()}\t${state.status}\t${change}\n")
+    for id in state.members { out.push("${id}\t26\t0\t0\t\n") }
+}

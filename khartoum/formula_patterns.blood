@@ -1,0 +1,84 @@
+namespace khartoum
+
+// The host interns each R1C1 formula exactly once. Formula IDs start at 3.
+// 0 breaks a run (e.g. an inaccessible row), 1 is empty and 2 is a literal.
+// No cell values or source strings are needed to find the boundaries.
+@derive(std.Json)
+priv struct FormulaScan {
+    width: u64,
+    height: u64,
+    codes: Vec<u64>,
+    axis: str = "both",
+}
+
+@derive(Copy)
+priv struct FormulaBand { first: u64 = 0, last: u64 = 0 }
+
+@derive(std.Json)
+priv struct FormulaBreak {
+    cell: u64,
+    above: u64,
+    below: u64,
+    left: u64,
+    right: u64,
+}
+
+// Stop on either side at the first nonblank. An isolated constant or
+// unexpected formula needs two immediate neighbors. A contiguous hole
+// may be up to eight cells wide. Never infer a fill beyond the last anchor.
+priv fn pattern_band(codes: Vec<u64>,cell: u64,pos: u64,n: u64,step: u64) -> FormulaBand {
+    if pos==0 || pos+1>=n { return FormulaBand {} }
+    let current=codes[cell]
+    let a: u64=1
+    let b: u64=1
+    if current==1 {
+        while a<=pos && a<=8 && codes[cell-a*step]==1 { a+=1 }
+        while b<n-pos && a+b<=9 && codes[cell+b*step]==1 { b+=1 }
+        if a>pos || b>=n-pos || a+b>9 { return FormulaBand {} }
+    }
+    let first=cell-a*step
+    let last=cell+b*step
+    let wanted=codes[first]
+    if wanted<3 || wanted==current || wanted!=codes[last] { return FormulaBand {} }
+    // A B A B is often an intentional alternating pair. It does not
+    // provide independent evidence of a single inconsistent formula.
+    if current>=3 && ((pos>=2 && codes[first-step]==current) ||
+        (pos+2<n && codes[last+step]==current)) { return FormulaBand {} }
+    FormulaBand {first,last}
+}
+
+priv fn formula_breaks(plan: FormulaScan) -> Vec<FormulaBreak> fails { Fault } {
+    let w=plan.width
+    let h=plan.height
+    if w==0 || w>16384 || h==0 || h>TAB_ROWS || w*h>50000 || plan.codes.len()!=w*h ||
+        (plan.axis!="down" && plan.axis!="across" && plan.axis!="both") {
+        fail Fault {code:"Choose a formula scan of 1 to 50,000 cells and a valid direction."}
+    }
+    let out: Vec<FormulaBreak>=[]
+    for cell in 0..plan.codes.len() {
+        if plan.codes[cell]==0 { continue }
+        let row=if plan.axis=="down" { FormulaBand {} }
+            else { pattern_band(plan.codes,cell,cell%w,w,1) }
+        let col=if plan.axis=="across" { FormulaBand {} }
+            else { pattern_band(plan.codes,cell,cell/w,h,w) }
+        if row.first!=row.last || col.first!=col.last {
+            // Return both pairs. Conflicting suggestions need a human
+            // choice of direction before any repair can be previewed.
+            out.push(FormulaBreak {cell,above:col.first,below:col.last,left:row.first,right:row.last})
+        }
+    }
+    out
+}
+
+@export("formula_patterns")
+pub fn formula_patterns(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text=std.text.from_utf8_slice(input) ?? { return 0 }
+    let result=try {
+        let plan=std.json.decode<FormulaScan>(text) ?? { fail Fault {code:"Expected a formula scan."} }
+        std.json.encode(formula_breaks(plan)?)
+    } catch { Fault {code} => "\x01$code" }
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

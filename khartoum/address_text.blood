@@ -1,0 +1,67 @@
+namespace khartoum
+
+priv fn address_axis(out: str,pos: i64,absolute: bool,limit: i64) -> str fails { Fault } {
+    if absolute {
+        if pos<1 || pos>limit { fail Fault {code:"#VALUE!"} }
+        return "$out$pos"
+    }
+    if pos<1-limit || pos>limit { fail Fault {code:"#VALUE!"} }
+    if pos==0 { return out.clone() }
+    "$out[$pos]"
+}
+
+priv fn qualified_address(name: str) -> str {
+    let quoted = false
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c>=128 || letter(c) || digit(c) || c==95 || c==46 || c==91 || c==93 { continue }
+        quoted = true
+        break
+    }
+    if !quoted { return "$name!" }
+    let escaped = name.replace("'","''")
+    "'$escaped'!"
+}
+
+priv fn address_item(values: Vec<Value>,rules: DateInput) -> Value fails { Fault } {
+    let row = integer_value(values[0],rules)?
+    let col = integer_value(values[1],rules)?
+    let mode = optional_int(values,2,1,rules)?
+    let a1 = optional_flag(values,3,true)?
+    if mode<1 || mode>4 { fail Fault {code:"#VALUE!"} }
+    let out = if values.len()>4 { qualified_address(display(values[4])) } else { "" }
+    let fix_row = mode==1 || mode==2
+    let fix_col = mode==1 || mode==3
+    if a1 {
+        if row<1 || col<1 || row>1048576 || col>16384 { fail Fault {code:"#VALUE!"} }
+        if fix_col { out.push("$$") }
+        out.push(column(col.to_u64()-1))
+        if fix_row { out.push("$$") }
+        out.push("$row")
+    } else {
+        out.push(address_axis("R",row,fix_row,1048576)?)
+        out.push(address_axis("C",col,fix_col,16384)?)
+    }
+    string_value(out)
+}
+
+priv fn address_text(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,2,5)?
+    let rules = date_input(sheet)
+    let inputs = Inputs {}
+    for i in 0..args.len() {
+        if args[i].is_empty() {
+            if i==4 { break }
+            add_input(mut inputs,Operand {value:number(if i<2 { 0.0 } else { 1.0 })})
+        } else { add_input(mut inputs,element_operand(mut sheet,args[i],depth)?) }
+    }
+    let n = element_count(sheet,inputs)?
+    if inputs.width*inputs.height==1 { return address_item(input_values(mut sheet,inputs,0,depth)?,rules)? }
+    let data: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let value = try { address_item(input_values(mut sheet,inputs,i,depth)?,rules)? }
+            catch { Fault {code} => Value {error:code} }
+        data.push(move value)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
+}

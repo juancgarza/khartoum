@@ -1,0 +1,39 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "compare_records",
+      "args": {
+        "before": {
+          "table": "BoxOffice",
+          "keys": [
+            "Receipt"
+          ],
+          "fields": [
+            "Date",
+            "Section",
+            "Seats",
+            "Price",
+            "Gross"
+          ]
+        },
+        "after": {
+          "table": "BoxOffice",
+          "keys": [
+            "Receipt"
+          ],
+          "fields": [
+            "Date",
+            "Section",
+            "Seats",
+            "Price",
+            "Gross"
+          ]
+        },
+        "attached": true,
+        "formulas": true,
+        "tolerance": 0
+      }
+    }
+  ]
+}

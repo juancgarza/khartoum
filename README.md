@@ -1,12 +1,16 @@
 # Khartoum
 
-**Horse Sheets in Blood.** A spreadsheet with a local SQL workbench, object storage and a Redis console. Edit a figure once and follow it through a formula, a query, an object version and an event.
+**Horse Sheets in Blood.** A spreadsheet written in Blood, with an offline worksheet, a SQL workbench, object storage and a Redis console. Edit a figure once and follow it through a formula, a query, an object version and an event.
 
 | Start here | What opens |
 |---|---|
-| [Live worksheet](https://khartoum.jcgarzar.workers.dev/) | Open the React app on Cloudflare. Your data stays in this browser. |
+| [Live worksheet](https://khartoum.jcgarzar.workers.dev/) | Open the React app on Cloudflare. Try **Review → Tool session… → Start local session** and enter `/overview`. Your workbook stays in this browser. |
 | [Watch the film and explore 400 workbooks](https://khartoum.jcgarzar.workers.dev/benchmarks/) | Compare Khartoum, LibreOffice Calc and HyperFormula. Download the data or follow a case from the film. |
 | [Khartoum.html](khartoum/Khartoum.html) | The offline workbook. Save the file and open it in a modern browser. Includes formulas, macros and embedded SQLite. |
+| [What’s blocking the seating list?](khartoum/docs/agent.md#inspect-a-spill) | Follow a `#SPILL!` error in [Standby](khartoum/examples/Standby.xlsx). Preview a new location, check $432 and keep the original stubs. |
+| [Why did 13 cells break?](khartoum/docs/agent.md#trace-issues) | Trace four paths to a receipt in [Intermission](khartoum/examples/Intermission.xlsx). Test a shared exchange rate against the cashier’s $4,380 total before applying one edit. |
+| [Why did the theater keep less?](khartoum/docs/agent.md#why-did-the-theater-keep-less) | Follow a $120 shortfall to three changed inputs. [Check the evidence in Excel](khartoum/examples/Encore-Evidence.xlsx) or ask Blood to find the fewest edits that reach $1,200. |
+| [Agent workbench](khartoum/docs/agent.md) | Check a workbook, compare scenarios and replay a saved recipe. Connect a local model or an MCP client to a file you choose. |
 | [React and Vite](khartoum/web/README.md) | Install with `npm ci` in `khartoum/web`. Run `npm run dev` or deploy `dist/` after `npm run build`. |
 | [Cloudflare](khartoum/web/README.md#cloudflare) | From the full Git checkout, run `sh launch/benchmark/release.sh both publish` to deploy the worksheet, films and results. The Pages ZIP and `npm run deploy:cloudflare` publish the worksheet alone. |
 | `./launch.sh --react --demo` | The React interface connected to local Vault. The Linux archive includes the build. |
@@ -14,6 +18,62 @@
 | `./launch.sh` | A separate persistent store for your own work. |
 | [Design sandbox](khartoum/design/review/play.html) | A smaller, self-contained version of the interactive design frame. Uses disposable sample data. |
 | [Formula lab](khartoum/Formula-lab.xlsx) | Four sheets with editable formulas and cached results. [Values only](khartoum/examples/Formula-lab-values.xlsx) and [PDF budget](khartoum/examples/Stable-budget.pdf) are also included. |
+
+## Try a workbook
+
+Open the offline worksheet, click the workbook name and choose **Example gallery**. The examples include a forecast you can test against known bookings, an interactive ticket order, sales reports and a saved Solver model. The [workbook guide](khartoum/docs/excel.md) includes several short exercises.
+
+| Open a file | First edit |
+|---|---|
+| [Projector](khartoum/examples/Projector.xlsx) | Change `Plan!G5` from `100` to `250`. The payment count drops from 50 to 39. [Build a loan schedule](khartoum/docs/excel.md#compare-two-payment-plans). |
+| [House Close](khartoum/examples/House-Close.xlsx) | Change `TicketInput!D2` to `12`, then **Data → Refresh All**. Sales rise to $1,586. [Rebuild the report from two monthly Excel files](khartoum/docs/excel.md#combine-monthly-excel-files). |
+| [House Close with a pending change](khartoum/examples/House-Close-Stale.xlsx) | Choose **Data → Preview refresh…**. [Check the $36 change](khartoum/docs/agent.md#review-a-refresh) before updating the report. |
+| [Intermission](khartoum/examples/Intermission.xlsx) | Select `Statement!E5`. Choose **Review → Trace issues…** to follow the errors across two sheets. [Try both rates](khartoum/docs/agent.md#trace-issues). |
+| [Encore](khartoum/examples/Encore.xlsx) | Select `Settlement!E5`. Choose **Review → Explain a change… → Use earlier Encore**. [Try a $1,200 target](khartoum/docs/agent.md#reach-a-target) while keeping the current contract. |
+| [Matinee, revised](khartoum/examples/Matinee-Revised.xlsx) | Select `Orders!E22`. Choose **Review → Compare records… → Use original Matinee**. [Find a change hidden by a sort](khartoum/docs/agent.md#compare-records-after-a-sort) and an overwritten formula that still shows $54. [Excel report](khartoum/examples/Matinee-Changes.xlsx). |
+| [Penny](khartoum/examples/Penny.xlsx) | [Compare both calculations](khartoum/docs/excel.md#precision-as-displayed) under **Data → Calculation options…**. Select `E9:E11` and choose **Review → Check rounding…**. [Explain a one-cent difference](khartoum/docs/agent.md#find-the-extra-cent) and preview a billed column that keeps the original fees. |
+| [Marquee](khartoum/examples/Marquee.xlsx) | Choose **Data → Workbook links… → Review saved sources…**. [Recover a $2,924 theater settlement](khartoum/docs/agent.md#reconnect-missing-workbooks-from-saved-inputs) from the values stored in the XLSX. |
+| [Turnstile](khartoum/examples/Turnstile.xlsx) | Choose **Review → Reconcile tables…**. [Find two $96 errors](khartoum/docs/agent.md#match-ticket-sales-to-deposits) hidden by matching totals and check a split deposit. |
+| [Continuity](khartoum/examples/Continuity.xlsx) | Select `D9:G20` and choose **Review → Check formula patterns…**. [Review three repairs](khartoum/docs/agent.md#find-a-broken-formula) and close a $360 gap. |
+| [Matinee](khartoum/examples/Matinee.xlsx) | Change the gold cell `B5` to `4`. Choose **Data → Refresh All** to see how much larger parties spent. [Check the seven-day report](khartoum/docs/excel.md#refresh-the-box-office-report). |
+| [Weekend](khartoum/examples/Weekend.xlsx) | Select `B2:E8` and press **Alt+=**. Check the 2,540 tickets in `E8`. Undo, select `A1:D7` and press **Ctrl+Q** to [compare venues](khartoum/docs/excel.md#quick-analysis-in-one-minute). |
+| [Playbill](khartoum/examples/Playbill.xlsx) | Click **Jan**, Shift-click **Mar**, enter `10%` in `B5`, then click **Quarter**. Net receipts rise from $925,168.64 to $947,095.20. Try **View → Custom views** to switch to the print layout. |
+| [Steeplechase](khartoum/examples/Steeplechase.khartoum) | Choose **Data → Solver → Solve**. Review the proposed ticket allocation and its $13,330 margin. [Check the solution](khartoum/docs/analysis.md#allocate-seats-with-solver). |
+| [Paddock](khartoum/examples/Paddock.xlsx) | Enter `80%` in `Forecast!H3`. The interval narrows around the expected number of bookings. [Test a forecast](khartoum/docs/forecasting.md). |
+| [Grandstand](khartoum/examples/Grandstand.xlsx) | Choose **Tack** in `B2`. Check the $11,348 total. Double-click a PivotTable amount to see the underlying orders. |
+| [Box Office](khartoum/examples/Box-Office.khartoum) | Move the party slider to six, select a stand and print the receipt. |
+
+Use **View → Formula language…** to [type and translate formulas](khartoum/docs/formula-language.md) in English, Spanish, French, German, Brazilian Portuguese, Italian or Dutch.
+
+For your own Excel file, use **Export → Excel compatibility…**. Compare the original saved results with Khartoum's calculations, test an XLSX copy and inspect changes before downloading. See [file support, measured compatibility and limits](khartoum/docs/compatibility.md). To inspect the checks yourself, open [Compatibility.xlsx](khartoum/examples/Compatibility.xlsx) and choose a group in `Overview!B2`.
+
+### Ask about a table
+
+In **Matinee**, go to `Orders!C3`, choose **Data → Analyze data…** and ask `Which Section had the highest Gross?`. Follow the Stalls bar to its seven orders, or insert the PivotTable and chart. [Try more questions](khartoum/docs/excel.md#ask-about-a-table-with-analyze-data), including Spanish, or [repeat two questions](khartoum/examples/Matinee-Analysis.khrecipe.json) in **Agent → Recipes**. The questions and [cell checks](khartoum/docs/agent.md#detect-changed-values) run locally without a model.
+
+### Find the source of a number
+
+Choose **Audit → Worksheet relationships…**. In Matinee, follow **Daily → Matinee** to see how `Daily!D2:D8` supplies the total of 95 tickets. [Check the same links and total from a terminal](khartoum/docs/agent.md#which-sheets-feed-the-report).
+
+### Review a change with an agent
+
+**When did E5 change?** Open **Review → Show changes…**. [Select a saved interval](khartoum/docs/agent.md#when-did-the-result-change) and explain a change even if the first and last results agree.
+
+[Compare two Excel files](khartoum/docs/agent.md#compare-a-block-first) by address. Pick a changed result and follow the formula to its inputs. Ask `Can we get E5 back to at least $1200?`. Blood tests the combinations in both versions. Review the [candidate ranking](khartoum/examples/Encore-Target.xlsx), check the proposed values on a copy and choose whether to apply them.
+
+[Ask Khartoum](khartoum/docs/agent.md#ask-khartoum) about a ticket sale. Open **Matinee**, select `Orders!E3` and choose **Review → Ask Khartoum… → Try the receipt walkthrough**. Look up the receipt, try five seats, and verify the $120 total before you change anything. Works offline without a model.
+
+Why did a $240 sale leave the house with $288? Open [Continuity](khartoum/examples/Continuity.xlsx), select `Shows!G18` and choose **Audit → Explain formula…**. Follow the 20% fee through the calculation or [replay the explanation on the reviewed file](khartoum/docs/agent.md#why-is-the-house-keeping-288-on-a-240-sale).
+
+Choose **Review → Tool session…** on the Orders sheet in Matinee. Start a local session and try `/read_range Orders!C3:E3`. [Replay the commands or allow browser requests](khartoum/docs/agent.md#run-commands-in-the-open-worksheet) in a browser with WebMCP. Browser requests require your approval before sharing each result.
+
+[Add a calculated column](khartoum/docs/agent.md#what-would-we-keep-after-a-20-fee) to Matinee. Preview a 20% deduction across 22 orders, run the independent checks and inspect the net receipts before changing any cells.
+
+Open **Projector** in the [offline worksheet](khartoum/Khartoum.html), then **Review → Agent workbench… → Compare Plan!G5**. Try **Review 250**. You can check the earlier payoff and interest savings before applying anything. **Add to recipe** saves the comparison steps to run again without a model. [Try the agent examples](khartoum/docs/agent.md) or connect an MCP client.
+
+[Test a proposal](khartoum/docs/agent.md#check-a-proposal-before-applying) with a separate recipe in **Agent → Review proposal**. Turnstile passes 8 of 10 checks now and 10 of 10 with the proposed ticket counts. You can inspect both results before deciding whether to apply the edit.
+
+For a batch review, [check both versions of Continuity](khartoum/docs/agent.md#run-a-recipe-across-files). The [Excel report](khartoum/examples/Continuity-Report.xlsx) shows what the three repairs fixed and which results repeated in a fresh session.
 
 ## Start the connected app
 
@@ -64,10 +124,10 @@ Use a different port for a fresh browser origin. A different port alone does not
 - [Design workflow](khartoum/design/README.md)
 - [Development and verification](DEVELOPMENT.md) for the source checkout
 
-The terminal and the browser share a formula engine written in Blood. The browser runs its WebAssembly build locally. The engine lists 492 function names, including compatibility aliases. The worksheet adds named helpers for a total of 505 distinct names. Excel and Sheets compatibility is partial. Keep original workbooks, especially those with VBA, external data or advanced drawings.
+The terminal and the browser share a formula engine written in Blood. The browser runs its WebAssembly build locally. The engine lists 525 function names, including compatibility aliases. With named helpers the worksheet offers 538 distinct names. The Blood evaluator handles formulas and the Solver algorithms. The browser handles workbook files, editing, charts and reports. Excel and Sheets compatibility is partial. Keep original workbooks, especially those with VBA, external data or complex drawings.
 
 ## How fast is it?
 
-Khartoum opened 400 XLSX files from SpreadsheetBench Verified in offline Chromium. The median open time was 105 ms. It matched every saved result in 118 of 126 comparable files. The [interactive report](benchmarks/report.html) includes all 400 import checks, 85 shared load tests and 45 edits. The [Excel workbook](benchmarks/Khartoum-Benchmarks.xlsx) recalculates the summaries from the original timings.
+In the [published timing study](benchmarks/README.md), the build used for that study opened 400 XLSX files from SpreadsheetBench Verified in offline Chromium. Those timings and match counts are historical. The [current compatibility run](benchmarks/results/parity.json) is untimed. The published median open time was 105 ms. The earlier build matched every saved result in 118 of 126 comparable files. The [interactive report](benchmarks/report.html) includes all 400 import checks, 85 shared load tests and 45 edits. The [Excel workbook](benchmarks/Khartoum-Benchmarks.xlsx) recalculates the summaries from the original timings.
 
 See the [measurement protocol and results](benchmarks/README.md) for LibreOffice Calc, HyperFormula and Khartoum. The [benchmark film](launch/output/Benchmarks/Khartoum-Benchmarks.mp4) uses the same measurements. Watch the [portrait cut](launch/output/Benchmarks/Khartoum-Benchmarks-Vertical.mp4) or [rebuild the film](launch/benchmark/README.md).

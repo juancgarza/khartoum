@@ -2,6 +2,6 @@ Package {
     name: "khartoum"
     version: "0.1.0"
     entry: "khartoum.main"
-    ffi: Ffi { symbols: ["recalculate", "calculate_workbook", "compile_numeric", "edit_numeric", "supported_functions", "play_macro", "kh_sheet_request"] }
+    ffi: Ffi { symbols: ["recalculate", "calculate_workbook", "transform_data", "profile_data", "analyze_data", "check_table", "suggest_table", "column_expressions", "reconcile_tables", "locate_record", "compare_records", "compare_range", "restore_choices", "check_rounding", "explain_change", "format_number", "formula_patterns", "worksheet_links", "trace_issues", "investigate", "check_recovery", "flash_fill", "fill_series", "import_text", "compile_numeric", "edit_numeric", "summarize_selection", "supported_functions", "play_macro", "kh_sheet_request"] }
     deps: [Dep { name: "regex", source: .Blood }]
 }

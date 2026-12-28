@@ -1,0 +1,38 @@
+namespace khartoum
+
+// A workbook LAMBDA passed as an argument has the same lexical scope as
+// a direct call. Only an inline LAMBDA can close over the caller's LETs.
+priv fn lambda_definition(mut sheet: Sheet,d: Definition) -> u64 fails { Fault } {
+    let slot = lambda_body(mut sheet,d.name,d.formula)?
+    sheet.bindings[slot-1].parent = 0
+    sheet.bindings[slot-1].tab = d.tab
+    slot
+}
+
+// BYROW(A1:B4,SUM) supplies SUM as a function. Bind one reusable expression
+// for the entire array, with exactly as many inputs as the helper supplies.
+priv fn function_argument(mut sheet: Sheet,input: str,arity: u64) -> u64 fails { Fault } {
+    let name = case_key(input)
+    let slot = bound_name(sheet,name)
+    if slot>0 { return slot }
+    let d = definition_of(sheet,name)
+    if !d.formula.is_empty() { return lambda_definition(mut sheet,d)? }
+    if name.starts_with("LAMBDA") { return lambda_body(mut sheet,"",input)? }
+    if name.is_empty() || name.len()>255 || name.contains(" ") { fail Fault {code:"#VALUE!"} }
+    for functions in function_groups() {
+        if !matches(functions,name) { continue }
+        let args: Vec<str> = []
+        for i in 0..arity { args.push("_item$i") }
+        let inputs = std.text.join(args,",")
+        let call = "$name($inputs)"
+        args.push(call)
+        return bind_lambda(mut sheet,"",args)?
+    }
+    fail Fault {code:"#VALUE!"}
+}
+
+priv fn lambda_argument(mut sheet: Sheet,input: str,arity: u64) -> u64 fails { Fault } {
+    let slot = function_argument(mut sheet,input,arity)?
+    if !lambda_accepts(sheet.bindings[slot-1],arity) { fail Fault {code:"#VALUE!"} }
+    slot
+}

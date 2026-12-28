@@ -9,7 +9,12 @@ dialog.compare-dialog{width:min(956px,96vw);max-height:96dvh;padding:0}
 .compare-dialog form{display:flex;flex-direction:column;max-height:94dvh;min-height:0}
 .compare-dialog form>.row{flex:none;padding:13px 20px}
 .compare-dialog form>.row:first-child{padding-bottom:0}
-.compare-dialog form>.row:last-child{border-top:1px solid var(--line);gap:10px}
+.compare-dialog form>.row:last-child{border-top:1px solid var(--line);gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.compare-dialog form>.row:last-child>button{padding-inline:10px;font-size:13px}
+@media (max-width:920px){
+  .compare-dialog form>.row:last-child>.row{margin-right:auto}
+  .compare-dialog form>.row:last-child>button svg{display:none}
+}
 .compare-dialog section{min-height:0;margin:14px 20px;gap:11px}
 .compare-dialog .problem:empty{display:none}
 .compare-dialog .problem{margin-left:20px;color:var(--danger)}
@@ -43,7 +48,7 @@ dialog.compare-dialog{width:min(956px,96vw);max-height:96dvh;padding:0}
 .compare-table [data-kind=Removed] td:nth-child(2){color:var(--danger)}
 .compare-value span{display:block;white-space:pre;max-width:100%;text-overflow:ellipsis;overflow:hidden}
 .compare-value.expanded span{white-space:pre-wrap;overflow-wrap:anywhere}
-.compare-table td.compare-value button{display:block;font:11px var(--sans);padding:3px 2px}
+.compare-table td.compare-value button{display:block;font:11px var(--sans);padding:3px 2px;white-space:nowrap;max-width:none}
 .compare-empty{height:100%;display:grid;place-items:center;text-align:center;color:var(--muted);padding:18px}
 .compare-size{font:12px var(--mono);color:var(--muted)}
 .compare-dialog form>.row:last-child>.row button{padding:3px}
@@ -81,4 +86,11 @@ dialog.compare-dialog{width:min(956px,96vw);max-height:96dvh;padding:0}
   .compare-dialog form{overflow:auto}
   .compare-dialog section{flex:none}
   .compare-list{height:auto;max-height:300px}
+}
+@media(max-width:560px){
+  .compare-dialog form>.row:last-child{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .compare-dialog form>.row:last-child>.row{grid-column:1/-1}
+  .compare-dialog form>.row:last-child>button{padding:6px 3px;font-size:12px;justify-content:center;min-width:0;white-space:normal}
+  .compare-dialog form>.row:last-child>button:last-child:nth-child(odd){grid-column:1/-1}
+  .library-dialog form>.row:last-child{flex-wrap:wrap}
 }

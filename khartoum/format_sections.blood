@@ -1,0 +1,84 @@
+namespace khartoum
+
+// A custom number format can contain positive, negative, zero and text
+// sections. Semicolons inside quotes and escaped punctuation are literal.
+priv fn format_sections(mask: str) -> Vec<str> fails { Fault } {
+    let parts: Vec<str> = []
+    let quoted = false
+    let start: u64 = 0
+    let pos: u64 = 0
+    while pos<mask.len() {
+        let c = mask.byte(pos)
+        if c==34 { quoted = !quoted }
+        if !quoted && (c==92 || c==95 || c==42) && pos+1<mask.len() {
+            pos += std.text.decode_char(mask,pos+1).len
+        }
+        else if !quoted && c==59 {
+            if parts.len()>=3 { fail Fault { code: "#VALUE!" } }
+            parts.push(mask[start..pos].clone())
+            start = pos+1
+        }
+        pos += 1
+    }
+    if quoted { fail Fault { code: "#VALUE!" } }
+    parts.push(mask[start..].clone())
+    parts
+}
+
+priv struct FormatPart {
+    mask: str,
+    language: str,
+    color: u32 = 0,
+    magnitude: bool = false,
+    conditional: bool = false,
+    eligible: bool = true,
+}
+
+// 1..56 name a slot in the workbook palette. Keep the eight named
+// colors separate so changing a palette entry doesn't change [Red].
+priv fn mask_color(tag: str) -> u32 fails { Fault } {
+    let named=["BLACK","WHITE","RED","GREEN","BLUE","YELLOW","MAGENTA","CYAN"]
+    for i in 0..named.len() {
+        if named[i]==tag { return 57+i.to_u32() }
+    }
+    if tag.starts_with("COLOR") {
+        let n=std.num.parse_u64(tag[5..].trim()) ?? { fail Fault {code:"#VALUE!"} }
+        if n==0 || n>56 { fail Fault {code:"#VALUE!"} }
+        return n.to_u32()
+    }
+    0
+}
+
+priv fn format_part(text: str,n: f64,language: str) -> FormatPart fails { Fault } {
+    let result = FormatPart { mask: text.clone(),language: language.clone() }
+    let pos: u64 = 0
+    let prefix = ""
+    while pos<text.len() && text.byte(pos)==91 {
+        let end = text.find_from("]",pos+1) ?? { fail Fault { code: "#VALUE!" } }
+        let tag = uppercase(text[pos+1..end])
+        if tag.starts_with("$$") {
+            if (try tag.find("-")) is .Ok(sep) {
+                result.language = calendar_locale(tag[sep+1..],result.language)
+                prefix.push(text[pos+2..pos+1+sep])
+            } else { prefix.push(text[pos+2..end]) }
+        } else if tag.starts_with("<") || tag.starts_with(">") || tag.starts_with("=") {
+            let two = tag.starts_with(">=") || tag.starts_with("<=") || tag.starts_with("<>")
+            let k: u64 = if two { 2 } else { 1 }
+            let op = tag[..k].clone()
+            let bound = std.num.parse_f64(tag[k..].trim()) ?? { fail Fault { code: "#VALUE!" } }
+            result.conditional = true
+            result.eligible = if op=="=" { n==bound } else if op=="<>" { n!=bound } else if op==">=" { n>=bound } else if op=="<=" { n<=bound } else if op=="<" { n<bound } else { n>bound }
+        } else {
+            let color=mask_color(tag)?
+            if color==0 { break }
+            result.color=color
+        }
+        pos = end+1
+    }
+    if pos>0 {
+        if !prefix.is_empty() { prefix = "\"$prefix\"" }
+        prefix.push(text[pos..])
+        result.mask = prefix
+    }
+    result
+}

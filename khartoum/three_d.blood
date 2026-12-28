@@ -1,0 +1,102 @@
+namespace khartoum
+
+// A 3-D reference is an ordered set of independent rectangles. The sheet
+// interval includes hidden tabs. Expanding only for consumers which accept
+// multiple ranges keeps ordinary 2-D operators and lazy branches untouched.
+priv const SPAN_REDUCERS: str = " SUM AVERAGE AVERAGEA COUNT COUNTA PRODUCT MAX MAXA MIN MINA STDEV STDEV.S STDEV.P STDEVP STDEVA STDEVPA VAR VAR.S VAR.P VARP VARA VARPA HSTACK VSTACK "
+
+priv struct SheetSpan {
+    first: u64 = 0,
+    count: u64 = 0,
+    address: str = "",
+}
+
+priv fn span_label(text: str,mut at: u64) -> str {
+    let start = at
+    if at<text.len() && text.byte(at)==39 {
+        at += 1
+        while at<text.len() {
+            let c = text.byte(at)
+            at += 1
+            if c!=39 { continue }
+            if at>=text.len() || text.byte(at)!=39 {
+                return case_key(text[start+1..at-1]).replace("''","'")
+            }
+            at += 1
+        }
+        return ""
+    }
+    while at<text.len() {
+        let c = text.byte(at)
+        if !letter(c) && !digit(c) && c!=95 && c!=46 && c<128 { break }
+        at += 1
+    }
+    case_key(text[start..at])
+}
+
+priv fn sheet_span(sheet: Sheet,arg: str,depth: u64) -> SheetSpan fails { Fault } {
+    let none = SheetSpan {}
+    if !arg.contains("!") || !arg.contains(":") {
+        if !sheet.names.is_empty() && arg.len()<=1024 && depth<128 {
+            let key = case_key(arg)
+            if sheet.scope>0 && bound_name(sheet,key)>0 { return none }
+            let body = named(sheet,key)
+            if !body.is_empty() { return sheet_span(sheet,body,depth+1)? }
+        }
+        return none
+    }
+    let at: u64 = 0
+    let left = span_label(arg,mut at)
+    let right = ""
+    if left.contains(":") {
+        let labels = left.split(":")
+        if labels.len()!=2 { return none }
+        right = labels[1].clone()
+        left = labels[0].clone()
+    } else {
+        if !take(arg,mut at,58) { return none }
+        skip(arg,mut at)
+        right = span_label(arg,mut at)
+    }
+    if left.is_empty() || right.is_empty() || !take(arg,mut at,33) { return none }
+    let area = arg[at..].trim()
+    // A nested call or a larger expression belongs to the regular parser.
+    if !(try parse_region(area)).is_ok() { return none }
+    let a = sheet.tabs.len()
+    let b = a
+    for i in 0..sheet.tabs.len() {
+        if sheet.tabs[i]==left { a = i }
+        if sheet.tabs[i]==right { b = i }
+    }
+    if a==sheet.tabs.len() || b==sheet.tabs.len() { fail Fault { code: "#REF!" } }
+    let first = std.num.min(a,b)
+    SheetSpan { first,count: std.num.max(a,b)-first+1,address: area.clone() }
+}
+
+priv fn span_arguments(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Vec<str> fails { Fault } {
+    let flat: Vec<str> = []
+    for j in 0..args.len() {
+        let span = if !sheet.tabs.is_empty() && matches(SPAN_REDUCERS,op) { sheet_span(sheet,args[j],depth)? } else { SheetSpan {} }
+        if span.count==0 && composite_reference(mut sheet,args[j],depth) {
+            let areas = address_set(mut sheet,args[j],depth)?
+            if flat.is_empty() { for i in 0..j { flat.push(args[i].clone()) } }
+            for area in areas { flat.push(area_label(sheet,area)) }
+            if flat.len()>4096 { fail Fault {code:"#SIZE!"} }
+            continue
+        }
+        if span.count==0 {
+            if !flat.is_empty() { flat.push(args[j].clone()) }
+            continue
+        }
+        if flat.is_empty() {
+            for i in 0..j { flat.push(args[i].clone()) }
+        }
+        let area = span.address.clone()
+        for i in span.first..span.first+span.count {
+            let name = sheet.tabs[i].replace("'","''")
+            flat.push("'$name'!$area")
+        }
+        if flat.len()>4096 { fail Fault { code: "#SIZE!" } }
+    }
+    flat
+}

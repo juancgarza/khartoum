@@ -1,0 +1,175 @@
+namespace khartoum
+
+test "cube formula measures evaluate aggregates at the current filter grain" {
+    let s = cube_fixture()?
+    cube_record(mut s,"Y","Sales")?
+    cube_record(mut s,"YM","Margin\tSUM:2;SUM:3;g0 g1 - g0 BLANK DIVIDE\tFORMULA")?
+    cube_record(mut s,"YM","Difference\tSUMX:c2 c3 -;g0\tFORMULA")?
+    cube_record(mut s,"YM","Pairs\tSUMX:c1 c2 *;g0\tFORMULA")?
+    cube_record(mut s,"YM","Average per lot\tSUM:2;DISTINCTCOUNT:4;g0 g1 #0 DIVIDE #2 ROUND\tFORMULA")?
+    assert s.eval("=CUBEVALUE(\"Sales\")")=="0.15625"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Yard].&[West]\",\"[Measures].[Difference]\")")=="10"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Pairs]\")")=="330"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Average per lot]\")")=="53.33"
+    assert s.eval("=CUBERANKEDMEMBER(\"Sales\",CUBESET(\"Sales\",\"[Yard].Members\",,2,\"[Measures].[Pairs]\"),1)")=="North"
+    s.set("C5","0")?
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Yard].&[North]\",\"[Measures].[Margin]\")")==""
+    assert s.eval("=CUBERANKEDMEMBER(\"Sales\",CUBESET(\"Sales\",\"[Yard].Members\",,2,\"[Measures].[Pairs]\"),1)")=="South"
+}
+
+test "relationship measures use current lookup values and preserve unmatched facts" {
+    let s = cube_fixture()?
+    s.set("G1","Code")?
+    s.set("H1","Rate")?
+    s.set("G2","100")?
+    s.set("H2","0.5")?
+    s.set("G3","200")?
+    s.set("H3","1")?
+    s.add_table("Agents","G1:H3",false)?
+    cube_record(mut s,"Y","Sales")?
+    cube_record(mut s,"YD","Lot\tAgents\tCode")?
+    cube_record(mut s,"YM","Earned\tSUMX:c2 r0.1 *;g0\tFORMULA")?
+    cube_record(mut s,"YM","Adjusted\tSUMX:c2 r0.1 #2 COALESCE *;g0\tFORMULA")?
+    cube_record(mut s,"YM","Check\tSUM:2;g0 #100 > #5 #1 #0 / IF\tFORMULA")?
+    assert s.eval("=CUBEVALUE(\"Sales\")")=="90"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Adjusted]\")")=="110"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Check]\")")=="5"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Check]\",\"[Yard].&[West]\")")=="#DIV/0!"
+    s.set("H2","0.25")?
+    assert s.eval("=CUBEVALUE(\"Sales\")")=="60"
+    s.set("G3","100")?
+    assert s.eval("=CUBEVALUE(\"Sales\")")=="#VALUE!"
+}
+
+test "cube expression parser rejects unbound instructions and invalid operands" {
+    for code in ["","g0","g1 g0","SUM:2;g1","SUMX:g0;g0","SUMX:c0 *;g0","SUMX:r;g0","SUMX:c1;g0 OTHER","A1","#1 #2","SUM:0;g0 +"] {
+        assert (try measure_plan(code)) is .Err(_)
+    }
+}
+
+test "direct and effective filters differ on the same sales column" {
+    let s = cube_fixture()?
+    cube_record(mut s,"Y","Sales")?
+    cube_record(mut s,"YM","One\tHASONEVALUE:0.4;g0\tFORMULA")?
+    cube_record(mut s,"YM","Applies\tISFILTERED:0.4;g0\tFORMULA")?
+    cube_record(mut s,"YM","Direct\tHASONEFILTER:0.4;g0\tFORMULA")?
+    cube_record(mut s,"YM","Selected\tSELECTEDVALUE:0.0;g0\tFORMULA")?
+    assert s.eval("=CUBEVALUE(\"Sales\")")=="FALSE"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Yard].&[West]\")")=="TRUE"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Applies]\",\"[Yard].&[West]\")")=="FALSE"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Selected]\",\"[Lot].&[200]\")")=="East"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Direct]\",\"[Lot].&[100]\")")=="TRUE"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Direct]\",\"{[Lot].&[100],[Lot].&[200]}\")")=="FALSE"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Applies]\",\"{[Lot].&[100],[Lot].&[200]}\")")=="TRUE"
+}
+
+test "CALCULATE replaces, intersects and removes filters while retaining other keys" {
+    let s = cube_fixture()?
+    cube_record(mut s,"Y","Sales")?
+    cube_record(mut s,"YM","West\tSUM:2|R~0~0~=~s87.101.115.116;g0\tFORMULA")?
+    cube_record(mut s,"YM","High\tCOUNTROWS:0|K~0~2~>=~n40;g0\tFORMULA")?
+    cube_record(mut s,"YM","All yards\tSUM:2|A~0~0;g0\tFORMULA")?
+    cube_record(mut s,"YM","Formatted\tSUM:2;g0 f163.35.44.35.35.48.46.48.48\tFORMULA")?
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Yard].&[East]\")")=="60"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Yard].&[East]\",\"[Day].&[2]\")")=="20"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[All yards]\",\"([Yard].&[West],[Day].&[1])\")")=="70"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[High]\")")=="2"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[High]\",\"[Amount].&[20]\")")==""
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Formatted]\")")=="£160.00"
+    for bad in ["SUM:2|R~0~1~=~s98765432;g0","SUM:2|Q~0~1~=~s20;g0","HASONEFILTER:0.16384;g0","SUM:2;g0 f","SUM:2;g0 f55296","SUM:2|R~0~1;g0"] {
+        assert (try measure_plan(bad)) is .Err(_)
+    }
+}
+
+test "dimension filter context includes lookup members with no transactions" {
+    let s = cube_fixture()?
+    s.set("G1","Code")?
+    s.set("H1","Zone")?
+    for i in 0..4 {
+        let n = (i+1)*100
+        s.set("G${i+2}","$n")?
+        s.set("H${i+2}",if i==3 { "Blue" } else { "Gold" })?
+    }
+    s.add_table("Agents","G1:H5",false)?
+    cube_record(mut s,"Y","Sales")?
+    cube_record(mut s,"YD","Lot\tAgents\tCode")?
+    cube_record(mut s,"YM","Mixed\tHASONEVALUE:1.1;g0 #1 #2 IF\tFORMULA")?
+    cube_record(mut s,"YM","Blue\tSUM:2|R~1~1~=~s66.108.117.101;g0\tFORMULA")?
+    cube_record(mut s,"YM","Cross\tISCROSSFILTERED:0.0;g0\tFORMULA")?
+    assert s.eval("=CUBEVALUE(\"Sales\")")=="2"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Yard].&[East]\")")=="2"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Agents].[Code].&[400]\")")=="1"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Blue]\")")==""
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Cross]\",\"[Agents].[Zone].&[Gold]\")")=="TRUE"
+    s.set("H2","Blue")?
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Blue]\")")=="120"
+}
+
+test "dimension totals count inactive agents and matched counts skip orphan sales" {
+    let s = cube_fixture()?
+    s.set("G1","Code")?
+    s.set("H1","Region")?
+    s.set("I1","Capacity")?
+    for i in 0..3 {
+        s.set("G${i+2}",if i==2 { "600" } else { "${(i+1)*100}" })?
+        s.set("H${i+2}",if i==2 { "Blue" } else { "Gold" })?
+        s.set("I${i+2}","${i+1}")?
+    }
+    s.add_table("Agents","G1:I4",false)?
+    cube_record(mut s,"Y","Sales")?
+    cube_record(mut s,"YD","Lot\tAgents\tCode")?
+    cube_record(mut s,"YM","Count\tCOUNTROWS:1.0;g0\tFORMULA")?
+    cube_record(mut s,"YM","Active\tMATCHEDCOUNT:0;g0\tFORMULA")?
+    cube_record(mut s,"YM","Capacity\tSUM:1.2;g0\tFORMULA")?
+    cube_record(mut s,"YM","Share\tSUM:2;SUM:2|A~0~16384;g0 g1 / #3 ROUND\tFORMULA")?
+    cube_record(mut s,"YM","Both\tSUM:2|K~1~1~=~s71.111.108.100~66.108.117.101;g0\tFORMULA")?
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Yard].&[West]\")")=="3"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Active]\")")=="2"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Active]\",\"[Yard].&[West]\")")=="1"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Active]\",\"[Agents].[Region].&[Blue]\")")==""
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Capacity]\")")=="6"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Capacity]\",\"[Agents].[Region].&[Gold]\")")=="3"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Share]\",\"[Yard].&[West]\")")=="0.375"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Share]\",\"[Yard].&[East]\")")=="0.188"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Both]\")")=="150"
+    s.set("C2","80")?
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Share]\",\"[Yard].&[West]\")")=="0.5"
+}
+
+test "a second lookup filters matching agents and sales, with orphans kept in the total" {
+    let s = cube_fixture()?
+    s.set("G1","Code")?
+    s.set("H1","Region")?
+    s.set("G2","100")?
+    s.set("H2","A")?
+    s.set("G3","200")?
+    s.set("H3","B")?
+    s.set("G4","400")?
+    s.set("H4","A")?
+    s.set("J1","Code")?
+    s.set("K1","Charge")?
+    s.set("J2","A")?
+    s.set("K2","5")?
+    s.set("J3","B")?
+    s.set("K3","10")?
+    s.add_table("Agents","G1:H4",false)?
+    s.add_table("Areas","J1:K3",false)?
+    cube_record(mut s,"Y","Sales")?
+    assert (try cube_record(mut s,"YD","Region\tAreas\tCode\tAgents")) is .Err(_)
+    cube_record(mut s,"YD","Lot\tAgents\tCode")?
+    cube_record(mut s,"YD","Region\tAreas\tCode\tAgents")?
+    cube_record(mut s,"YM","Amount\tAmount\tSUM")?
+    cube_record(mut s,"YM","Agents\tCOUNTROWS:1.0;g0\tFORMULA")?
+    cube_record(mut s,"YM","Fee\tSUMX:c2 r1.1 *;g0\tFORMULA")?
+    cube_record(mut s,"YM","Coverage\tMATCHEDCOUNT:1.1|R~1~0~>~n100;g0\tFORMULA")?
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Areas].[Code].&[A]\")")=="120"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Areas].[Code].[(blank)]\")")=="10"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Areas].[Code].&[A]\",\"[Measures].[Agents]\")")=="2"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Fee]\")")=="900"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Coverage]\")")=="2"
+    s.set("H2","B")?
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Fee]\")")=="1500"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Areas].[Code].&[A]\")")==""
+    s.set("J2","B")?
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Fee]\")")=="#VALUE!"
+}

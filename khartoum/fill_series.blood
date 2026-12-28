@@ -1,0 +1,198 @@
+namespace khartoum
+
+// Series values become constants. The same calendar, weekday numbering
+// and centered linear fit apply in either direction along a row or column.
+@derive(std.Json)
+priv struct SeriesLine {
+    mode: str, seeds: Vec<f64>, step: f64 = 1.0, stop: str = "",
+    from: i64 = 0, count: u64, date1904: bool = false,
+}
+@derive(std.Json)
+priv struct SeriesValues { values: Vec<f64> = [] }
+priv struct SeriesPattern {
+    mode: str, base: f64, step: f64, trend: bool = false,
+}
+
+priv fn series_fit(input: SeriesLine,logs: bool) -> SeriesPattern fails { Fault } {
+    if input.seeds.len()<2 { fail Fault {code:"Select at least two starting numbers for a trend."} }
+    let mx = 0.0
+    let my = 0.0
+    let xx = 0.0
+    let xy = 0.0
+    for i in 0..input.seeds.len() {
+        let x = i.to_f64()
+        let y = input.seeds[i]
+        if logs {
+            if y<=0.0 { fail Fault {code:"Growth trends need positive starting values."} }
+            y = std.f64.ln(y)
+        }
+        let dx = x-mx
+        mx += dx/(x+1.0)
+        my += (y-my)/(x+1.0)
+        xx += dx*(x-mx)
+        xy += dx*(y-my)
+    }
+    let step = xy/xx
+    SeriesPattern { mode:if logs { "exponential" } else { "linear" },base:my-mx*step,step,trend:true }
+}
+
+priv fn series_weekday(initial: i64,n: i64) -> i64 {
+    let dir: i64 = if n<0 { -1 } else { 1 }
+    let left = n*dir
+    let day = initial
+    // Advance to a weekday before skipping complete five-day weeks.
+    if left>0 {
+        day += dir
+        while monday_index(day)>=5 { day += dir }
+        left -= 1
+    }
+    day += (left/5)*7*dir
+    left %= 5
+    while left>0 {
+        day += dir
+        if monday_index(day)<5 { left -= 1 }
+    }
+    day
+}
+
+priv fn series_date(pattern: SeriesPattern,i: i64) -> f64 fails { Fault } {
+    let mode = pattern.mode.clone()
+    let start = std.f64.floor(pattern.base).to_i64()
+    let n = i*pattern.step.to_i64()
+    let serial = start+n
+    if mode=="weekday" { serial = series_weekday(start,n) }
+    if mode=="month" || mode=="end" || mode=="year" {
+        let a = calendar(start)?
+        let month = a.month+n*if mode=="year" { 12 } else { 1 }
+        let index = a.year*12+month-1
+        let y = index/12
+        let m = index%12+1
+        let last = month_length(y,m)
+        let d = if mode=="end" { last } else { std.num.min(last,a.day) }
+        serial = date_serial(y,m,d)?
+    }
+    if serial<0 || serial>2958465 { fail Fault {code:"The series would go outside the worksheet calendar."} }
+    serial.to_f64()+(pattern.base-start.to_f64())
+}
+
+priv fn series_calendar(input: SeriesLine) -> SeriesPattern fails { Fault } {
+    let first = input.seeds[0]
+    if input.seeds.len()==1 { return SeriesPattern {mode:"day",base:first,step:1.0} }
+    let a = calendar(std.f64.floor(first).to_i64())?
+    let b = calendar(std.f64.floor(input.seeds[1]).to_i64())?
+    let step = (b.year-a.year)*12+b.month-a.month
+    if step!=0 {
+        let mode = if a.day==month_length(a.year,a.month) && b.day==month_length(b.year,b.month) { "end" } else { "month" }
+        let pattern = SeriesPattern { mode,base:first,step:step.to_f64() }
+        let ok = true
+        for i in 1..input.seeds.len() {
+            let value = series_date(pattern,i.to_i64()) ?? -1.0
+            if std.f64.abs(value-input.seeds[i])>1e-9 {
+                ok = false
+                break
+            }
+        }
+        if ok { return pattern }
+    }
+    series_fit(input,false)?
+}
+
+priv fn series_pattern(input: SeriesLine) -> SeriesPattern fails { Fault } {
+    if input.seeds.is_empty() { fail Fault {code:"Enter a starting number or date."} }
+    for v in input.seeds {
+        if !std.f64.is_finite(v) { fail Fault {code:"Use finite starting values."} }
+    }
+    if !std.f64.is_finite(input.step) { fail Fault {code:"Enter a numeric step."} }
+    let kind = input.mode.clone()
+    if kind=="fit" || kind=="logFit" { return series_fit(input,kind=="logFit")? }
+    if kind!="linear" && kind!="growth" {
+        if !matches(" day weekday month end year calendar ",kind) { fail Fault {code:"Choose a series type."} }
+        for day in input.seeds { if day<0.0 || day>=2958466.0 { fail Fault {code:"Start with a worksheet date."} } }
+        if kind=="calendar" { return series_calendar(input)? }
+        if std.f64.abs(input.step)>2958465.0 || std.f64.floor(input.step)!=input.step {
+            fail Fault {code:"Enter a whole number of date units."}
+        }
+    }
+    SeriesPattern {mode:kind,base:input.seeds[0],step:input.step}
+}
+
+priv fn series_at(p: SeriesPattern,i: i64) -> f64 fails { Fault } {
+    if p.mode=="linear" { return p.base+p.step*i.to_f64() }
+    if p.mode=="exponential" { return std.f64.exp(p.base+p.step*i.to_f64()) }
+    if p.mode=="growth" {
+        if i==0 { return p.base }
+        return p.base*std.f64.pow(p.step,i.to_f64())
+    }
+    if i==0 { return p.base }
+    series_date(p,i)?
+}
+
+priv fn series_line(line: SeriesLine) -> SeriesValues fails { Fault } {
+    if line.from< -250000 || line.from>250000 || line.count>250000 { fail Fault {code:"Use at most 250,000 cells."} }
+    let shift = line.date1904 && matches(" day weekday month end year calendar ",line.mode)
+    let offset: f64 = if shift { 1462.0 } else { 0.0 }
+    let p = if shift {
+        let source = line.clone()
+        for v in mut source.seeds {
+            if v<0.0 { fail Fault {code:"Start with a worksheet date."} }
+            v += offset
+        }
+        series_pattern(source)?
+    } else { series_pattern(line)? }
+    let limited = !line.stop.is_empty()
+    let limit = 0.0
+    let up = true
+    if limited {
+        let bad = Fault {code:"Choose a stop value in the direction of the series."}
+        limit = std.num.parse_f64(line.stop) ?? { fail bad }
+        limit += offset
+        if !std.f64.is_finite(limit) || p.trend || line.from!=0 || (p.mode=="growth" && p.step<=0.0) { fail bad }
+        let next = series_at(p,1)?
+        up = next>p.base
+        if next==p.base || (up && limit<p.base) || (!up && limit>p.base) { fail bad }
+        if p.mode=="growth" && p.step<1.0 && limit*p.base<=0.0 { fail bad }
+    }
+    let out = SeriesValues {}
+    for j in 0..line.count {
+        let v = series_at(p,line.from+j.to_i64())?
+        if !std.f64.is_finite(v) { fail Fault {code:"The series exceeds the numeric range."} }
+        if limited {
+            let close = std.f64.abs(v-limit)<=2e-14*std.f64.max(std.f64.abs(v),std.f64.abs(limit))
+            if close {
+                out.values.push(limit-offset)
+                break
+            }
+            if (up && v>limit) || (!up && v<limit) { break }
+        }
+        if shift && v<offset { fail Fault {code:"The series goes before the workbook's first date."} }
+        out.values.push(v-offset)
+    }
+    out
+}
+
+priv fn series_batch(lines: Vec<SeriesLine>) -> Vec<SeriesValues> fails { Fault } {
+    let result: Vec<SeriesValues> = []
+    let cells: u64 = 0
+    let seeds: u64 = 0
+    for line in lines {
+        if line.count>250000 { fail Fault {code:"Use at most 250,000 cells."} }
+        cells += line.count
+        seeds += line.seeds.len()
+        if cells>250000 || seeds>250000 { fail Fault {code:"Use at most 250,000 cells."} }
+        result.push(series_line(line)?)
+    }
+    result
+}
+
+@export("fill_series")
+pub fn fill_series(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(input) ?? { return 0 }
+    let result = try {
+        let lines = std.json.decode<Vec<SeriesLine>>(text) ?? { fail Fault {code:"Invalid series input."} }
+        std.json.encode(series_batch(lines)?)
+    } catch { Fault { code } => "\x01$code" }
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i] = result.byte(i) }
+    }
+    result.len().to_u32()
+}

@@ -1,0 +1,31 @@
+.panel.loan-plan{width:min(734px,96vw);font-variant-numeric:tabular-nums}
+.loan-columns{display:grid;grid-template-columns:minmax(0,1.23fr) minmax(0,1fr);gap:21px}
+.loan-editor{display:flex;min-width:0;flex-direction:column;gap:14px}
+.loan-editor h3{margin:1px 0 -1px;border-top:1px solid var(--line);padding-top:12px;font:600 13px var(--sans)}
+.loan-editor input{font:14px var(--mono);background:var(--surface);min-width:0;color:var(--ink);height:40px;padding:7px}
+.loan-editor input[aria-invalid]{border-color:var(--danger)}
+.loan-editor .caption{font-size:12px}
+.loan-quote{min-width:0;display:flex;flex-direction:column;justify-content:center;padding:18px;background:var(--surface);border:1px solid var(--edge);border-top:3px solid var(--accent);border-radius:5px}
+.loan-kicker{font:11px var(--mono);letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.loan-payment{font:700 clamp(19px,3.7vw,28px)/1.4 var(--mono);letter-spacing:-.06em;color:var(--accent)}
+.loan-totals{display:grid;grid-template-columns:auto auto;font:12px/1.5 var(--sans);margin:10px 0 17px;gap:6px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.loan-totals dt{color:var(--muted)}
+.loan-totals dd{margin:0;text-align:right;font-family:var(--mono);font-weight:600}
+.loan-quote svg{display:block;width:100%;margin:9px 0;fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+.loan-grid{stroke:var(--line);stroke-width:1;stroke-dasharray:2 4}
+.loan-normal{stroke:var(--muted);stroke-dasharray:4 4}
+.loan-extra{stroke:var(--accent)}
+.loan-legend{display:flex;gap:14px;font:11px var(--sans)}
+.loan-legend span{display:flex;gap:6px;align-items:center}
+.loan-legend span:before{content:"";width:15px;border-top:2px dashed var(--muted)}
+.loan-legend span+span:before{border-top:2px solid var(--accent)}
+@media(max-width:715px){
+  .panel.loan-plan{width:min(460px,96vw);padding:14px}
+  .loan-columns{display:flex;flex-direction:column;gap:14px}
+  .loan-editor{gap:10px}
+  .loan-editor .caption{font-size:11px}
+  .loan-quote{padding:12px}
+  .loan-totals{margin:6px 0 0;border-bottom:none;padding-bottom:0;gap:3px}
+  .loan-quote svg,.loan-legend,.loan-totals+.loan-kicker{display:none}
+  .loan-payment{font-size:24px}
+}

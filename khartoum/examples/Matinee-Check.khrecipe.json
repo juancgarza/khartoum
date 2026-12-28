@@ -1,0 +1,24 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "check_cells",
+      "args": {
+        "checks": [
+          {
+            "address": "Orders!C3",
+            "expected": 2
+          },
+          {
+            "address": "Orders!D3",
+            "expected": 24
+          },
+          {
+            "address": "Orders!E3",
+            "expected": 48
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "check_refresh",
+      "args": {
+        "table": "Receipts"
+      }
+    },
+    {
+      "tool": "check_cells",
+      "args": {
+        "checks": [
+          {
+            "address": "Close!D5",
+            "expected": 1550
+          }
+        ]
+      }
+    }
+  ]
+}

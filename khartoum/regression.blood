@@ -8,9 +8,16 @@ priv fn pair_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Val
     let forecast = op=="FORECAST" || op=="FORECAST.LINEAR"
     let first: u64 = if forecast { 1 } else { 0 }
     count_args(args,first+2,first+2)?
+    if args[first].is_empty() || args[first+1].is_empty() { fail Fault {code:"#VALUE!"} }
     let ys = operand(mut sheet,args[first],depth)?
     let xs = operand(mut sheet,args[first+1],depth)?
     if xs.area.size()!=ys.area.size() { fail Fault { code: "#N/A" } }
+    // Shift the origin to the first numeric pair before accumulating.
+    // Survey dates or large account balances may differ by only one unit.
+    let origin_x=0.0
+    let origin_y=0.0
+    let numeric_x = false
+    let numeric_y = false
     let count: f64 = 0.0
     let xmean: f64 = 0.0
     let ymean: f64 = 0.0
@@ -18,37 +25,74 @@ priv fn pair_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Val
     let yy: f64 = 0.0
     let xy: f64 = 0.0
     let sum: f64 = 0.0
-    for i in 0..xs.area.size() {
-        let x = fetch(mut sheet,xs,i,depth)?
+    // The tail shared by both operands is empty. Read through the longer
+    // used region so a one-sided error still propagates. Both dependency
+    // watches were already recorded over their full original rectangles.
+    let scan = std.num.max(scan_size(sheet,xs),scan_size(sheet,ys))
+    for i in 0..scan {
         let y = fetch(mut sheet,ys,i,depth)?
-        if !x.numeric || !y.numeric { continue }
+        let x = fetch(mut sheet,xs,i,depth)?
+        if x.numeric { numeric_x = true }
+        if y.numeric { numeric_y = true }
+        if !x.numeric || !y.numeric {
+            if scan==1 && xs.area.size()==1 && blank(x) && blank(y) { fail Fault {code:"#VALUE!"} }
+            continue
+        }
+        count += 1.0
         if op.starts_with("SUM") {
             if op=="SUMXMY2" { sum += (y.number-x.number)*(y.number-x.number) }
             else if op=="SUMX2MY2" { sum += y.number*y.number-x.number*x.number }
             else { sum += x.number*x.number+y.number*y.number }
             continue
         }
-        count += 1.0
-        let dx = x.number-xmean
-        let dy = y.number-ymean
+        if count==1.0 {
+            origin_x=x.number
+            origin_y=y.number
+        }
+        let relative_x=x.number-origin_x
+        let relative_y=y.number-origin_y
+        let dx = relative_x-xmean
+        let dy = relative_y-ymean
         xmean += dx/count
         ymean += dy/count
-        xx += dx*(x.number-xmean)
-        yy += dy*(y.number-ymean)
-        xy += dx*(y.number-ymean)
+        xx += dx*(relative_x-xmean)
+        yy += dy*(relative_y-ymean)
+        xy += dx*(relative_y-ymean)
+    }
+    if count==0.0 {
+        // SUMX skips unpaired entries. Numeric data on both sides
+        // with no positions in common gives the sum of an empty list.
+        if numeric_x && numeric_y && op.starts_with("SUM") { return number(0.0) }
+        if xs.area.size()==1 && scan==0 { fail Fault {code:"#VALUE!"} }
+        fail Fault { code: "#DIV/0!" }
     }
     if op.starts_with("SUM") { return checked_number(sum)? }
-    if count==0.0 { fail Fault { code: "#DIV/0!" } }
     if op=="COVAR" || op=="COVARIANCE.P" { return checked_number(xy/count)? }
     if count<2.0 { fail Fault { code: "#DIV/0!" } }
     if op=="COVARIANCE.S" { return checked_number(xy/(count-1.0))? }
     if xx<=0.0 { fail Fault { code: "#DIV/0!" } }
     let slope = xy/xx
     if op=="SLOPE" { return checked_number(slope)? }
-    if op=="INTERCEPT" { return checked_number(ymean-slope*xmean)? }
+    if op=="INTERCEPT" { return checked_number((origin_y-slope*origin_x)+(ymean-slope*xmean))? }
     if forecast {
-        let target = as_number(scalar(mut sheet,args[0],depth)?)?
-        return checked_number(ymean+slope*(target-xmean))?
+        let targets=value_operand(mut sheet,args[0],depth)?
+        let rules=date_input(sheet)
+        let w=targets.area.width()
+        let h=targets.area.height()
+        let size=prefix_size(w,h,required_rows(sheet,targets,h))?
+        let data: Vec<Value>=[]
+        for i in 0..size {
+            let v=try {
+                let target=number_in(fetch(mut sheet,targets,i,depth)?,rules)?
+                checked_number(origin_y+(ymean+slope*((target-origin_x)-xmean)))?
+            } catch { Fault {code} => {
+                if w*h==1 { fail Fault {code} }
+                Value {error:code}
+            } }
+            if w*h==1 { return v }
+            data.push(move v)
+        }
+        return matrix_rows(mut sheet,w,h,data)?
     }
     if op=="STEYX" {
         if count<3.0 { fail Fault { code: "#DIV/0!" } }
@@ -61,14 +105,29 @@ priv fn pair_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Val
 
 priv fn multiples(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
     count_args(args,1,255)?
+    if args[0].is_empty() { fail Fault {code:"#N/A"} }
     let common: i64 = if op=="GCD" { 0 } else { 1 }
+    let found = false
     for arg in args {
+        if arg.is_empty() { continue }
+        if arg.starts_with("(") && grouped_references(arg)?.len()>1 { fail Fault {code:"#VALUE!"} }
         let src = operand(mut sheet,arg,depth)?
-        for i in 0..src.area.size() {
-            let item_value = fetch(mut sheet,src,i,depth)?
-            if src.range && !item_value.numeric { continue }
-            let n = as_integer(item_value)?
-            if n<0 { fail Fault { code: "#NUM!" } }
+        // A single empty reference is omitted. Inside a multi-cell
+        // rectangle an empty slot participates as zero, including a
+        // completely unused tail beyond the last stored row.
+        let size = scan_size(sheet,src)
+        if src.area.size()>1 && size<src.area.size() {
+            found = true
+            if op=="LCM" { common = 0 }
+        }
+        for i in 0..size {
+            let v = fetch(mut sheet,src,i,depth)?
+            if blank(v) && src.area.size()==1 { continue }
+            if v.logical { fail Fault {code:"#VALUE!"} }
+            found = true
+            let value = number_in(v,date_input(sheet))?
+            if value<0.0 || value>9007199254740992.0 || !std.f64.is_finite(value) { fail Fault {code:"#NUM!"} }
+            let n = std.f64.trunc(value).to_i64()
             let a = common
             let b = n
             while b!=0 {
@@ -84,6 +143,7 @@ priv fn multiples(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value f
             }
         }
     }
+    if !found { fail Fault {code:"#VALUE!"} }
     number(common.to_f64())
 }
 
@@ -104,4 +164,23 @@ test "paired measurements, signed representations and unit conversions" {
     assert s.eval("=CONVERT(1,\"km\",\"m\")") == "1000"
     assert s.eval("=COMPLEX(2,3)") == "2+3i"
     assert s.eval("=COMPLEX(0,-1,\"j\")") == "-j"
+}
+
+test "integer reductions coerce text in ranges and distinguish blank cells from logical inputs" {
+    let s = Sheet.new()
+    assert s.eval("=GCD(,3)") == "#N/A"
+    assert s.eval("=GCD(4,TRUE)") == "#VALUE!"
+    assert s.eval("=GCD(4,{8,\" 6 \"})") == "2"
+    assert s.eval("=GCD(4,{8,\"six\"})") == "#VALUE!"
+    assert s.eval("=GCD(24,2^53)") == "8"
+    assert s.eval("=LCM(5,-0.25)") == "#NUM!"
+    assert s.eval("=LCM(1,{TRUE,3})") == "#VALUE!"
+    assert s.eval("=LCM(3,{4,\"5\"},)") == "60"
+    assert s.eval("=LCM(7,C10)") == "7"
+    assert s.eval("=LCM(7,C10:C12)") == "0"
+    assert s.eval("=LCM(C10,C11)") == "#VALUE!"
+    assert s.eval("=LCM(1,(A1,C1))") == "#VALUE!"
+    assert s.eval("=FLOOR.MATH(\"2024-01-10\")") == "45301"
+    assert s.eval("=FLOOR.MATH(\" 2024-01-10 \")") == "#VALUE!"
+    assert s.eval("=CEILING(3,\" 2 \")") == "4"
 }

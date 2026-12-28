@@ -1,0 +1,26 @@
+.chart-mode #tools,.chart-mode #bar,.chart-mode #canvas,.chart-mode #commands{display:none!important}
+.chart-mode #viewport{overflow:hidden;background:var(--ground)}
+.chart-stage{height:100%;display:flex;flex-direction:column;outline:none;overflow:hidden}
+.chart-page-bar{display:flex;align-items:center;gap:8px;min-height:49px;flex:none;padding:6px 18px;
+  border-bottom:1px solid var(--line);background:var(--surface);font:12px var(--mono)}
+.chart-page-bar button{max-width:100%;flex:none;gap:8px;font:13px var(--sans);height:31px}
+.chart-page-bar button svg{width:16px;height:16px;flex:none}
+.chart-page-kind{padding:2px 0 2px 20px;border-left:1px solid var(--line);margin-left:8px;color:var(--muted)}
+.chart-page-bar .chart-page-source{font:12px var(--mono);color:var(--accent);overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;min-width:0;max-width:50%;flex:0 1 auto}
+.chart-page-body{min-height:0;flex:1;overflow:hidden;margin:clamp(8px,2vw,30px);border:1px solid var(--line);
+  box-shadow:0 2px 12px var(--shadow);background:#fff;border-radius:6px}
+#tabs .chart-tab:before{display:block;content:'';width:12px;height:12px;
+  background:linear-gradient(to top,currentColor 60%,transparent 60%) 0 0/3px 100% no-repeat,
+    linear-gradient(to top,currentColor 100%,transparent 100%) 5px 0/3px 100% no-repeat,
+    linear-gradient(to top,currentColor 36%,transparent 36%) 10px 0/3px 100% no-repeat}
+@media(max-width:820px){
+  .chart-page-kind{display:none}
+  .chart-page-bar{padding:6px;gap:4px}
+  .chart-page-bar button{padding:6px}
+}
+@media(max-width:590px){
+  .chart-page-bar button.outline{font-size:0;gap:0}
+  .chart-page-bar .chart-page-source{padding:4px;font-size:11px;display:block}
+  .chart-page-bar .chart-page-source svg{display:none}
+}

@@ -1,0 +1,46 @@
+namespace khartoum
+
+test "GETPIVOTDATA resolves totals, filters, reordered pairs, cells and named anchors" {
+    let layout = "T\tReport\nT\tAnalysis\nV0\t32770\t16385\tSum of Sales\tSales\nVR\t0\tBranch\tEast\tEast\nVR\t0\nVC\t0\tYear\t2025\t2025\nVC\t0\nVP\t0\tColor\tGrey\tSilver\nN1024\tCorner\tReport!B2\n16385\t=9+4\n16386\t20\n32769\t18\n32770\t42\n"
+    let formulas = "17179869184\t=GETPIVOTDATA(\"Sales\",Corner)\n17179869185\t=GETPIVOTDATA(\"sum OF sales\",Report!B1:C3,\"Year\",2025,\"Branch\",\"East\")\n17179869186\t=GETPIVOTDATA(\"Sales\",Report!A1,\"Branch\",D1)\n17179869187\teast\n17179869188\t=GETPIVOTDATA(\"Sales\",Report!A1,\"Year\",2025,\"Color\",\"silver\")\n"
+    let r = calculate_book("$layout$formulas",0.0)?
+    assert r.contains("17179869184\t1\t1\t1\t42\n")
+    assert r.contains("17179869185\t1\t1\t1\t13\n")
+    assert r.contains("17179869186\t1\t1\t1\t20\n")
+    assert r.contains("17179869188\t1\t1\t1\t18\n")
+}
+
+test "GETPIVOTDATA handles more than one value field and unshown subtotals" {
+    let layout = "T\tReport\nV0\t32770\t16385\tSum of Sales\tSales\tAverage of Sales\tSales\nVR\t-\nVR\t0\tDay\t44562\t1-Jan\tPlace\tRío\tRío\nVC\t1\nVC\t2\n32769\t30\n32770\t10\n"
+    let r = calculate_book("${layout}3\t=GETPIVOTDATA(\"Average of Sales\",A1,\"Place\",\"RÍO\",\"Day\",DATE(2022,1,1))\n4\t=GETPIVOTDATA(\"Sales\",INDIRECT(\"A1\"),\"Day\",\"1-Jan\",\"Place\",\"Río\")\n5\t=GETPIVOTDATA(\"Sales\",A1,\"Day\",44562)\n",0.0)?
+    assert r.contains("3\t1\t1\t1\t10\n")
+    assert r.contains("4\t1\t1\t1\t30\n")
+    assert r.contains("5\t16\t1\t1\t#REF!\n")
+}
+
+test "GETPIVOTDATA distinguishes a hidden item from an error at the visible intersection" {
+    let layout = "T\tItems\nV0\t16385\t16385\tCount of Cost\tCost\nVR\t0\nVC\t0\nVP\t0\tName\tPaper\tPaper\n16385\t=1/0\n"
+    for test_formula in ["\"Missing\",A1","\"Cost\",C3","\"Cost\",A1,\"Name\",\"Hay\"","\"Cost\",A1,\"Item\",2","\"Cost\",A1,\"Name\",\"Paper\",\"Name\",\"Paper\""] {
+        let r = calculate_book("${layout}2\t=GETPIVOTDATA($test_formula)\n",0.0)?
+        assert r.contains("2\t16\t1\t1\t#REF!\n")
+    }
+    let e = calculate_book("${layout}2\t=GETPIVOTDATA(\"Cost\",A1)\n",0.0)?
+    assert e.contains("2\t16\t1\t1\t#DIV/0!\n")
+    assert (try calculate_book("T\tItems\nVR\t0\n",0.0)) is .Err(_)
+    assert (try calculate_book("${layout}VC\t0\n",0.0)) is .Err(_)
+    assert (try calculate_book("T\tItems\nV0\t2\t3\tCost\tCost\n",0.0)) is .Err(_)
+}
+
+test "legacy pivot descriptions resolve unique items, preserve quoted spaces and reject ambiguous details" {
+    let layout = "T\tReport\nV0\t65538\t16386\tSum of Sales\tSales\nVR\t0\tRegion\tEast\tEast\tItem\tApple\tApple\nVR\t0\tRegion\tWest\tWest\tItem\tPear\tPear\nVR\t0\tRegion\tWest\tWest\tItem\tRed  \tRed  \nVR\t0\nVC\t0\n16386\t10\n32770\t20\n49154\t30\n65538\t60\n"
+    let q = "3\t=GETPIVOTDATA(A1,\"Sum of Sales\")\n4\t=GETPIVOTDATA(A1,\"Item[PEAR] Region[West]\")\n5\t=GETPIVOTDATA(A1,\"east APPLE\")\n6\t=GETPIVOTDATA(A1,\"Item['Red  ']\")\n7\t=GETPIVOTDATA(A1,\"Item[Red  ]\")\n8\t=GETPIVOTDATA(\"Sales\",A1,\"Region\",\"East\")\n9\t=GETPIVOTDATA(\"Sales\",A1,\"Region\",\"West\")\n10\t=GETPIVOTDATA(A1,\"Region[East\")\n"
+    let r=calculate_book("$layout$q",0.0)?
+    assert r.contains("3\t1\t1\t1\t60\n")
+    assert r.contains("4\t1\t1\t1\t20\n")
+    assert r.contains("5\t1\t1\t1\t10\n")
+    assert r.contains("6\t1\t1\t1\t30\n")
+    assert r.contains("7\t16\t1\t1\t#N/A")
+    assert r.contains("8\t1\t1\t1\t10\n")
+    assert r.contains("9\t16\t1\t1\t#REF!")
+    assert r.contains("10\t16\t1\t1\t#N/A")
+}

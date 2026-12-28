@@ -1,0 +1,38 @@
+namespace khartoum
+
+test "gaps are bounded and have matching evidence on both sides" {
+    let scan=FormulaScan {width:3,height:5,codes:[3,5,7, 3,1,1, 2,1,0, 3,5,1, 3,2,7]}
+    let result=formula_breaks(scan)?
+    assert result.len()==3
+    assert result[0].cell==4 && result[0].above==1 && result[0].below==10
+    assert result[1].cell==6 && result[1].above==3 && result[1].below==9
+    assert result[2].cell==7 && result[2].above==1 && result[2].below==10
+    let short=formula_breaks(FormulaScan {width:10,height:1,codes:[3,1,1,1,1,1,1,1,1,3]})?
+    assert short.len()==8
+    for issue in short { assert issue.left==0 && issue.right==9 }
+    let long=formula_breaks(FormulaScan {width:11,height:1,codes:[3,1,1,1,1,1,1,1,1,1,3]})?
+    assert long.is_empty()
+}
+
+test "both directions are preserved and mismatches never wrap into the next row" {
+    let codes: Vec<u64>=[0,3,0,4,7,4,0,3,0]
+    let both=formula_breaks(FormulaScan {width:3,height:3,codes:codes.clone()})?
+    assert both.len()==1
+    assert both[0].cell==4 && both[0].left==3 && both[0].right==5
+    assert both[0].above==1 && both[0].below==7
+    let rows=formula_breaks(FormulaScan {width:3,height:3,codes:codes.clone(),axis:"across"})?
+    assert rows.len()==1 && rows[0].left==3 && rows[0].above==rows[0].below
+    let cols=formula_breaks(FormulaScan {width:3,height:3,codes,axis:"down"})?
+    assert cols.len()==1 && cols[0].below==7 && cols[0].left==cols[0].right
+    assert formula_breaks(FormulaScan {width:2,height:2,codes:[3,1,3,3]})?.is_empty()
+    assert formula_breaks(FormulaScan {width:4,height:1,codes:[3,4,3,4]})?.is_empty()
+    assert formula_breaks(FormulaScan {width:4,height:1,codes:[3,2,2,3]})?.is_empty()
+    assert formula_breaks(FormulaScan {width:5,height:1,codes:[3,1,0,1,3]})?.is_empty()
+}
+
+test "formula scans validate geometry, axis and length before indexing" {
+    assert !(try formula_breaks(FormulaScan {width:5,height:1,codes:[3]})).is_ok()
+    assert !(try formula_breaks(FormulaScan {width:1,height:1,axis:"up",codes:[3]})).is_ok()
+    assert !(try formula_breaks(FormulaScan {width:0,height:0,codes:[]})).is_ok()
+    assert !(try formula_breaks(FormulaScan {width:100,height:501,codes:[]})).is_ok()
+}

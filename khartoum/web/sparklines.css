@@ -1,0 +1,31 @@
+.spark-drawing{display:block;pointer-events:none;overflow:hidden}
+.with-spark>.spark-drawing{position:absolute;left:3px;top:1px;width:calc(100% - 6px);height:calc(100% - 2px)}
+.with-spark>span{position:relative}
+
+.panel.spark-panel{width:min(550px,96vw)}
+.spark-panel .field:has(input[type=color]){flex:0 0 52px}
+.spark-panel input[type=color]{width:50px;padding:3px;border-radius:5px}
+.spark-panel .field:has(input[aria-label="Line weight"]){flex:0 0 86px}
+.spark-panel .spark-preview{display:flex;gap:1px;background:var(--edge);min-width:0;border:1px solid var(--edge);border-radius:5px;overflow:hidden}
+.spark-preview:empty{display:none}
+.spark-preview>div{min-width:0;padding:6px 10px 9px;flex:1;background:var(--raised)}
+.spark-preview svg{width:100%;height:45px}
+.spark-preview small{font:11px var(--mono)}
+.spark-panel .spark-caption{margin-top:-6px}
+.spark-options{display:grid;gap:9px 15px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.spark-panel .spark-options .row,.spark-details .row{justify-content:space-between;align-items:center}
+.spark-panel :is(.spark-options,.spark-details) input[type=color]{width:30px;height:27px;min-width:27px;padding:1px}
+.spark-panel .spark-details [hidden]{display:none}
+.spark-details .row+.row,.spark-details>summary+.row{margin-top:9px}
+.spark-details input[type=number]{margin-top:6px}
+.spark-details summary{font-size:13px;font-weight:600;cursor:pointer;color:var(--accent)}
+.spark-details>.row:last-child{flex-wrap:wrap}
+@media(max-width:530px){
+  .panel.spark-panel{padding:12px}
+  .spark-panel section{gap:10px}
+  .spark-panel input:not([type=color]),.spark-panel select{padding:8px 6px;font-size:12px}
+  .spark-panel .field:has(input[aria-label="Line weight"]){flex:0 0 68px}
+  .spark-panel .field:has(input[type=color]),.spark-panel input[aria-label="Series color"]{flex:0 0 38px;width:38px}
+  .spark-panel .spark-options{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .spark-panel form>.row:last-child{flex-wrap:wrap}
+}

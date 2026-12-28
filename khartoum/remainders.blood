@@ -1,0 +1,65 @@
+namespace khartoum
+
+// Reconstructing the remainder from a rounded quotient loses information
+// near exact multiples. Reduce the magnitude using powers of two instead.
+// The quotient bound means at most 41 subtractions. Each nonzero subtraction
+// has a ratio in [1,2), so it does not introduce another rounding error.
+priv fn sheet_mod(x: f64,y: f64) -> f64 fails { Fault } {
+    if y==0.0 { fail Fault {code:"#DIV/0!"} }
+    let invalid=Fault {code:"#NUM!"}
+    let ratio=std.f64.abs(x/y)
+    if !std.f64.is_finite(ratio) || ratio>=1125900000000.0 { fail invalid }
+    if x==0.0 { return 0.0 }
+    let b=std.f64.abs(y)
+    let r=std.f64.abs(x)
+    if b==1.0 && r==std.f64.trunc(r) { return 0.0 }
+    let step=b
+    while step+step<=r { step+=step }
+    while true {
+        if r>=step { r-=step }
+        if r==0.0 { return 0.0 }
+        if step==b { break }
+        step*=0.5
+    }
+    let normal: f64=2.2250738585072014e-308
+    if (x<0.0)!=(y<0.0) {
+        if r<normal {
+            // Recorded Excel 16.0 behavior at the normal/subnormal boundary.
+            // https://handbook.dnacalc.com/functions/MOD.html
+            let split=b*134217729.0
+            let low=std.f64.abs(b-(split-(split-b)))
+            if ratio>=67108864.0 || (low>0.0 && low<normal) { fail invalid }
+            if r<normal/16.0 { r=-r }
+        }
+        r=b-r
+        if r==b { return 0.0 }
+    }
+    if r<normal { fail invalid }
+    if y<0.0 { -r } else { r }
+}
+
+test "MOD retains the binary remainder even when division rounds to an integer" {
+    assert sheet_mod(10.0,0.1)?==0.09999999999999945
+    assert sheet_mod(-10.0,0.1)?==5.551115123125783e-16
+    assert sheet_mod(10.0,-0.1)? == -5.551115123125783e-16
+    assert sheet_mod(-10.0,-0.1)? == -0.09999999999999945
+    assert sheet_mod(1e20,100000001.0)?==10000.0
+    assert sheet_mod(100000000000001.0,191.23)?==41.725350528366334
+    assert sheet_mod(1e308,1e298)?==5.141286015409748e291
+    assert sheet_mod(-1e-30,3.0)?==0.0
+    assert sheet_mod(1125899999999.0,1.0)?==0.0
+    assert sheet_mod(-7.0,-3.0)? == -1.0
+    let s=Sheet.new()
+    assert s.eval("=MOD(1,0)")=="#DIV/0!"
+    assert s.eval("=MOD(10,0.1)>0.09")=="TRUE"
+    assert s.eval("=QUOTIENT(10,0.1)")=="100"
+    assert s.eval("=MOD(1E308,1E-299)")=="#NUM!"
+}
+
+test "tiny remainders follow the compatibility branch only for opposite signs" {
+    let a: f64=1.223247290044539e-296
+    let b: f64=1.223247290044572e-296
+    assert sheet_mod(-b,a)?==b
+    assert (try sheet_mod(b,a)) is .Err(_)
+    assert (try sheet_mod(a,-1.2232472900445716e-296)) is .Err(_)
+}

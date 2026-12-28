@@ -86,7 +86,7 @@ function validateQueries(next){
   if(!next?.queries)return;
   if(!Array.isArray(next.queries)||next.queries.length>100)throw Error("Invalid saved queries.");
   for(const q of next.queries){
-    if(!q||typeof q.name!=="string"||q.name.length>80)throw Error("Invalid saved query.");
+    if(!q||q.source==="transform"||typeof q.name!=="string"||q.name.length>80)throw Error("Invalid saved query.");
     validQuery({...q,height:1,width:1});
   }
 }

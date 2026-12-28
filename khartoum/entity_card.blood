@@ -1,0 +1,63 @@
+namespace khartoum
+
+// A card is presentation metadata. Keep the original typed scalar in the
+// normal result row so calculations, sorting and SQL still see a number.
+@derive(std.Json)
+priv struct CardEntry {
+    name: str,
+    kind: str,
+    text: str,
+    width: u64 = 1,
+    height: u64 = 1,
+    formatted: bool = false,
+    format: str = "",
+}
+
+@derive(std.Json)
+priv struct RecordCard {
+    entity: bool,
+    picture: PictureInfo,
+    table: str,
+    icon: u64,
+    formatted: bool,
+    format: str,
+    fields: Vec<CardEntry> = [],
+}
+
+priv fn emit_record(sheet: Sheet,mut out: str,mut seen: Set<u64>,id: u64,v: Value) {
+    // Many spilled cells can share a single record. Send its payload once.
+    let handle = v.record
+    out.push("$id\t22\t$handle\t0\t")
+    if seen.contains(handle) {
+        out.push("\n")
+        return
+    }
+    let _ = seen.insert(handle)
+    let index = v.record-1
+    let card = RecordCard {
+        entity: v.entity,
+        picture: sheet.records[index].picture.clone(),
+        table: sheet.records[index].table.clone(),
+        icon: sheet.records[index].icon,
+        format: sheet.records[index].format.clone(),
+        formatted: sheet.records[index].formatted,
+    }
+    for field in sheet.records[index].fields {
+        let value = field.value.clone()
+        let kind = if value.matrix!=0 { "array" } else if !value.error.is_empty() { "error" }
+            else if value.entity { "entity" } else if value.numeric { "number" } else if value.string { "text" }
+            else if value.logical { "boolean" } else { "blank" }
+        let entry = CardEntry { name: field.name.clone(),kind,text: display(value) }
+        if value.matrix>0 {
+            entry.width = sheet.arrays[value.matrix-1].width
+            entry.height = sheet.arrays[value.matrix-1].height
+        }
+        if value.record>0 && sheet.records[value.record-1].formatted {
+            entry.formatted = true
+            entry.format = sheet.records[value.record-1].format.clone()
+        }
+        card.fields.push(entry)
+    }
+    out.push(pack_field(std.json.encode(card)))
+    out.push("\n")
+}

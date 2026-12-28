@@ -1,0 +1,112 @@
+namespace khartoum
+
+// A piece can explain a fragment only if its output occurs in every example.
+// Keep alternate positions until all examples have been aligned. In particular
+// the second word and the final word may agree on just the first row.
+priv struct FillChoice {
+    part: FillPart, cost: u64, words: Vec<str> = [],
+}
+priv struct FillLesson {
+    source: FillSource, answer: str,
+}
+priv struct FillPool {
+    options: Vec<FillChoice> = [], seen: Map<str,u64>,
+}
+
+priv fn fill_offer(mut pool: FillPool,lessons: Vec<FillLesson>,part: FillPart,cost: u64) {
+    let outputs: Vec<str> = []
+    let key = ""
+    for lesson in lessons {
+        let value = fill_piece(lesson.source,part)
+        if value.is_empty() || !lesson.answer.contains(value) { return }
+        key.push("${value.len()}#$value")
+        outputs.push(move value)
+    }
+    if (try pool.seen.get(key)) is .Ok(i) {
+        if pool.options[i].cost>cost {
+            pool.options[i].part = part.clone()
+            pool.options[i].cost = cost
+        }
+        return
+    }
+    pool.seen.insert(move key,pool.options.len())
+    pool.options.push(FillChoice { part:part.clone(),cost,words:move outputs })
+}
+
+priv fn fill_variants(mut pool: FillPool,rows: Vec<FillLesson>,part: FillPart,cost: u64,initial: bool) {
+    let token = fill_slice(rows[0].source,part)
+    if token.is_empty() { return }
+    let p = part.clone()
+    let first = rows[0].answer.clone()
+    if first.contains(token) { fill_offer(mut pool,rows,p,cost) }
+    let upper = case_key(token)
+    let lower = change_case(token,"LOWER")
+    if upper==lower { return }
+    if upper!=token || rows.len()>1 {
+        p.mode = "UPPER"
+        if first.contains(upper) { fill_offer(mut pool,rows,p,cost+1) }
+    }
+    if lower!=token || rows.len()>1 {
+        p.mode = "LOWER"
+        if first.contains(lower) { fill_offer(mut pool,rows,p,cost+1) }
+    }
+    if token.len()>1 || rows.len()>1 {
+        p.mode = "PROPER"
+        let proper = change_case(token,"PROPER")
+        if first.contains(proper) && (proper!=token || rows.len()>1) { fill_offer(mut pool,rows,p,cost+2) }
+    }
+    if initial {
+        p.mode = "First"
+        fill_offer(mut pool,rows,p,cost+5)
+        p.mode = "FIRST"
+        fill_offer(mut pool,rows,p,cost+6)
+        p.mode = "first"
+        fill_offer(mut pool,rows,p,cost+6)
+    }
+}
+
+priv fn fill_slots(mut pool: FillPool,rows: Vec<FillLesson>,f: u64,kind: str,n: u64,cost: u64) {
+    for i in 0..std.num.min(n,10) {
+        let a = FillPart { field:f,kind:kind.clone(),slot:i.to_i64()+1 }
+        fill_variants(mut pool,rows,a,cost+i*2,kind!="numbers")
+        let z = FillPart { field:f,kind:kind.clone(),slot:-1-i.to_i64() }
+        fill_variants(mut pool,rows,z,cost+i*2+1,kind!="numbers")
+    }
+}
+
+priv fn fill_choices(mut pool: FillPool,rows: Vec<FillLesson>,f: u64) {
+    let src = rows[0].source.clone()
+    if src.input.is_empty() { return }
+    fill_variants(mut pool,rows,FillPart { field:f },5,true)
+    fill_variants(mut pool,rows,FillPart { field:f,kind:"compact" },11,false)
+    fill_variants(mut pool,rows,FillPart { field:f,kind:"initials" },13,false)
+    fill_offer(mut pool,rows,FillPart { field:f,kind:"digits" },10)
+    fill_slots(mut pool,rows,f,"numbers",src.numbers.len(),9)
+    fill_slots(mut pool,rows,f,"words",src.words.len(),8)
+    fill_slots(mut pool,rows,f,"letters",src.letters.len(),10)
+    if src.digits==src.input {
+        for n in src.input.len()+1..17 { fill_offer(mut pool,rows,FillPart {field:f,kind:"pad",length:n},10) }
+    }
+    let separators: Vec<str> = ["@",",","-","_","/","\\","|",":",";","(",")","[","]","#","."," "," - ", " / "]
+    for sep in separators {
+        if !src.input.contains(sep) { continue }
+        let cost: u64 = if sep==" " { 12 } else if sep=="." { 10 } else { 8 }
+        fill_variants(mut pool,rows,FillPart { field:f,kind:"before",text:sep.clone() },cost,false)
+        fill_variants(mut pool,rows,FillPart { field:f,kind:"after",text:sep.clone() },cost,false)
+    }
+    // Fixed positions handle account masks, extensions and phone numbers.
+    // Prefer whole words or separated groups when both explain a sample.
+    let n = src.offsets.len()-1
+    let limit = std.num.min(n,24)
+    for k in 1..limit+1 {
+        fill_variants(mut pool,rows,FillPart { field:f,kind:"slice",length:k },17,false)
+        fill_variants(mut pool,rows,FillPart { field:f,kind:"slice",length:k,slot:-1 },18,false)
+        if k>1 && k<13 && k<limit {
+            for i in 1..limit-k {
+                let token = src.input[src.offsets[i]..src.offsets[i+k]].clone()
+                if !rows[0].answer.contains(token) { continue }
+                fill_offer(mut pool,rows,FillPart { field:f,kind:"slice",offset:i,length:k },22)
+            }
+        }
+    }
+}

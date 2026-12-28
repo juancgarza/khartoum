@@ -1,0 +1,53 @@
+'use strict';
+require('./harness.cjs')('Step-by-step formula evaluation, cross-sheet navigation and typed results',async({p,assert,go,run,menu,press})=>{
+  await run(()=>loadBook({name:'Calculation',index:0,sheets:[
+    sheet('Order',[['=IF(B1>3,Rates!A1*2+1,1/0)','=4+1','=LET(tax,IFERROR(9/0,4),SEQUENCE(2,1,tax*3))','=C1+C2','=12/0']]),
+    sheet('Rates',[['=7*2']])] }));
+  const dlg=p.locator('.evaluate-panel'),btn=label=>dlg.getByRole('button',{name:label,exact:true});
+  const step=()=>dlg.locator('.audit-current code').textContent(),out=()=>dlg.locator('.audit-step code:last-child').allTextContents();
+  const open=async addr=>{await go(addr);await menu('Audit','Evaluate formula…');await dlg.waitFor()};
+  const evaluate=()=>btn('Evaluate').click();
+  const expression='=IF("B1"=B10,B1+B1,0)';
+  assert.deepEqual(await run(expression=>{
+    const steps=[{source:'B10'},{source:'B1'},{source:'B1'}];
+    locateAuditSteps(expression,steps);
+    const code=document.createElement('code');
+    return steps.map(s=>{markExpression(code,expression,s);return code.firstChild.textContent});
+  },expression),['=IF("B1"=','=IF("B1"=B10,','=IF("B1"=B10,B1+']);
+  assert.equal(await run(()=>{const steps=[{source:'B1'}];locateAuditSteps('=IF(FALSE,B1,B1)',steps);return steps[0].offset}),undefined);
+  await open('A1');
+  assert.equal(await step(),'B1');
+  assert.ok(await btn('Step in').isEnabled());
+  await btn('Step in').click();
+  assert.equal(await step(),'4+1');
+  assert.ok(await btn('Step out').isEnabled());
+  await btn('Step out').click();
+  assert.deepEqual(await out(),['5']);
+  await press('ArrowRight');assert.equal(await step(),'Rates!A1');
+  await btn('Step in').click();
+  assert.equal(await step(),'7*2');await evaluate();assert.equal(await step(),'14');
+  await btn('Return').click();assert.deepEqual(await out(),['5','TRUE','14']);
+  await evaluate();
+  if(process.env.SHOTS)await p.screenshot({path:'/tmp/kh-evaluate.png'});
+  await evaluate();await evaluate();
+  assert.equal(await step(),'29');
+  assert.ok(!(await out()).includes('#DIV/0!'));
+  await btn('Restart').click();assert.equal(await step(),'B1');
+  await press('Escape');
+  await open('C1');
+  for(let n=0;n<12&&await btn('Evaluate').count();n++)await evaluate();
+  assert.equal(await step(),'{12 ; 13}');
+  assert.ok((await out()).includes('#DIV/0!'));
+  await press('Escape');
+  await open('E1');await evaluate();assert.equal(await step(),'#DIV/0!');
+  await press('Escape');
+  await run(()=>{const s=book.sheets[1];s.protection={sheet:true};s.styles.A1={hideFormula:true}});
+  await open('A1');await evaluate();await evaluate();
+  assert.ok(await btn('Step in').isDisabled());
+  await press('Escape');
+  assert.equal(await run(()=>book.index),0);
+  assert.equal(await run(()=>valueAt(3,0)),'25');
+  await p.setViewportSize({width:390,height:780});await open('C1');await evaluate();
+  assert.equal(await dlg.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  if(process.env.SHOTS)await p.screenshot({path:'/tmp/kh-step-phone.png'});
+});

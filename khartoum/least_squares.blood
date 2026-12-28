@@ -13,6 +13,7 @@ priv struct Fit {
     residual: f64 = 0.0,
     regression: f64 = 0.0,
     df: u64 = 0,
+    rank: u64 = 0,
 }
 
 priv fn zeros(n: u64) -> Vec<f64> {
@@ -29,10 +30,9 @@ priv fn predict(fit: Fit, data: Vec<f64>, start: u64) -> f64 {
 
 priv fn solve_fit(x: Vec<f64>,y: Vec<f64>,p: u64,constant: bool) -> Fit fails { Fault } {
     let n = y.len()
-    let terms = p+(if constant { 1 } else { 0 })
-    if n<terms || p==0 || n*p!=x.len() { fail Fault { code: "#NUM!" } }
+    if n==0 || p==0 || n*p!=x.len() { fail Fault { code: "#NUM!" } }
     if p>128 || x.len()>250000 { fail Fault { code: "#SIZE!" } }
-    let fit = Fit { weights: zeros(p),means: zeros(p),inverse: identity_matrix(p),df: n-terms }
+    let fit = Fit { weights: zeros(p),means: zeros(p),inverse: identity_matrix(p),df: if constant { n-1 } else { n } }
     let mean = 0.0
     if constant {
         for i in 0..n {
@@ -51,6 +51,7 @@ priv fn solve_fit(x: Vec<f64>,y: Vec<f64>,p: u64,constant: bool) -> Fit fails { 
         }
         for _ in 0..2 {
             for k in 0..j {
+                if r[k*p+k]==0.0 { continue }
                 let dot = 0.0
                 for i in 0..n { dot += q[i*p+j]*q[i*p+k] }
                 r[k*p+j] += dot
@@ -59,7 +60,15 @@ priv fn solve_fit(x: Vec<f64>,y: Vec<f64>,p: u64,constant: bool) -> Fit fails { 
         }
         let sum = 0.0
         for i in 0..n { sum += q[i*p+j]*q[i*p+j] }
-        if sum<=scale*1e-26 { fail Fault { code: "#NUM!" } }
+        // Preserve the original output slots. A column in the span of
+        // earlier columns (or the intercept) has zero slope and error.
+        // It consumes no degree of freedom in the reduced model.
+        if sum<=scale*1e-26 || fit.df==0 {
+            fit.inverse[j*p+j] = 0.0
+            continue
+        }
+        fit.rank += 1
+        fit.df -= 1
         let norm = std.f64.sqrt(sum)
         r[j*p+j] = norm
         for i in 0..n {
@@ -70,6 +79,7 @@ priv fn solve_fit(x: Vec<f64>,y: Vec<f64>,p: u64,constant: bool) -> Fit fails { 
     fit.intercept = mean
     for back in 0..p {
         let j = p-1-back
+        if r[j*p+j]==0.0 { continue }
         for k in j+1..p {
             fit.weights[j] -= r[j*p+k]*fit.weights[k]
             for t in j..p { fit.inverse[j*p+t] -= r[j*p+k]*fit.inverse[k*p+t] }
@@ -96,7 +106,10 @@ priv fn fit_stats(mut sheet: Sheet,fit: Fit,n: u64,constant: bool,stats: bool,lo
     if !stats { return matrix(mut sheet,p+1,out)? }
     let invalid = Value { error: "#N/A" }
     let div = Value { error: "#DIV/0!" }
-    let variance = fit.residual/std.num.max(fit.df,1).to_f64()
+    // A saturated model interpolates every observation. Excel reports
+    // zero standard errors here, even if QR left a roundoff residual.
+    let residual = if fit.df==0 { 0.0 } else { fit.residual }
+    let variance = residual/std.num.max(fit.df,1).to_f64()
     let base = 1.0/n.to_f64()
     for j in 0..p {
         let scale = 0.0
@@ -107,24 +120,35 @@ priv fn fit_stats(mut sheet: Sheet,fit: Fit,n: u64,constant: bool,stats: bool,lo
             offset += fit.means[k]*fit.inverse[k*p+j]
         }
         base += offset*offset
-        out.push(if fit.df==0 { div.clone() } else { number(std.f64.sqrt(variance*scale)) })
+        out.push(if variance==0.0 || scale==0.0 { number(0.0) } else { number(std.f64.sqrt(variance*scale)) })
     }
-    out.push(if !constant { invalid.clone() } else if fit.df==0 { div.clone() } else { number(std.f64.sqrt(variance*base)) })
-    let total = fit.regression+fit.residual
-    out.push(if total==0.0 { div.clone() } else { number(fit.regression/total) })
-    out.push(if fit.df==0 { div.clone() } else { number(std.f64.sqrt(variance)) })
+    out.push(if !constant { invalid.clone() } else if variance==0.0 { number(0.0) } else { number(std.f64.sqrt(variance*base)) })
+    let total = fit.regression+residual
+    out.push(if fit.df==0 { number(1.0) } else if total==0.0 { div.clone() } else { number(fit.regression/total) })
+    out.push(number(std.f64.sqrt(variance)))
     for _ in 1..p { out.push(invalid.clone()) }
-    out.push(if fit.df==0 || variance==0.0 { div.clone() } else { number(fit.regression/p.to_f64()/variance) })
+    out.push(if fit.rank==0 && fit.df!=0 { div.clone() } else if variance==0.0 { Value {error:"#NUM!"} } else { number(fit.regression/fit.rank.to_f64()/variance) })
     out.push(number(fit.df.to_f64()))
     for _ in 1..p { out.push(invalid.clone()) }
     out.push(number(fit.regression))
-    out.push(number(fit.residual))
+    out.push(number(residual))
     for _ in 1..p { out.push(invalid.clone()) }
     matrix(mut sheet,p+1,out)?
 }
 
+// Excel rejects a nonnumeric observation or invalid fit switch as
+// #VALUE!. Keep evaluator faults (depth, cycles, limits) intact.
+priv fn fit_fault(code: str) -> Fault fails { Fault } {
+    let _ = expression_error(code)?
+    Fault {code:"#VALUE!"}
+}
+
+priv fn fit_option(mut sheet: Sheet,args: Vec<str>,i: u64,fallback: bool,depth: u64) -> bool fails { Fault } {
+    try { option_at(mut sheet,args,i,fallback,depth)? } catch { Fault {code} => { fail fit_fault(code)? } }
+}
+
 priv fn fit_data(mut sheet: Sheet,src: Operand,cols: bool,depth: u64) -> Vec<f64> fails { Fault } {
-    let data = numeric_matrix(mut sheet,src,depth)?
+    let data = try { numeric_matrix(mut sheet,src,depth)? } catch { Fault {code} => { fail fit_fault(code)? } }
     if !cols || src.area.width()==1 || src.area.height()==1 { return data }
     let transposed: Vec<f64> = []
     for j in 0..src.area.width() {
@@ -137,28 +161,31 @@ priv fn fit_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Valu
     count_args(args,1,4)?
     let forecast = op=="TREND" || op=="GROWTH"
     let logs = op=="LOGEST" || op=="GROWTH"
-    let constant = option_at(mut sheet,args,if forecast { 3 } else { 2 },true,depth)?
+    let constant = fit_option(mut sheet,args,if forecast { 3 } else { 2 },true,depth)?
     let src = operand(mut sheet,args[0],depth)?
-    let y = numeric_matrix(mut sheet,src,depth)?
-    if logs {
-        for v in mut y {
-            if v<=0.0 { fail Fault { code: "#NUM!" } }
-            v = std.f64.ln(v)
-        }
-    }
-    let n = y.len()
+    let n = src.area.size()
     let cols = src.area.height()==1
     let x: Vec<f64> = []
     if args.len()<2 || args[1].is_empty() {
         for i in 0..n { x.push((i+1).to_f64()) }
     } else {
         let input = operand(mut sheet,args[1],depth)?
-        if input.area.size()!=n && (if cols { input.area.width() } else { input.area.height() })!=n { fail Fault { code: "#REF!" } }
+        let same = src.area.width()==input.area.width() && src.area.height()==input.area.height()
+        let predictors = (cols && input.area.width()==n) || (src.area.width()==1 && input.area.height()==n)
+        if !same && !predictors { fail Fault { code: "#REF!" } }
         x = fit_data(mut sheet,input,cols,depth)?
+    }
+    // Validate the shape first, even when Y also contains text or blanks.
+    let y = fit_data(mut sheet,src,false,depth)?
+    if logs {
+        for v in mut y {
+            if v<=0.0 { fail Fault { code: "#NUM!" } }
+            v = std.f64.ln(v)
+        }
     }
     let p = x.len()/n
     let fit = solve_fit(x,y,p,constant)?
-    if !forecast { return fit_stats(mut sheet,fit,n,constant,option_at(mut sheet,args,3,false,depth)?,logs)? }
+    if !forecast { return fit_stats(mut sheet,fit,n,constant,fit_option(mut sheet,args,3,false,depth)?,logs)? }
     let width = src.area.width()
     if args.len()>=3 && !args[2].is_empty() {
         let target = operand(mut sheet,args[2],depth)?
@@ -182,5 +209,16 @@ test "forecasting and least-squares spills include multiple predictors and fit s
     assert s.eval("=ROUND(INDEX(LOGEST({2,4,8,16}),1,1),8)")=="2"
     assert s.eval("=ROUND(GROWTH({2,4,8,16},,{5}),6)")=="32"
     assert s.eval("=INDEX(LINEST({1;4;5;9},,TRUE,TRUE),4,2)")=="2"
-    assert s.eval("=TREND({1;2},{3;3})")=="#NUM!"
+    assert s.eval("=TREND({1;2},{3;3})")=="1.5"
+}
+
+test "redundant predictors keep zero slots and do not inflate regression degrees of freedom" {
+    let s = Sheet.new()
+    assert s.eval("=INDEX(LINEST({2;3;9;10},{1,2;2,4;3,6;4,8},1,1),4,2)")=="2"
+    assert s.eval("=INDEX(LINEST({2;3;9;10},{1,2;2,4;3,6;4,8},1,1),2,1)")=="0"
+    assert s.eval("=INDEX(LINEST({2;3;9;10},{1,2;2,4;3,6;4,8},1,1),1,1)")=="0"
+    assert s.eval("=ROUND(TREND({2;3;9;10},{1,2;2,4;3,6;4,8},{5,10}),8)")=="13.5"
+    assert s.eval("=INDEX(LINEST({5;3;9},{1,0,1;0,1,1;1,0,1},1,1),4,2)")=="1"
+    assert s.eval("=INDEX(LINEST({2;4;8},{0,1;0,2;0,3},0,1),4,2)")=="2"
+    assert s.eval("=ROUND(GROWTH({1;4;16},{1,1;2,2;3,3},{4,4}),8)")=="64"
 }

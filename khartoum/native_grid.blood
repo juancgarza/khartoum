@@ -1,0 +1,75 @@
+namespace khartoum
+
+// Delimited files keep source cells and calculated spill children separate.
+// Direct Sheet users can retain the inexpensive single-cell API or opt in
+// to discovering all spill anchors before the first read after an edit.
+priv struct NativeGrid {
+    enabled: bool = false,
+    dirty: bool = false,
+    rows: u64 = 0,
+    cols: u64 = 0,
+}
+
+pub fn Sheet.enable_spills(mut sheet: Sheet) {
+    if sheet.tabs.is_empty() && !sheet.grid.enabled {
+        sheet.grid=NativeGrid {enabled:true,dirty:true}
+    }
+}
+
+priv fn prepare_grid(mut sheet: Sheet) fails { Fault } {
+    if !sheet.grid.dirty || !sheet.grid.enabled || sheet.trial { return }
+    let ids: Vec<u64>=[]
+    for id in sheet.cells.keys_view() {
+        if sheet.cells.get_view(id) is .Some(raw) {
+            if raw.starts_with("=") || raw.starts_with("+") || raw.starts_with("@") { ids.push(id) }
+        }
+    }
+    // A formula may read a later spill child without mentioning the
+    // anchor. Use the workbook's forward-reference and retry logic. Sort
+    // by cell position so overlapping arrays do not depend on map order.
+    ids.sort()
+    let seed=sheet.seed
+    reset_workbook_pass(mut sheet,seed)
+    sheet.prior_spills=Map.new()
+    sheet.reverse=Map.new()
+    sheet.deps=Map.new()
+    sheet.grid.rows=sheet.rows
+    sheet.grid.cols=sheet.cols
+    evaluate_workbook(mut sheet,ids,seed,[])?
+    // Earlier passes may have discovered a larger provisional array.
+    // Serialize only the final geometry. A source save uses the original
+    // bounds and never writes calculated values in child cells.
+    let rows=sheet.rows
+    let cols=sheet.cols
+    for id in sheet.spill_owners.keys_view() {
+        rows=std.num.max(rows,id/16384+1)
+        cols=std.num.max(cols,id%16384+1)
+    }
+    sheet.grid.rows=rows
+    sheet.grid.cols=cols
+    sheet.grid.dirty=false
+}
+
+// A formula supplied to --eval has no destination in the grid. Export
+// its result as a rectangle without installing it in any source cell.
+pub fn Sheet.eval_grid(mut sheet: Sheet,expression: str,csv: bool) -> str fails { Fault } {
+    sheet.enable_spills()
+    prepare_grid(mut sheet)?
+    let arrays = sheet.arrays.len()
+    defer { release_matrices(mut sheet,arrays) }
+    let value=if expression.starts_with("@") { calculate(mut sheet,visicalc_expression(expression),0,0) }
+        else { calculate(mut sheet,expression,if expression.starts_with("=") { 1 } else { 0 },0) }
+    if value.matrix==0 { return display(value) }
+    let src=as_operand(sheet,value)
+    let cols=src.area.width()
+    let count=src.area.size()
+    if count>1000000 { fail Fault {code:"#SIZE!"} }
+    let separator=if csv { "," } else { "\t" }
+    let out=""
+    for i in 0..count {
+        if i>0 { out.push(if i%cols==0 { "\n" } else { separator.clone() }) }
+        let v=item(mut sheet,src,i,0)
+        write_field(mut out,if blank(v) { "0" } else { display(v) },separator)
+    }
+    out
+}

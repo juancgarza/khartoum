@@ -1,0 +1,120 @@
+namespace khartoum
+
+// Use the same field scanner as Text to Columns. A line break in a cell
+// belongs to that cell, including inside a quoted or multiline value.
+priv fn data_parts(raw: str,delimiter: str,mode: str,csv: bool) -> Vec<str> fails { Fault } {
+    let parts: Vec<str> = []
+    if raw.is_empty() { return parts }
+    if raw.starts_with("e") {
+        parts.push(raw.clone())
+        return parts
+    }
+    let text = data_text(raw)
+    if csv {
+        let layout = TextLayout { delimiter:delimiter.clone() }
+        let at: u64 = 0
+        while true {
+            let part = text_field(text,mut at,layout,true) ?? {
+                fail Fault { code:"Check the CSV quotes in the split column." }
+            }
+            parts.push("s$part")
+            if at>=text.len() { break }
+            at += delimiter.len()
+        }
+    } else if mode=="first" || mode=="last" {
+        let found = text.find(delimiter) ?? {
+            parts.push("s$text")
+            return parts
+        }
+        if mode=="last" {
+            let pos = found+delimiter.len()
+            while pos<text.len() {
+                let i = text[pos..].find(delimiter) ?? { break }
+                found = pos+i
+                pos = found+delimiter.len()
+            }
+        }
+        parts.push("s${text[..found]}")
+        parts.push("s${text[found+delimiter.len()..]}")
+    } else {
+        for part in text.split(delimiter) { parts.push("s$part") }
+    }
+    parts
+}
+
+priv fn data_split_rows(frame: DataFrame,field: u64,step: DataStep,csv: bool) -> DataFrame fails { Fault } {
+    if !step.labels.is_empty() { fail Fault { code:"Splitting into rows keeps the original column names." } }
+    let width = frame.columns.len()
+    let out = DataFrame { columns:frame.columns.clone() }
+    let size: u64 = 0
+    for i in 0..frame_rows(frame) {
+        let first = i*width
+        let parts = data_parts(frame.cells[first+field],step.args[0],"rows",csv)?
+        if parts.is_empty() { parts.push("") }
+        frame_budget(width,frame_rows(out)+parts.len())?
+        for part in parts {
+            for j in 0..width {
+                if j==field {
+                    data_cost(mut size,part)?
+                    out.cells.push(part.clone())
+                } else {
+                    data_cost(mut size,frame.cells[first+j])?
+                    out.cells.push(frame.cells[first+j].clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn data_split(frame: DataFrame,field: u64,step: DataStep) -> DataFrame fails { Fault } {
+    data_args(step,1,1,0)?
+    let delimiter = step.args[0].clone()
+    if delimiter.is_empty() { fail Fault { code: "Enter a delimiter." } }
+    let csv = step.args.len()>=2 && step.args[1]=="csv"
+    let ignore = step.args.len()>=3 && step.args[2]=="ignore"
+    if step.fields.len()!=1 || step.args.len()>3 ||
+       (!step.mode.is_empty() && !matches(" first last every rows ",step.mode)) ||
+       (step.args.len()>=2 && !matches(" raw csv ",step.args[1])) ||
+       (step.args.len()>=3 && !matches(" error ignore ",step.args[2])) {
+        fail Fault { code:"Choose a column and a supported split mode." }
+    }
+    if csv && (delimiter.contains("\"") || delimiter.len()>128 || step.mode=="first" || step.mode=="last") {
+        fail Fault { code:"Use each occurrence of a short delimiter without quotes for a CSV split." }
+    }
+    if step.mode=="rows" { return data_split_rows(frame,field,step,csv)? }
+    let out = DataFrame {}
+    let n = frame_rows(frame)
+    let w = frame.columns.len()
+    let total = step.labels.len()
+    if total==0 {
+        total = 2
+        if step.mode!="first" && step.mode!="last" {
+            for i in 0..n {
+                total = std.num.max(total,data_parts(frame.cells[i*w+field],delimiter,step.mode,csv)?.len())
+            }
+        }
+    }
+    frame_budget(w-1+total,n)?
+    for j in 0..w {
+        if field!=j { out.columns.push(frame.columns[j].clone())
+            continue }
+        for k in 0..total {
+            if step.labels.is_empty() { out.columns.push("${frame.columns[j]}.${k+1}") }
+            else { out.columns.push(step.labels[k].clone()) }
+        }
+    }
+    for i in 0..n {
+        for j in 0..w {
+            let raw = frame.cells[i*w+j].clone()
+            if j!=field { out.cells.push(move raw)
+                continue }
+            let parts = data_parts(raw,delimiter,step.mode,csv)?
+            if !ignore && parts.len()>total { fail Fault { code: "More values than output columns. Clear the split names or provide more names." } }
+            for k in 0..total {
+                out.cells.push(if k<parts.len() { parts[k].clone() } else { "" })
+            }
+        }
+    }
+    out
+}

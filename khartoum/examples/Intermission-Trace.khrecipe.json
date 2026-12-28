@@ -1,0 +1,17 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "trace_issues",
+      "args": {
+        "includeInputs": true
+      }
+    },
+    {
+      "tool": "trace_issues",
+      "args": {
+        "address": "Statement!E5"
+      }
+    }
+  ]
+}

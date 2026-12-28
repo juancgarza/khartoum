@@ -8,11 +8,35 @@ const os=require("node:os"),crypto=require("node:crypto");
 (async()=>{
   const zip=process.argv[2]||path.resolve(__dirname,"../../release/Khartoum-offline.zip");
   const files=unzipSync(fs.readFileSync(zip));
-  const data=name=>Buffer.from(files["Khartoum-offline/"+name]);
+  const prefix="Khartoum-offline/",members=Object.keys(files).map(name=>{
+    assert(name.startsWith(prefix));return name.slice(prefix.length);
+  });
+  const data=name=>{assert(members.includes(name),"Missing in offline ZIP: "+name);return Buffer.from(files[prefix+name])};
+  const checked=["SHA256SUMS"];
   for(const line of data("SHA256SUMS").toString().trimEnd().split("\n")){
     const [checksum,name]=line.split("  ");
+    checked.push(name);
     assert.equal(crypto.createHash("sha256").update(data(name)).digest("hex"),checksum,name);
   }
+  assert.deepEqual(checked.sort(),members.sort());
+  let links=0;
+  for(const doc of ["docs/excel.md","docs/agent.md","docs/compatibility.md","docs/analysis.md","docs/forecasting.md"]){
+    const content=data(doc).toString();
+    assert(!content.includes("<!-- source checkout -->"));
+    for(const match of content.matchAll(/\]\(([^)]*)\)/g)){
+      if(/https?:\/\//.test(match[1]))continue;
+      const [name,fragment]=match[1].split("#");
+      const target=name?path.posix.join(path.posix.dirname(doc),name):doc;
+      assert(members.includes(target),doc+" links to "+target);
+      if(fragment){
+        const headings=[...data(target).toString().matchAll(/^#+ (.*)$/gm)]
+          .map(m=>m[1].toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu,"").replaceAll(" ","-"));
+        assert(headings.includes(fragment),target+" has no heading "+fragment);
+      }
+      links++;
+    }
+  }
+  console.log("Checked",links,"local guide links.");
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"Khartoum offline "));
   const b=await chromium.launch({executablePath:process.env.CHROME});
   try{
@@ -34,6 +58,34 @@ const os=require("node:os"),crypto=require("node:crypto");
     await p.setInputFiles("#upload",{name:"Formula-lab.khartoum",mimeType:"application/json",buffer:data("examples/Formula-lab.khartoum")});
     await p.waitForFunction(()=>current().name==="Formula lab");
     assert.equal(await p.evaluate(()=>valueAt(5,26)),"29535");
+    const samples=members.filter(name=>/\.(xlsx|khartoum)$/i.test(name));
+    assert(samples.includes("examples/Matinee.xlsx")&&samples.includes("examples/Matinee.khartoum"));
+    assert(samples.includes("examples/Weekend.xlsx")&&samples.includes("examples/Playbill.khartoum"));
+    const digest=crypto.createHash("sha256").update(data("Khartoum.html")).digest("hex");
+    assert(samples.includes("examples/Compatibility.xlsx")&&samples.includes("examples/Compatibility.khartoum"));
+    let formulas=0;
+    for(const name of samples){
+      const summary=await p.evaluate(async({file,b64})=>{
+        const bytes=fromBase64(b64),excel=file.endsWith(".xlsx");
+        const next=excel?await openOfficeFile(file,bytes):JSON.parse(new TextDecoder().decode(bytes));
+        loadBook(next);
+        const report=importChecks.get(book);
+        let formulas=0,errors=0;
+        for(const tab of model.inputs)for(const raw of tab.values())if(raw.startsWith("="))formulas++;
+        for(const tab of model.results)for(const cell of tab.cells.values())if(cell.type===16)errors++;
+        return {tabs:book.sheets.length,formulas,errors,changes:report?.changes||0};
+      },{file:path.basename(name),b64:data(name).toString("base64")});
+      assert(summary.tabs>0,name);
+      assert.equal(summary.formulas>0,!name.endsWith("-values.xlsx"),name+" formula status");
+      assert.equal(summary.errors,0,name+" errors");
+      assert.equal(summary.changes,0,name+" changes after Excel import");
+      if(name.startsWith("examples/Compatibility.")){
+        assert.equal(await p.evaluate(()=>model.getCell(5,15,2).text),digest,"Scorecard refers to another release");
+        assert.equal(await p.evaluate(()=>valueAt(1,3)),"400");
+      }
+      formulas+=summary.formulas;
+    }
+    console.log("Opened",samples.length,"offline sample workbooks with",formulas,"live formulas.");
     await p.keyboard.press("Alt+2");
     await p.locator("#studio .sql-table").waitFor();
     assert(await p.locator("#studio .sql-table tbody tr").count()>0);

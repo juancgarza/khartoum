@@ -1,0 +1,85 @@
+namespace khartoum
+
+// A local definition is evaluated on its own tab. Keep the calling cell as
+// the dependency owner, even when a qualified name crosses worksheets.
+// A nested cell calculation changes active, so it sees its own worksheet.
+@derive(Copy)
+priv struct NameContext { owner: u64 = 0, tab: u64 = MAX_TABS, scope: u64 = 0 }
+
+priv fn name_tab(sheet: Sheet,label: str) -> u64 {
+    for i in 0..sheet.tabs.len() { if sheet.tabs[i]==label { return i } }
+    MAX_TABS
+}
+
+priv fn defined_on(sheet: Sheet,tab: u64,name: str,global: bool) -> Definition {
+    let found = Definition {}
+    for d in sheet.names {
+        if d.name!=name { continue }
+        if d.tab==tab { return d.clone() }
+        if global && d.tab==MAX_TABS { found = d.clone() }
+    }
+    found
+}
+
+priv fn definition_of(sheet: Sheet,text: str) -> Definition {
+    if sheet.names.is_empty() || text.len()>1200 { return Definition {} }
+    if !text.contains("!") { return defined_on(sheet,current_tab(sheet),text,true) }
+    let at: u64 = 0
+    let tab = name_tab(sheet,qualifier(text,mut at) ?? { return Definition {} })
+    if tab==MAX_TABS || at==0 || at==text.len() { return Definition {} }
+    defined_on(sheet,tab,text[at..],false)
+}
+
+priv fn named(s: Sheet,name: str) -> str {
+    definition_of(s,name).formula
+}
+
+// A LET name in the calling formula is not a parameter of a workbook
+// definition. Isolate this lookup while retaining the caller's cache.
+priv fn enter_definition(mut sheet: Sheet,tab: u64) -> NameContext {
+    let prior = sheet.name_context
+    prior.scope = sheet.scope
+    if tab<MAX_TABS { sheet.name_context = NameContext { owner:sheet.active,tab } }
+    sheet.scope = 0
+    prior
+}
+
+priv fn leave_definition(mut sheet: Sheet,prior: NameContext) {
+    sheet.name_context = prior
+    sheet.scope = prior.scope
+}
+
+priv fn defined_value(mut sheet: Sheet,d: Definition,depth: u64) -> Value fails { Fault } {
+    let prior = enter_definition(mut sheet,d.tab)
+    defer { leave_definition(mut sheet,prior) }
+    scalar(mut sheet,d.formula,depth+1)?
+}
+
+priv fn defined_operand(mut sheet: Sheet,d: Definition,depth: u64) -> Operand fails { Fault } {
+    let prior = enter_definition(mut sheet,d.tab)
+    defer { leave_definition(mut sheet,prior) }
+    operand(mut sheet,d.formula,depth+1)?
+}
+
+priv fn defined_region(mut sheet: Sheet,d: Definition,depth: u64) -> Region fails { Fault } {
+    let prior = enter_definition(mut sheet,d.tab)
+    defer { leave_definition(mut sheet,prior) }
+    resolve_region(mut sheet,d.formula,depth+1)?
+}
+
+priv fn defined_call(mut sheet: Sheet,d: Definition,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    if depth>128 { fail Fault {code:"#DEPTH!"} }
+    // Resolve arguments in the calling sheet before resolving the body.
+    let inputs: Vec<Operand> = []
+    for arg in args {
+        inputs.push(if arg.is_empty() { Operand { omitted:true } } else { operand(mut sheet,arg,depth)? })
+    }
+    let mark = sheet.bindings.len()
+    let prior = enter_definition(mut sheet,d.tab)
+    defer {
+        unbind(mut sheet,mark,prior.scope)
+        leave_definition(mut sheet,prior)
+    }
+    let slot = lambda_body(mut sheet,d.name,d.formula)?
+    apply_lambda(mut sheet,slot,inputs,depth)?
+}

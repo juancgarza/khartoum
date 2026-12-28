@@ -1,0 +1,93 @@
+namespace khartoum
+
+priv fn sample_records() -> Sheet fails { Fault } {
+    let s = Sheet.new()
+    let grid = ["Stable","Sales","Cost","Pine","40","36","pine","15","16","Hill","24","15","Hills","60","40"]
+    for i in 0..grid.len() { s.set("${column(i%3)}${6+i/3}",grid[i])? }
+    s
+}
+
+test "database formulas and Advanced Filter use the same conditions" {
+    let s = sample_records()?
+    s.set("F1","Calculated")?
+    s.set("F2","=B7>C7")?
+    assert filter_probe(mut s,"A6:C10\tF1:F2")?=="1011"
+    assert s.eval("=DSUM(A6:C10,\"Sales\",F1:F2)")=="124"
+    assert s.eval("=DCOUNT(A6:C10,,F1:F2)")=="3"
+    s.set("F2","=AND($$B7>AVERAGE($$B$$7:$$B$$10),EXACT(A7,\"Pine\"))")?
+    assert filter_probe(mut s,"A6:C10\tF1:F2")?=="1000"
+    assert s.eval("=DGET(A6:C10,2,F1:F2)")=="40"
+    s.set("G1","Stable")?
+    s.set("G2","Hi")?
+    s.set("G3","=\"=Pine\"")?
+    s.set("F2","=Sales>Cost")?
+    s.set("F3","=B7<20")?
+    assert filter_probe(mut s,"A6:C10\tF1:G3")?=="0111"
+    assert s.eval("=DSUM(A6:C10,\"Sales\",F1:G3)")=="99"
+    s.set("F1","Sales")?
+    s.set("G1","Sales")?
+    s.set("F2",">=24")?
+    s.set("G2","<60")?
+    assert filter_probe(mut s,"A6:C10\tF1:G2")?=="1010"
+    s.set("F1","Stable")?
+    s.set("F2","Hi")?
+    assert filter_probe(mut s,"A6:C10\tF1:F2")?=="0011"
+    s.set("F2","=\"=Hill\"")?
+    assert filter_probe(mut s,"A6:C10\tF1:F2")?=="0010"
+    s.set("F2","?in*")?
+    assert filter_probe(mut s,"A6:C10\tF1:F2")?=="1100"
+    s.set("F2","")?
+    assert filter_probe(mut s,"A6:C10\tF1:F2")?=="1111"
+}
+
+test "calculated criteria preserve quoted text, sheet names, functions and absolutes" {
+    let s = sample_records()?
+    s.set("F2","=AND(LOG10(B7)>1,EXACT(\"A2\",\"A2\"),B7<$$B$$10)")?
+    assert filter_probe(mut s,"A6:C10\tF1:F2")?=="1110"
+    s.set("F2","=COUNTIF($$A$$7:$$A$$10,A7)>1")?
+    assert s.eval("=DSUM(A6:C10,2,F1:F2)")=="55"
+    s.set("A9","Pine")?
+    assert s.eval("=DSUM(A6:C10,2,F1:F2)")=="79"
+    let raw = "T\tRun 2\nT\tOptions\n0\tSales\n16384\t10\n32768\t20\n49152\t25\n17179869184\tTest\n17179885568\t='Run 2'!A2>$$B$$1\n17179869185\t15\n"
+    let out = calculate_book("${raw}UA0\tA1:A4\tOptions!A1:A2\n",0.0)?
+    assert out.ends_with("\t2\t1\t1\t011\n")
+    let summary = calculate_book("${raw}1\t=DSUM(A1:A4,1,Options!A1:A2)\n",0.0)?
+    assert summary.contains("\n1\t1\t1\t1\t45\n")
+}
+
+test "database fields preserve error headings, typed criteria and missing return cells" {
+    let s = Sheet.from_tsv("Code\t=NA()\tNotes\t\tCode\t=NA()\na\t1\t\t\ta\t1\na\t2\tready\nb\t3\t\nb\t4\t")?
+    assert s.eval("=DGET(A1:C5,3,E1:E2)")=="ready"
+    assert s.eval("=DGET(A1:C5,TRUE,E1:F2)")=="a"
+    assert s.eval("=DGET(A1:C5,{1,2},E1:E2)")=="#VALUE!"
+    assert s.eval("=DSUM(A1:C5,2,E1:E2)")=="3"
+    s.set("E2","b")?
+    assert s.eval("=DGET(A1:C5,3,E1:E2)")=="#VALUE!"
+    s.set("C5","=\"\"")?
+    s.set("F1","Notes")?
+    s.set("F2","=\"\"")?
+    assert s.eval("=DGET(A1:C5,2,E1:F2)")=="4"
+    s.set("C5","=NA()")?
+    s.set("F2","=NA()")?
+    assert s.eval("=DGET(A1:C5,2,E1:F2)")=="4"
+    s.set("E1","")?
+    s.set("E2","TRUE")?
+    assert s.eval("=DCOUNT(A1:C5,,E1:E2)")=="4"
+}
+
+test "database prefix patterns, exact wildcards and unknown criteria headings" {
+    let s = sample_records()?
+    s.set("F1","Stable")?
+    s.set("F2","?in")?
+    assert s.eval("=DSUM(A6:C10,2,F1:F2)")=="55"
+    assert filter_probe(mut s,"A6:C10\tF1:F2")?=="1100"
+    s.set("F2","=\"=?in\"")?
+    assert s.eval("=DSUM(A6:C10,2,F1:F2)")=="0"
+    s.set("F1","Unlisted")?
+    s.set("F2","Pine")?
+    assert s.eval("=DPRODUCT(A6:C10,2,F1:F2)")=="0"
+    assert s.eval("=DGET(A6:C10,2,F1:F2)")=="#VALUE!"
+    assert (try filter_probe(mut s,"A6:C10\tF1:F2")) is .Err(_)
+    s.set("F3","=Sales>30")?
+    assert s.eval("=DPRODUCT(A6:C10,2,F1:F3)")=="2400"
+}

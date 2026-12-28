@@ -166,7 +166,7 @@ function dataStudio(section="sql",options={}){
 
 function initStudio(){
   $("followLink").onclick=toggleFollow;
-  $("refreshLink").onclick=()=>refreshLinks();
+  $("refreshLink").onclick=()=>refreshLinks(false,[current()]);
   if(vaultOrigin&&["#sql","#objects","#redis"].includes(location.hash))
     dataStudio(location.hash.slice(1));
 }

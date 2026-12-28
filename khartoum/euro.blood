@@ -1,0 +1,48 @@
+namespace khartoum
+
+// Irrevocable legacy units per euro published by the European Central Bank.
+// Restrict the table to currencies in Microsoft's EUROCONVERT function list.
+// https://www.ecb.europa.eu/euro/intro/html/index.en.html
+// https://support.microsoft.com/en-us/excel/functions/euroconvert-function
+priv fn euro_rate(code: str) -> f64 fails { Fault } {
+    if code=="EUR" { return 1.0 }
+    if code=="ATS" { return 13.7603 }
+    if code=="BEF" || code=="LUF" { return 40.3399 }
+    if code=="DEM" { return 1.95583 }
+    if code=="ESP" { return 166.386 }
+    if code=="FIM" { return 5.94573 }
+    if code=="FRF" { return 6.55957 }
+    if code=="GRD" { return 340.75 }
+    if code=="IEP" { return 0.787564 }
+    if code=="ITL" { return 1936.27 }
+    if code=="NLG" { return 2.20371 }
+    if code=="PTE" { return 200.482 }
+    if code=="SIT" { return 239.64 }
+    fail Fault { code: "#VALUE!" }
+}
+
+priv fn euro_convert(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,3,5)?
+    let input = as_number(scalar(mut sheet,args[0],depth)?)?
+    let source = case_key(text_at(mut sheet,args,1,depth)?)
+    let target = case_key(text_at(mut sheet,args,2,depth)?)
+    let from = euro_rate(source)?
+    let to = euro_rate(target)?
+    let full = option_at(mut sheet,args,3,false,depth)?
+    let euro = input/from
+    if args.len()>4 && !args[4].is_empty() {
+        let digits = as_number(scalar(mut sheet,args[4],depth)?)?
+        if digits<3.0 || digits!=std.f64.trunc(digits) { fail Fault { code: "#VALUE!" } }
+        if source!="EUR" && digits<=15.0 {
+            let scale = std.f64.pow(10.0,digits)
+            if std.f64.abs(euro)*scale<9007199254740992.0 {
+                euro = std.f64.round(euro*scale)/scale
+            }
+        }
+    }
+    if source==target { return number(input) }
+    let result = euro*to
+    if full || std.f64.abs(result)>90071992547409.0 { return checked_number(result)? }
+    let precision = if matches(" BEF LUF ESP ITL PTE GRD ",target) { 1.0 } else { 100.0 }
+    checked_number(std.f64.round(result*precision)/precision)?
+}

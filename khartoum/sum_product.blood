@@ -1,0 +1,125 @@
+namespace khartoum
+
+// Classic (non-CSE) formulas intersect value-returning IFERROR / IFNA
+// arguments. A direct reference or elementwise product is an array.
+priv fn product_value_call(text: str) -> bool {
+    if !text.ends_with(")") { return false }
+    let at: u64=0
+    let name=word(text,mut at)
+    if !matches(" IFERROR IFNA TRANSPOSE ",name) || !take(text,mut at,40) { return false }
+    let _=arguments(text,mut at) ?? { return false }
+    at==text.len()
+}
+
+// Use the union of occupied offsets: an error in a cell whose partner is
+// blank must still propagate. Only direct ranges have empty gaps.
+priv fn product_visit(mut sheet: Sheet,inputs: Vec<Operand>,limit: u64) -> RangeVisit fails { Fault } {
+    if sparse_preferred(sheet,limit) {
+        let direct=true
+        for src in inputs {
+            if !src.range || src.value.matrix>0 { direct=false
+                break }
+        }
+        if direct {
+            let offsets: Vec<u64>=[]
+            for src in inputs { visit_region(mut sheet,src.area,mut offsets)? }
+            return ordered_visit(move offsets)?
+        }
+    }
+    if limit>TAB_ROWS { fail Fault {code:"#SIZE!"} }
+    RangeVisit {count:limit}
+}
+
+// The product of two arithmetic progressions is quadratic. Sum from the
+// midpoint to avoid large cancelling terms for oppositely directed inputs.
+// Any other factors are constant across the compressed suffix.
+priv fn product_tail(mut sheet: Sheet,inputs: Vec<Operand>,i: u64,n: f64,depth: u64) -> f64 fails { Fault } {
+    let level: f64=1.0
+    let slope: f64=0.0
+    let squared: f64=0.0
+    for src in inputs {
+        let v=fetch(mut sheet,src,i,depth)?
+        let step=product_stride(sheet,src)
+        let mid=if v.numeric { v.number+step*((n-1.0)/2.0) } else { 0.0 }
+        squared=squared*mid+slope*step
+        slope=slope*mid+level*step
+        level*=mid
+    }
+    (level+squared*((n-1.0)*(n+1.0)/12.0))*n
+}
+
+priv fn sum_product(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let inputs: Vec<Operand>=[]
+    let limit: u64=0
+    let series: u64=0
+    for arg in args {
+        if arg.is_empty() { fail Fault {code:"#VALUE!"} }
+        if arg.starts_with("(") && arg.ends_with(")") && grouped_references(arg)?.len()>1 { fail Fault {code:"#VALUE!"} }
+        let src=if sheet.implicit && product_value_call(arg) { value_operand(mut sheet,arg,depth)? }
+            else { lookup_source(mut sheet,arg,depth)? }
+        check_scan(src)?
+        if !inputs.is_empty() && (inputs[0].area.width()!=src.area.width() || inputs[0].area.height()!=src.area.height()) {
+            fail Fault {code:"#VALUE!"}
+        }
+        if product_stride(sheet,src)!=0.0 { series+=1 }
+        let rows=if src.value.matrix>0 && sheet.arrays[src.value.matrix-1].sequence { 1 } else { physical_rows(sheet,src) }
+        limit=std.num.max(limit,rows*src.area.width())
+        inputs.push(src)
+    }
+    let size=inputs[0].area.size()
+    let width=inputs[0].area.width()
+    if series>2 { limit=size }
+    let visit=product_visit(mut sheet,inputs,limit)?
+    let total: f64=0.0
+    for slot in 0..visit.count {
+        let i=visit_offset(visit,slot)
+        let copies=if visit.offsets.is_empty() && i+width>=limit { (size-limit)/width+1 } else { 1 }
+        if series>0 && copies>1 {
+            total+=product_tail(mut sheet,inputs,i,copies.to_f64(),depth)?
+            continue
+        }
+        let product: f64=1.0
+        for src in inputs {
+            let v=fetch(mut sheet,src,i,depth)?
+            // Excel for Windows 16.0.20527 ignores text, even in a
+            // one-cell product, but rejects an individual blank reference.
+            if size==1 && src.range && blank(v) { fail Fault {code:"#VALUE!"} }
+            if !v.numeric { product=0.0 }
+            else { product*=v.number }
+        }
+        total+=product*copies.to_f64()
+    }
+    checked_number(total)?
+}
+
+test "SUMPRODUCT handles blanks, scalar text, omitted arguments and separate areas" {
+    let s=Sheet.from_tsv("2\t3\n4\t5")?
+    assert s.eval(r#"=SUMPRODUCT("3")"#)=="0"
+    assert s.eval("=SUMPRODUCT(C1,A1)")=="#VALUE!"
+    assert s.eval("=SUMPRODUCT(C1:C2,A1:A2)")=="0"
+    assert s.eval("=SUMPRODUCT(A1:A2,)")=="#VALUE!"
+    assert s.eval("=SUMPRODUCT((A1,B1))")=="#VALUE!"
+    assert s.eval("=SUMPRODUCT((A1:A2)*(B1:B2))")=="26"
+    assert s.eval("=SUMPRODUCT(A1:B1,TRANSPOSE(A1:A2))")=="16"
+    let result=calculate_book("T\tDays\n0\t2\n16384\t4\n1\t3\nZX2\t0\t0\n2\t=SUMPRODUCT(A1:B1,TRANSPOSE(A1:A2))\nZX3\t0\t0\n3\t=SUMPRODUCT(IFERROR(A1:A2,0))\n4\t=SUMPRODUCT(IFERROR(A1:A2,0))",0.0)?
+    assert result.contains("2\t16\t1\t1\t#VALUE!\n")
+    assert result.contains("3\t1\t1\t1\t2\n")
+    assert result.contains("4\t1\t1\t1\t6\n")
+}
+
+test "SUMPRODUCT sums weighted series, sparse pairs, changing precedents and unmatched errors" {
+    let s=Sheet.from_tsv("10\t3\n5\t4")?
+    assert s.eval("=SUMPRODUCT(A:A,ROW(B:B))")=="20"
+    assert s.eval("=SUMPRODUCT(A:A+1,ROW(B:B))")=="549756338196"
+    assert s.eval("=SUMPRODUCT(ROW(A:A),ROW(B:B))=SUMSQ(ROW(A:A))")=="TRUE"
+    assert s.eval("=SUMPRODUCT(SEQUENCE(300001,1,-150000),SEQUENCE(300001,1,150000,-1))")=="-2250022500050000"
+    assert s.allocated<128
+    s.set("C1","=SUMPRODUCT(A:A,B:B)")?
+    assert s.get("C1")?=="50"
+    s.set("A1048576","8")?
+    s.set("B1048576","7")?
+    assert s.get("C1")?=="106"
+    assert s.eval("=SUMPRODUCT(A:B,A:B)")=="263"
+    s.set("B300000","=1/0")?
+    assert s.get("C1")?=="#DIV/0!"
+}

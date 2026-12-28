@@ -2,6 +2,7 @@ const fs=require('node:fs');
 require('./harness.cjs')('Chart creation, layout, export and editing',async({p,assert,run,press,go,menu,exportFile,openFile})=>{
   await run(()=>{
     const data=[['Month','Budget','Actual'],['Jan','40','42'],['Feb','53','55'],['Mar','36','-8'],['Apr','72','65']];
+    for(const [y,row] of data.entries())row.push(y?'37':'Closing');
     loadBook({name:'Charts',index:0,sheets:[sheet("Barn's costs",data)]});
   });
   await go('A1:C5');await menu('Insert','Chart…');
@@ -50,6 +51,9 @@ require('./harness.cjs')('Chart creation, layout, export and editing',async({p,a
   const result=await run(()=>plotKinds.map(([kind])=>{
     const p={...current().plots[0],kind,labels:true};
     if(kind==='scatter')p.category=false;
+    if(kind==='stock')p.r=3;
+    if(['waterfall','histogram','pareto','funnel'].includes(kind))p.r=1;
+    validatePlot(p);
     const svg=plotSVG(p,plotData(current(),p));
     return [kind,svg.outerHTML.includes('NaN')||svg.outerHTML.includes('Infinity'),svg.querySelectorAll('title').length];
   }));

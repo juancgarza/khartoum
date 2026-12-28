@@ -1,0 +1,102 @@
+namespace khartoum
+
+// A filled-down LARGE/SMALL or RANK often changes only the rank or lookup
+// value. Keep a bounded sorted vector for the duration of one workbook pass.
+// A separate sample flag preserves the different scalar coercion rules of
+// sample_numbers and reduce_stats. No matrix or spill handles cross cells.
+priv struct SortedSample {
+    tab: u64, input: str, sample: bool, trace: bool,
+    values: Vec<f64>, reads: Vec<Dependency> = [],
+}
+priv struct OrderScan {
+    start: u64 = 0, slot: u64 = 0, save: bool = false, sample: bool = false,
+}
+
+// Recognise only expressions whose meaning is independent of the calling
+// cell. Explicit A1 references already include any fill offsets. In
+// particular ROW() and ROW(range) do not have the same dependency rules.
+priv fn fixed_sample(s: Sheet,text: str) -> bool {
+    let pos: u64=0
+    let range=false
+    while pos<text.len() {
+        let c=text.byte(pos)
+        if c==34 {
+            pos+=1
+            if (try parse_string(text,mut pos)).is_err() { return false }
+            continue
+        }
+        if c==32 || c==9 || c==40 || c==41 || c==44 || c==42 || c==43 || c==45 ||
+            c==47 || c==60 || c==61 || c==62 || c==38 || c==94 || c==37 {
+            pos+=1
+            continue
+        }
+        let start=pos
+        let prefix=qualifier(text,mut pos) ?? { return false }
+        let name=word(text,mut pos)
+        if name.is_empty() { return false }
+        if pos<text.len() && text.byte(pos)==40 {
+            if !prefix.is_empty() || !named(s,name).is_empty() ||
+                !matches(" IF ROW COLUMN ISNUMBER ISBLANK ISTEXT ABS ",name) { return false }
+            pos+=1
+            skip(text,mut pos)
+            if pos>=text.len() || text.byte(pos)==41 || text.byte(pos)==44 { return false }
+            continue
+        }
+        if pos<text.len() && text.byte(pos)==58 {
+            pos+=1
+            let _=word(text,mut pos)
+            range=true
+        } else if prefix.is_empty() && (name=="TRUE" || name=="FALSE" ||
+            (digit(c) && (try std.num.parse_f64(name)).is_ok())) { continue }
+        let part=text[start..pos]
+        if (try tab_region(s,part)).is_err() || !named(s,case_key(part)).is_empty() { return false }
+    }
+    range
+}
+
+priv fn begin_order(mut s: Sheet,input: str,sample: bool) -> OrderScan {
+    if s.tabs.is_empty() || s.trial || s.iteration.limit!=0 || s.audit.graph || s.audit.detail ||
+        s.scope!=0 || s.implicit || !s.chain.suspended.is_empty() || input.len()>4096 ||
+        !input.contains(":") || input.contains("[") || input.contains("@") { return OrderScan {} }
+    let tab=current_tab(s)
+    for i in 0..s.criteria.sorted.len() {
+        if s.criteria.sorted[i].tab!=tab || s.criteria.sorted[i].sample!=sample ||
+            s.criteria.sorted[i].trace!=s.trace || s.criteria.sorted[i].input!=input { continue }
+        // Only replay this formula's direct reads. Another cell evaluated
+        // during the scan owns its own edges, including any skipped branches.
+        for j in 0..s.criteria.sorted[i].reads.len() {
+            let edge=s.criteria.sorted[i].reads[j]
+            watch(mut s,edge.first,edge.last)
+        }
+        return OrderScan {slot:i+1}
+    }
+    if s.criteria.sorted.len()>=32 || s.criteria.positions>=500000 || !fixed_sample(s,input) { return OrderScan {} }
+    OrderScan {start:s.edges.len(),save:true,sample}
+}
+
+priv fn save_order(mut s: Sheet,scan: OrderScan,input: str,values: Vec<f64>) {
+    if !scan.save || !s.chain.suspended.is_empty() || s.criteria.sorted.len()>=32 ||
+        s.criteria.positions+values.len()>500000 || s.edges.len()<scan.start { return }
+    let reads: Vec<Dependency>=[]
+    if s.trace && (!s.needs_full || s.observe) {
+        for i in scan.start..s.edges.len() {
+            if s.edges[i].owner!=s.active { continue }
+            if reads.len()>=64 { return }
+            reads.push(s.edges[i])
+        }
+    }
+    s.criteria.positions+=std.num.max(values.len(),1)
+    s.criteria.sorted.push(SortedSample {tab:current_tab(s),input:input.clone(),sample:scan.sample,trace:s.trace,values:values.clone(),reads})
+}
+
+// Fetching the request can itself evaluate a cell. Finish that work first,
+// then borrow the sort in place, so a hit does not copy a large column.
+priv fn selected_order(s: Sheet,slot: u64,op: str,values: Vec<f64>,k: Value) -> Value fails { Fault } {
+    if slot==0 { return order_value(op,values,k)? }
+    order_value(op,s.criteria.sorted[slot-1].values,k)?
+}
+
+priv fn selected_rank(s: Sheet,slot: u64,op: str,values: Vec<f64>,means: Vec<f64>,args: Vec<Value>,rules: DateInput) -> Value fails { Fault } {
+    if slot==0 { return order_request(op,values,means,args,rules)? }
+    order_request(op,s.criteria.sorted[slot-1].values,means,args,rules)?
+}

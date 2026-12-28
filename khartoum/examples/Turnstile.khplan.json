@@ -1,0 +1,73 @@
+{
+  "format": "khartoum.proposal/v1",
+  "workbook": "Turnstile",
+  "edits": [
+    {
+      "address": "Box!D12",
+      "from": 14,
+      "to": 18
+    },
+    {
+      "address": "Box!D15",
+      "from": 22,
+      "to": 18
+    }
+  ],
+  "watch": [
+    {
+      "address": "Box!D5",
+      "from": {
+        "type": "number",
+        "value": 4459
+      },
+      "to": {
+        "type": "number",
+        "value": 4459
+      }
+    },
+    {
+      "address": "Box!F5",
+      "from": {
+        "type": "number",
+        "value": 0
+      },
+      "to": {
+        "type": "number",
+        "value": 0
+      }
+    },
+    {
+      "address": "Box!H5",
+      "from": {
+        "type": "number",
+        "value": 192
+      },
+      "to": {
+        "type": "number",
+        "value": 0
+      }
+    },
+    {
+      "address": "Box!H12",
+      "from": {
+        "type": "number",
+        "value": -96
+      },
+      "to": {
+        "type": "number",
+        "value": 0
+      }
+    },
+    {
+      "address": "Box!H15",
+      "from": {
+        "type": "number",
+        "value": 96
+      },
+      "to": {
+        "type": "number",
+        "value": 0
+      }
+    }
+  ]
+}

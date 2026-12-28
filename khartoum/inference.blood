@@ -2,87 +2,77 @@ namespace khartoum
 
 priv const TEST_OPS: str = " T.TEST TTEST CHISQ.TEST CHITEST F.TEST FTEST Z.TEST ZTEST PROB "
 
-priv fn test_stats(mut sheet: Sheet,src: Operand,depth: u64) -> Stats fails { Fault } {
-    let stats = Stats {}
-    for i in 0..src.area.size() {
-        let v = fetch(mut sheet,src,i,depth)?
-        if v.numeric { include_number(mut stats,v.number) }
-    }
-    stats
-}
-
 priv fn sample_var(stats: Stats) -> f64 fails { Fault } {
     if stats.n<2 { fail Fault { code: "#DIV/0!" } }
     stats.variance_sum/(stats.n-1).to_f64()
 }
 
-priv fn test_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
-    let student = op=="T.TEST" || op=="TTEST"
-    count_args(args,if student { 4 } else if op=="PROB" { 3 } else { 2 },
-        if student || op=="PROB" { 4 } else if op.starts_with("Z") { 3 } else { 2 })?
-    let first = operand(mut sheet,args[0],depth)?
-    if op.starts_with("Z") {
-        let x = optional_number(mut sheet,args,1,0.0,depth)?
-        let s = test_stats(mut sheet,first,depth)?
-        if s.n==0 { fail Fault { code: "#N/A" } }
-        let sigma = if args.len()==3 { optional_number(mut sheet,args,2,0.0,depth)? }
-            else { std.f64.sqrt(sample_var(s)?) }
-        if sigma<=0.0 { fail Fault { code: "#DIV/0!" } }
-        return normal_cdf((x-s.mean)*std.f64.sqrt(s.n.to_f64())/sigma)?
+priv struct TestSamples {
+    x: Stats = Stats {},
+    y: Stats = Stats {},
+    differences: Stats = Stats {},
+    same_size: bool = false,
+}
+
+priv fn test_samples(mut sheet: Sheet,first: Operand,second: Operand,one: bool,depth: u64) -> TestSamples fails { Fault } {
+    let left=scan_size(sheet,first)
+    let right=if one { 0 } else { scan_size(sheet,second) }
+    let same=first.area.size()==second.area.size()
+    let samples=TestSamples {same_size:same}
+    for i in 0..std.num.max(left,right) {
+        let a=if i<left { fetch(mut sheet,first,i,depth)? } else { Value {} }
+        let b=if i<right { fetch(mut sheet,second,i,depth)? } else { Value {} }
+        if a.numeric { include_number(mut samples.x,a.number) }
+        if b.numeric { include_number(mut samples.y,b.number) }
+        if same && a.numeric && b.numeric { include_number(mut samples.differences,a.number-b.number) }
     }
-    let second = operand(mut sheet,args[1],depth)?
-    let n = first.area.size()
-    if op=="PROB" {
-        if n!=second.area.size() { fail Fault { code: "#N/A" } }
-        let left = optional_number(mut sheet,args,2,0.0,depth)?
-        let right = optional_number(mut sheet,args,3,left,depth)?
-        let total = 0.0
-        let selected = 0.0
-        for i in 0..n {
-            let xi = fetch(mut sheet,first,i,depth)?
-            let pi = fetch(mut sheet,second,i,depth)?
-            if !xi.numeric || !pi.numeric || pi.number<=0.0 || pi.number>1.0 { fail Fault { code: "#NUM!" } }
-            if xi.number>=left && xi.number<=right { selected += pi.number }
-            total += pi.number
-        }
-        if std.f64.abs(total-1.0)>1e-10 { fail Fault { code: "#NUM!" } }
-        return selected
+    samples
+}
+
+// The shape of the observations sets the degrees of freedom. Excel
+// pairs the two ranges by position even if only their cell counts agree.
+priv fn chi_test(mut sheet: Sheet,first: Operand,second: Operand,depth: u64) -> f64 fails { Fault } {
+    let w=first.area.width()
+    let h=first.area.height()
+    let n=w*h
+    if n!=second.area.size() || n<=1 { fail Fault { code:"#N/A" } }
+    let df=if w==1 || h==1 { n-1 } else { (w-1)*(h-1) }
+    let chi=0.0
+    let any=false
+    for i in 0..std.num.max(scan_size(sheet,first),scan_size(sheet,second)) {
+        let observed=fetch(mut sheet,first,i,depth)?
+        let expected=fetch(mut sheet,second,i,depth)?
+        if observed.numeric || expected.numeric { any=true }
+        if !observed.numeric || !expected.numeric { continue }
+        if expected.number==0.0 { fail Fault {code:"#DIV/0!"} }
+        let delta=observed.number-expected.number
+        chi+=delta*delta/expected.number
     }
-    if op.starts_with("CHI") {
-        let w = first.area.width()
-        let h = first.area.height()
-        if w!=second.area.width() || h!=second.area.height() || n<=1 { fail Fault { code: "#N/A" } }
-        let df = if w==1 || h==1 { n-1 } else { (w-1)*(h-1) }
-        let chi = 0.0
-        for i in 0..n {
-            let observed = fetch(mut sheet,first,i,depth)?
-            let expected = fetch(mut sheet,second,i,depth)?
-            if !observed.numeric || !expected.numeric { continue }
-            if expected.number==0.0 { fail Fault { code: "#DIV/0!" } }
-            if expected.number<0.0 { fail Fault { code: "#NUM!" } }
-            let delta = observed.number-expected.number
-            chi += delta*delta/expected.number
-        }
-        return gamma_ratio(df.to_f64()/2.0,chi/2.0,true)?
-    }
-    let tails = int_at(mut sheet,args,2,2,depth)?
-    let kind = int_at(mut sheet,args,3,2,depth)?
-    if tails<1 || tails>2 || kind<1 || kind>3 { fail Fault { code: "#NUM!" } }
+    if !any { fail Fault {code:"#DIV/0!"} }
+    gamma_ratio(df.to_f64()/2.0,chi/2.0,true)?
+}
+
+priv fn z_test(s: Stats,args: Vec<Value>,rules: DateInput) -> f64 fails { Fault } {
+    let x=number_in(args[0],rules)?
+    if s.n==0 { fail Fault {code:"#N/A"} }
+    if s.n==1 { fail Fault {code:"#DIV/0!"} }
+    let sigma=if args.len()==2 { number_in(args[1],rules)? } else { std.f64.sqrt(sample_var(s)?) }
+    if sigma<=0.0 { fail Fault {code:if args.len()==2 { "#NUM!" } else { "#DIV/0!" }} }
+    normal_cdf((x-s.mean)*std.f64.sqrt(s.n.to_f64())/sigma)?
+}
+
+priv fn variance_test(data: TestSamples,student: bool,tails: i64,kind: i64) -> f64 fails { Fault } {
+    if tails<1 || tails>2 || kind<1 || kind>3 { fail Fault {code:"#NUM!"} }
     if kind==1 {
-        if n!=second.area.size() { fail Fault { code: "#N/A" } }
-        let paired = Stats {}
-        for i in 0..n {
-            let a = fetch(mut sheet,first,i,depth)?
-            let b = fetch(mut sheet,second,i,depth)?
-            if a.numeric && b.numeric { include_number(mut paired,a.number-b.number) }
-        }
-        let variance = sample_var(paired)?
-        if variance<=0.0 { fail Fault { code: "#DIV/0!" } }
-        let t = std.f64.abs(paired.mean)*std.f64.sqrt(paired.n.to_f64()/variance)
+        if !data.same_size { fail Fault {code:"#N/A"} }
+        let paired=data.differences
+        let variance=sample_var(paired)?
+        if variance<=0.0 { fail Fault {code:"#DIV/0!"} }
+        let t=std.f64.abs(paired.mean)*std.f64.sqrt(paired.n.to_f64()/variance)
         return tails.to_f64()*student_tail(t,(paired.n-1).to_f64())?
     }
-    let x = test_stats(mut sheet,first,depth)?
-    let y = test_stats(mut sheet,second,depth)?
+    let x=data.x
+    let y=data.y
     let v1 = sample_var(x)?
     let v2 = sample_var(y)?
     let nx = x.n.to_f64()
@@ -103,6 +93,120 @@ priv fn test_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64
     }
     if variance<=0.0 { fail Fault { code: "#DIV/0!" } }
     tails.to_f64()*student_tail(std.f64.abs(x.mean-y.mean)/std.f64.sqrt(variance),df)?
+}
+
+// Build a sorted probability table once. Bounds can then be scalars,
+// rows, columns or a grid, with no repeated scan of the observations.
+priv struct ProbabilityMass { x: f64, probability: f64 }
+
+priv fn probability_masses(mut sheet: Sheet,first: Operand,second: Operand,depth: u64) -> Vec<ProbabilityMass> fails { Fault } {
+    if first.area.size()!=second.area.size() { fail Fault {code:"#N/A"} }
+    let total=0.0
+    let masses: Vec<ProbabilityMass>=[]
+    let n=std.num.max(scan_size(sheet,first),scan_size(sheet,second))
+    for i in 0..n {
+        let x=fetch(mut sheet,first,i,depth)?
+        let p=fetch(mut sheet,second,i,depth)?
+        if !x.numeric || !p.numeric { continue }
+        if p.number<=0.0 || p.number>1.0 { fail Fault {code:"#NUM!"} }
+        total+=p.number
+        masses.push(ProbabilityMass {x:x.number,probability:p.number})
+    }
+    if masses.is_empty() { fail Fault {code:"#DIV/0!"} }
+    if std.f64.abs(total-1.0)>1e-10 { fail Fault {code:"#NUM!"} }
+    masses.sort_by { a,b => if a.x<b.x { std.Ordering.Less } else if a.x>b.x { std.Ordering.Greater } else { std.Ordering.Equal } }
+    masses
+}
+
+priv fn mass_limit(data: Vec<ProbabilityMass>,x: f64,after: bool) -> u64 {
+    let low: u64=0
+    let high=data.len()
+    while low<high {
+        let mid=low+(high-low)/2
+        if data[mid].x<x || (after && data[mid].x==x) { low=mid+1 } else { high=mid }
+    }
+    low
+}
+
+// Pairwise range sums avoid subtracting nearly equal cumulative
+// probabilities when the requested interval contains only a tiny mass.
+priv fn mass_sums(data: Vec<ProbabilityMass>) -> Vec<f64> {
+    let tree: Vec<f64>=[]
+    for _ in 0..data.len() { tree.push(0.0) }
+    for point in data { tree.push(point.probability) }
+    let i=data.len()
+    while i>1 {
+        i-=1
+        tree[i]=tree[2*i]+tree[2*i+1]
+    }
+    tree
+}
+
+priv fn probability_range(data: Vec<ProbabilityMass>,tree: Vec<f64>,args: Vec<Value>,rules: DateInput) -> f64 fails { Fault } {
+    let left=number_in(args[0],rules)?
+    let right=optional_numeric(args,1,left,rules)?
+    let low=data.len()+mass_limit(data,left,false)
+    let high=data.len()+mass_limit(data,right,true)
+    let sum=0.0
+    while low<high {
+        if low%2==1 { sum+=tree[low]
+            low+=1 }
+        if high%2==1 { high-=1
+            sum+=tree[high] }
+        low/=2
+        high/=2
+    }
+    sum
+}
+
+priv fn test_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let student = op=="T.TEST" || op=="TTEST"
+    let z=op.starts_with("Z")
+    let prob=op=="PROB"
+    count_args(args,if student { 4 } else if prob { 3 } else { 2 },
+        if student || prob { 4 } else if z { 3 } else { 2 })?
+    if args[0].is_empty() || (!z && args[1].is_empty()) { fail Fault {code:"#VALUE!"} }
+    let first=operand(mut sheet,args[0],depth)?
+    let second=if z { Operand {} } else { operand(mut sheet,args[1],depth)? }
+    if op.starts_with("CHI") { return checked_number(chi_test(mut sheet,first,second,depth)?)? }
+    if !z && first.area.size()==1 && second.area.size()==1 &&
+        blank(item(mut sheet,first,0,depth)) && blank(item(mut sheet,second,0,depth)) { fail Fault {code:"#VALUE!"} }
+    let inputs=Inputs {}
+    let start: u64=if z { 1 } else { 2 }
+    for j in start..args.len() {
+        if prob && j==3 && args[j].is_empty() { break }
+        add_input(mut inputs,element_operand(mut sheet,args[j],depth)?)
+    }
+    // An invalid implicit intersection in a scalar bound wins over a
+    // domain error in the distribution. Evaluate it only once.
+    let n=element_count(sheet,inputs)?
+    let single=inputs.width*inputs.height==1
+    let point: Vec<Value>=[]
+    if single { point=input_values(mut sheet,inputs,0,depth)? }
+    let samples=TestSamples {}
+    let masses: Vec<ProbabilityMass>=[]
+    let sums: Vec<f64>=[]
+    if prob {
+        masses=probability_masses(mut sheet,first,second,depth)?
+        sums=mass_sums(masses)
+    } else { samples=test_samples(mut sheet,first,second,z,depth)? }
+    let output: Vec<Value>=[]
+    let rules=date_input(sheet)
+    for i in 0..n {
+        let value=try {
+            let points=if single { point.clone() } else { input_values(mut sheet,inputs,i,depth)? }
+            let answer=if prob { probability_range(masses,sums,points,rules)? }
+                else if z { z_test(samples.x,points,rules)? }
+                else { variance_test(samples,student,optional_int(points,0,2,rules)?,optional_int(points,1,2,rules)?)? }
+            checked_number(answer)?
+        } catch { Fault {code} => {
+            if single { fail Fault {code} }
+            Value {error:code}
+        } }
+        if single { return value }
+        output.push(move value)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,output)?
 }
 
 test "beta, discrete laws and hypothesis tests have stable tails" {

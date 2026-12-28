@@ -1,0 +1,42 @@
+namespace khartoum
+
+test "qualified names resolve on the owning tab with arguments from the caller and local precedence" {
+    let rows = "T\tMain\nT\tO'Neil, east\nT\tRaw\nN1024\tCost\t3\nN1\tCost\tA1+2\nN1\tData\tA1:A2\nN1\tRate\tLAMBDA(n,n*Cost)\n0\t4\n17179869184\t=Raw!A1\n17179885568\t13\n34359738368\t=2*5\n"
+    rows.push("1\t='O''Neil, east'!Cost+Cost\n2\t=SUM('O''Neil, east'!Data)\n3\t='O''Neil, east'!Rate(A1)\n")
+    rows.push("4\t=INDIRECT(\"'O''Neil, east'!CostX\")\n5\t=SUM(INDIRECT(\"'O''Neil, east'!Data\"))\n")
+    rows.push("6\t=INDEX('O''Neil, east'!Data,2)\n7\t=LET(Cost,100,'O''Neil, east'!Cost+Cost)\n8\t=Main!Data\n")
+    rows.push("17179869185\t=Cost+1\n17179869186\t=SUM(Data)\n")
+    let r = calculate_book(rows,0.0)?
+    assert r.contains("1\t1\t1\t1\t15\n")
+    assert r.contains("2\t1\t1\t1\t23\n")
+    assert r.contains("3\t1\t1\t1\t48\n")
+    assert r.contains("4\t16\t1\t1\t#REF!\n")
+    assert r.contains("5\t1\t1\t1\t23\n")
+    assert r.contains("6\t1\t1\t1\t13\n")
+    assert r.contains("7\t1\t1\t1\t112\n")
+    assert r.contains("8\t16\t1\t1\t#NAME?\n")
+    assert r.contains("17179869185\t1\t1\t1\t13\n")
+    assert r.contains("17179869186\t1\t1\t1\t23\n")
+}
+
+test "defined formulas isolate caller locals and track dependencies across tabs" {
+    let rows = "T\tMain\nT\tRaw\nP\t1\nN1024\tFactor\t3\nN1024\tApplyIt\tLAMBDA(n,n*Factor)\nN1\tQty\tA1:A2\nN1\tTotal\tSUM(Qty)\nN1\tCharge\tLAMBDA(x,Total+x)\n"
+    rows.push("0\t=LET(Factor,5,ApplyIt(Factor))\n1\t=Raw!Charge(A1)\n2\t=SUM(Raw!Qty)+Raw!Total\n3\t=LET(échelle,2,échelle+1)\n")
+    rows.push("17179869184\t8\n17179885568\t4")
+    let r = calculate_book(rows,0.0)?
+    assert r.contains("0\t1\t1\t1\t15\n")
+    assert r.contains("1\t1\t1\t1\t27\n")
+    assert r.contains("2\t1\t1\t1\t24\n")
+    assert r.contains("3\t1\t1\t1\t3\n")
+    assert r.contains("1\t20\t17179869184\t17179885568\t\n")
+}
+
+test "ordinary function calls survive colliding workbook and scalar names" {
+    let s=Sheet.new()
+    assert s.eval("=LET(SQRT,4,SQRT(SQRT))")=="2"
+    assert s.eval("=LET(SUM,4,SUM(SUM,3))")=="7"
+    let raw="T\tPlan\nN1024\tSUM\tLAMBDA(x,x+10)\n0\t=SUM(1,2)\n1\t=LET(amount,4,SUM(amount,7))\n"
+    let r=calculate_book(raw,0.0)?
+    assert r.contains("0\t1\t1\t1\t3\n")
+    assert r.contains("1\t1\t1\t1\t11\n")
+}

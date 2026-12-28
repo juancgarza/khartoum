@@ -1,0 +1,64 @@
+.office-test{width:min(764px,96vw)}
+.office-test form{display:flex;flex-direction:column;max-height:calc(92dvh - 42px)}
+.office-test section,.office-test .office-view{min-height:0}
+.office-test .office-view{display:grid;grid-auto-rows:max-content;grid-template-columns:minmax(0,1fr);gap:12px;overflow:auto;padding:1px 6px 1px 1px}
+.office-test section>.row{flex:none}
+.office-test .office-title{font:13px var(--mono);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.office-test [aria-pressed]{font-size:13px;white-space:nowrap}
+.office-test [aria-pressed=true]{background:var(--accent);color:var(--on-accent,#fff)}
+.office-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;border:1px solid var(--line);border-radius:5px;background:var(--line);overflow:hidden}
+.office-metrics>div{background:var(--panel);padding:13px}
+.office-metrics strong{display:block;color:var(--strong);font:23px var(--mono);margin-top:3px}
+.office-metrics small{text-transform:uppercase;font:11px var(--mono);letter-spacing:.55px}
+.office-metrics.differences>div:last-child strong{color:var(--warn)}
+.office-delta{display:flex;gap:8px 18px;flex-wrap:wrap;color:var(--muted);font:13px var(--mono)}
+.office-delta>span:first-child{color:var(--positive)}
+.office-test .problem:empty{display:none}
+.office-test summary{font-size:13px;font-weight:bold;cursor:pointer}
+.office-test details table{margin-top:6px}
+.office-test .office-list{overflow:auto;max-height:36dvh;min-height:0}
+.office-changes{table-layout:fixed;width:100%;border-collapse:collapse;font-size:12px}
+.office-changes th{font-weight:500;background:var(--raised);color:var(--muted);position:sticky;top:0;text-align:left}
+.office-changes th:nth-child(2){width:19%}
+.office-changes :is(th,td){padding:8px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+.office-changes td:nth-child(n+3){white-space:pre-wrap;font:12px/1.5 var(--mono)}
+.office-changes td .end-spaces{color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent)}
+.office-changes td button{justify-content:flex-start;min-height:0;height:auto;font:12px var(--mono);color:var(--accent);padding:0;max-width:100%;word-break:break-word;white-space:normal;text-align:left}
+.office-changes tr[hidden]{display:none}
+.office-test form>.row:last-child{flex-wrap:wrap}
+@media (max-width:560px){
+  dialog.office-test{padding:13px}
+  .office-test form{max-height:calc(92dvh - 28px)}
+  .office-test .office-title{display:none}
+  .office-test section>.row,.office-test .office-view>.row{flex-wrap:wrap;gap:6px}
+  .office-test button{font-size:12px;padding:7px}
+  .office-metrics>div{padding:8px 5px}
+  .office-metrics strong{font-size:clamp(12px,4vw,18px)}
+  .office-metrics small{font-size:10px;letter-spacing:0}
+  .office-test .office-list{max-height:none;overflow:visible}
+  .office-changes,.office-changes tbody{display:block}
+  .office-changes thead{display:none}
+  .office-changes tr{display:grid;grid-template-columns:1fr auto;padding:4px 0;border-bottom:1px solid var(--line)}
+  .office-changes td{display:block;border:0;padding:4px}
+  .office-changes td:nth-child(n+3){grid-column:1/-1}
+  .office-changes td[data-label]::before{content:attr(data-label);display:inline-block;width:80px;color:var(--muted);font:12px var(--sans)}
+  .office-test form>.row:last-child:has(.primary:not([hidden])) button.outline:not([hidden]):first-child{flex-basis:100%}
+}
+
+.version-test{width:min(650px,96vw)}
+.version-test section{overflow:auto}
+.version-test .office-view:empty{display:none}
+.version-test section>.row>small{flex:1 1 170px}
+.version-test .version-example{display:flex;align-items:center;gap:4px;background:var(--raised);border-radius:6px;padding:5px}
+.version-example code{margin:auto;font:14px var(--mono)}
+.version-example span{font-size:12px;color:var(--muted);padding:5px 10px;display:flex;align-items:center;gap:10px}
+.version-example strong{font:20px var(--mono)}
+.version-example .chosen{background:var(--panel);color:var(--accent);border-radius:4px}
+.version-test .office-view{flex:1 0 auto}
+.version-test .office-view .office-list{max-height:32dvh;overflow:auto}
+@media (max-width:560px){
+  .version-test .version-example{display:grid;grid-template-columns:1fr 1fr}
+  .version-example code{grid-column:1/-1;padding-block:5px}
+  .version-example span{justify-content:center}
+  .version-test .office-view .office-list{max-height:none;overflow:visible}
+}

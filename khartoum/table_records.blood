@@ -1,0 +1,65 @@
+namespace khartoum
+
+// The caller projects just the visible key columns, in key order. Count
+// the whole set even when the first row is a hit. A duplicate must never
+// turn into an instruction to change whichever record happens to be first.
+@derive(std.Json)
+priv struct RecordLookup {
+    frame: DataFrame,
+    key: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct RecordMatch {
+    matches: u64 = 0,
+    row: u64 = 0,
+}
+
+priv fn same_record_value(raw: str,key: str) -> bool {
+    if raw==key { return true }
+    if raw.is_empty() || raw.byte(0)!=key.byte(0) { return false }
+    // IDs are exact, including case, whitespace, Unicode and leading zeros.
+    // Compare numbers without collapsing nearby values to printed labels.
+    if key.starts_with("s") || key.starts_with("b") { return false }
+    data_value(raw).number==data_value(key).number
+}
+
+priv fn find_record(q: RecordLookup) -> RecordMatch fails { Fault } {
+    let width=q.frame.columns.len()
+    if width==0 || width>4 || width!=q.key.len() {
+        fail Fault { code: "Provide one to four key fields with a value for each." }
+    }
+    frame_check(q.frame)?
+    frame_check(DataFrame {columns:q.frame.columns.clone(),cells:q.key.clone()})?
+    for part in q.key {
+        if !table_populated(part) { fail Fault { code: "Supply a nonblank value for each key field." } }
+    }
+    let found=RecordMatch {}
+    for y in 0..frame_rows(q.frame) {
+        let hit=true
+        for x in 0..width {
+            if !same_record_value(q.frame.cells[y*width+x],q.key[x]) {
+                hit=false
+                break
+            }
+        }
+        if hit {
+            found.matches+=1
+            found.row=if found.matches==1 {y+1} else {0}
+        }
+    }
+    found
+}
+
+@export("locate_record")
+pub fn locate_record(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text=std.text.from_utf8_slice(input) ?? { return 0 }
+    let result=try {
+        let request=std.json.decode<RecordLookup>(text) ?? {fail Fault {code:"Expected a table and a typed key."}}
+        std.json.encode(find_record(request)?)
+    } catch {Fault {code} => "\x01$code"}
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

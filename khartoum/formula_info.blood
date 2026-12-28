@@ -1,0 +1,32 @@
+namespace khartoum
+
+// These functions inspect the referenced cell itself. Reading its value
+// first would evaluate a circular reference for ISFORMULA(INDIRECT("A1"))
+// in A1, or leak a hidden formula when the argument is a computed range.
+priv fn formula_info(sheet: Sheet,id: u64,as_text: bool) -> Value {
+    let raw = sheet.cells.get(id) ?? ""
+    let formula = raw.starts_with("=") || raw.starts_with("+") || raw.starts_with("@")
+    if !as_text { return logical(formula) }
+    if !formula || cell_flags(sheet,id)%10>=2 { return Value {error:"#N/A"} }
+    if sheet.formula_labels.lookup(id) is .Some(label) { return string_value(label) }
+    string_value(raw)
+}
+
+priv fn inspect_formulas(mut sheet: Sheet,op: str,arg: str,depth: u64) -> Value fails { Fault } {
+    let narrow = arg.starts_with("@")
+    let area = one_address(mut sheet,if narrow { arg[1..].trim() } else { arg },depth)?
+    let text = op=="FORMULATEXT"
+    if narrow || sheet.implicit || area.size()==1 {
+        let id = if narrow { intersection_key(sheet,area)? } else { area.key(0) }
+        watch(mut sheet,id,id)
+        let v = formula_info(sheet,id,text)
+        if !v.error.is_empty() { fail Fault {code:v.error} }
+        return v
+    }
+    watch_region(mut sheet,area)
+    let rows = stored_rows(sheet,Operand {range:true,area})
+    let n = prefix_size(area.width(),area.height(),rows)?
+    let data: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n { data.push(formula_info(sheet,area.key(i),text)) }
+    matrix_rows(mut sheet,area.width(),area.height(),data)?
+}

@@ -5,26 +5,43 @@ priv const ORDER_ARRAYS: str = " SORT SORTBY FILTER UNIQUE CHOOSECOLS CHOOSEROWS
 priv const RESHAPE: str = " TAKE DROP TRANSPOSE TOCOL TOROW WRAPROWS WRAPCOLS EXPAND "
 priv const TEXT_FORMATS: str = " TEXT FIXED DOLLAR "
 priv const REGEX_FUNCTIONS: str = " REGEXTEST REGEXREPLACE REGEXEXTRACT "
-priv const EXTRA: str = " HSTACK VSTACK TEXTSPLIT SEQUENCE HYPERLINK GCD LCM "
+priv const EXTRA: str = " GETPIVOTDATA PHONETIC IMAGE FILTERXML EUROCONVERT ENTITY FIELDVALUE FORMATNUMBER GROUPBY PIVOTBY HSTACK VSTACK TEXTSPLIT SEQUENCE HYPERLINK GCD LCM "
 priv const CRITERIA: str = " COUNTIF COUNTIFS SUMIF SUMIFS AVERAGEIF AVERAGEIFS MINIFS MAXIFS "
 priv const LOOKUPS: str = " LOOKUP INDEX MATCH XMATCH XLOOKUP VLOOKUP HLOOKUP OFFSET INDIRECT ROW ROWS COLUMN COLUMNS ADDRESS "
-priv const TEXT_OPS: str = " LEFT RIGHT MID LEN LENB REPT UPPER LOWER PROPER TRIM CLEAN EXACT VALUE CHAR UNICHAR CODE UNICODE T JOIN TEXTJOIN CONCAT CONCATENATE FIND SEARCH SUBSTITUTE REPLACE TEXTBEFORE TEXTAFTER ASC LEFTB RIGHTB MIDB REPLACEB FINDB SEARCHB "
-priv const DATES: str = " DATE TIME DATEVALUE TIMEVALUE TODAY NOW YEAR MONTH DAY DAYS DATEDIF HOUR MINUTE SECOND WEEKDAY WEEKNUM ISOWEEKNUM EDATE EOMONTH WORKDAY WORKDAY.INTL NETWORKDAYS NETWORKDAYS.INTL "
-priv const FINANCE: str = " PMT PPMT IPMT ISPMT CUMIPMT CUMPRINC PV FV NPER RATE NPV XNPV IRR XIRR EFFECT NOMINAL RRI PDURATION SLN SYD "
+priv const TEXT_OPS: str = " LEFT RIGHT MID LEN LENB REPT UPPER LOWER PROPER TRIM CLEAN EXACT VALUE CHAR UNICHAR CODE UNICODE T JOIN TEXTJOIN CONCAT CONCATENATE FIND SEARCH SUBSTITUTE REPLACE TEXTBEFORE TEXTAFTER ASC DBCS JIS BAHTTEXT ENCODEURL LEFTB RIGHTB MIDB REPLACEB FINDB SEARCHB "
+priv const DATES: str = " DATE TIME DATEVALUE TIMEVALUE TODAY NOW YEAR MONTH DAY DAYS DAYS360 DATEDIF HOUR MINUTE SECOND WEEKDAY WEEKNUM ISOWEEKNUM EDATE EOMONTH WORKDAY WORKDAY.INTL NETWORKDAYS NETWORKDAYS.INTL "
+priv const FINANCE: str = " PMT PPMT IPMT ISPMT CUMIPMT CUMPRINC PV FV NPER RATE NPV XNPV IRR XIRR MIRR EFFECT NOMINAL RRI PDURATION SLN SYD DB DDB VDB "
 priv const FUNCTIONAL: str = " LET LAMBDA REDUCE "
 priv const LOGIC: str = " TRUE FALSE IF IFERROR IFNA IFS SWITCH CHOOSE AND OR NOT XOR ISBLANK ISNUMBER ISTEXT ISNONTEXT ISLOGICAL ISERR ISERROR ISNA ISREF ISFORMULA FORMULATEXT ISODD ISEVEN NA N TYPE "
-priv const MATH: str = " ABS INT SIGN ROUND ROUNDUP ROUNDDOWN TRUNC MOD QUOTIENT POWER SQRT SQRTPI PI SIN COS TAN ASIN ACOS ATAN ATAN2 RADIANS DEGREES EXP LN LOG LOG10 CEILING FLOOR CEILING.MATH FLOOR.MATH MROUND FACT EVEN ODD "
-priv const STATS: str = " SUM COUNT COUNTA COUNTBLANK AVERAGE PRODUCT MIN MAX MEDIAN SUMSQ STDEV STDEVP STDEV.S STDEV.P VAR VARP VAR.S VAR.P LARGE SMALL RANK RANK.EQ PERCENTILE PERCENTILE.INC SUBTOTAL SUMPRODUCT "
+priv const MATH: str = " ABS INT SIGN ROUND ROUNDUP ROUNDDOWN TRUNC MOD QUOTIENT POWER SQRT SQRTPI PI SIN COS TAN ASIN ACOS ATAN ATAN2 RADIANS DEGREES EXP LN LOG LOG10 CEILING FLOOR CEILING.MATH FLOOR.MATH CEILING.PRECISE FLOOR.PRECISE ISO.CEILING MROUND FACT EVEN ODD "
+priv const STATS: str = " SUM COUNT COUNTA COUNTBLANK AVERAGE PRODUCT MIN MAX MEDIAN SUMSQ STDEV STDEVP STDEV.S STDEV.P VAR VARP VAR.S VAR.P LARGE SMALL RANK RANK.EQ PERCENTILE PERCENTILE.INC SUBTOTAL AGGREGATE SUMPRODUCT "
 
 priv fn matches(group: str, op: str) -> bool { group.contains(" $op ") }
 
 priv fn call_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
     if depth > 128 { fail Fault { code: "#DEPTH!" } }
-    if sheet.trace && matches(" TODAY NOW FORMULATEXT ISFORMULA SUBTOTAL ",op) { sheet.needs_full = true }
+    if sheet.trace && matches(" TODAY NOW FORMULATEXT ISFORMULA SUBTOTAL AGGREGATE ",op) { sheet.needs_full = true }
     let slot = bound_name(sheet,op)
-    if slot > 0 { return invoke_local(mut sheet,slot,args,depth)? }
-    let body = named(sheet,op)
-    if !body.is_empty() { return named_call(mut sheet,op,body,args,depth)? }
+    // A scalar binding is only a value. LET(SQRT,4,SQRT(SQRT))
+    // still calls the built-in on the bound number.
+    if slot>0 && !sheet.bindings[slot-1].body.is_empty() { return invoke_local(mut sheet,slot,args,depth)? }
+    if matches(SPAN_REDUCERS,op) || matches(" AND OR XOR MEDIAN SUMSQ SUBTOTAL AGGREGATE AVEDEV DEVSQ GEOMEAN HARMEAN SKEW SKEW.P KURT MODE MODE.SNGL MODE.MULT ",op) {
+        let flat = span_arguments(mut sheet,op,args,depth)?
+        if !flat.is_empty() {
+            if matches(" AND OR XOR ",op) { return logic_function(mut sheet,op,flat,depth)? }
+            if op=="HSTACK" || op=="VSTACK" { return stack_array(mut sheet,op,flat,depth)? }
+            if matches(MEASURES,op) { return measure_function(mut sheet,op,flat,depth)? }
+            return stats_function(mut sheet,op,flat,depth)?
+        }
+    }
+    if op.starts_with("CUBE") && matches(CUBE_OPS,op) { return cube_function(mut sheet,op,args,depth)? }
+    if op=="GETPIVOTDATA" { return get_pivot_data(mut sheet,args,depth)? }
+    if matches(CONNECTED,op) { return connected_function(mut sheet,op,args,depth)? }
+    if op=="IMAGE" { return image_function(mut sheet,args,depth)? }
+    if op=="PHONETIC" { return phonetic(mut sheet,args,depth)? }
+    if op=="FILTERXML" { return filter_xml(mut sheet,args,depth)? }
+    if op=="EUROCONVERT" { return euro_convert(mut sheet,args,depth)? }
+    if op=="ENTITY" || op=="FIELDVALUE" || op=="FORMATNUMBER" { return record_function(mut sheet,op,args,depth)? }
     if matches(REGEX_FUNCTIONS,op) { return pattern_function(mut sheet,op,args,depth)? }
     if op == "HYPERLINK" {
         count_args(args,1,2)?
@@ -33,6 +50,7 @@ priv fn call_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> 
         label.link = target.clone()
         return label
     }
+    if op=="GROUPBY" || op=="PIVOTBY" { return group_formula(mut sheet,op=="PIVOTBY",args,depth)? }
     if op == "SEQUENCE" { return sequence_array(mut sheet,args,depth)? }
     if matches(LAMBDA_ARRAYS,op) { return lambda_array(mut sheet,op,args,depth)? }
     if matches(ORDER_ARRAYS,op) { return select_array(mut sheet,op,args,depth)? }
@@ -45,32 +63,44 @@ priv fn call_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> 
     if matches(LOGIC, op) { return logic_function(mut sheet, op, args, depth)? }
     if matches(TEXT_FORMATS,op) { return formatted_text(mut sheet,op,args,depth)? }
     if matches(TRIG_OPS,op) || matches(EXTRA_MATH,op) || matches(COUNTS,op) {
-        return checked_number(extra_math(mut sheet,op,args,depth)?)?
+        if op=="MULTINOMIAL" || op=="FACTDOUBLE" || op=="SERIESSUM" {
+            return checked_number(extra_math(mut sheet,op,args,depth)?)?
+        }
+        return math_value(mut sheet,op,args,depth)?
     }
     if matches(RANDOM_OPS,op) { return random_array(mut sheet,op,args,depth)? }
+    if op=="TABLE" { return what_if_table(mut sheet,args,depth)? }
+    if matches(FORECAST_OPS,op) { return forecast_function(mut sheet,op,args,depth)? }
     if matches(PAIRS,op) { return pair_function(mut sheet,op,args,depth)? }
     if op=="GCD" || op=="LCM" { return multiples(mut sheet,op,args,depth)? }
-    if matches(DISCRETE_OPS,op) { return checked_number(discrete_function(mut sheet,op,args,depth)?)? }
-    if matches(BETA_OPS,op) { return checked_number(beta_function(mut sheet,op,args,depth)?)? }
-    if matches(TEST_OPS,op) { return checked_number(test_function(mut sheet,op,args,depth)?)? }
+    if matches(DISCRETE_OPS,op) { return distribution(mut sheet,.Discrete,op,args,depth)? }
+    if matches(BETA_OPS,op) { return distribution(mut sheet,.Beta,op,args,depth)? }
+    if matches(TEST_OPS,op) { return test_function(mut sheet,op,args,depth)? }
     if matches(FIT_OPS,op) { return fit_function(mut sheet,op,args,depth)? }
     if matches(BESSEL_OPS,op) { return checked_number(bessel_function(mut sheet,op,args,depth)?)? }
     if matches(COUPON_OPS,op) { return checked_number(coupon_function(mut sheet,op,args,depth)?)? }
-    if matches(PROBABILITY_OPS,op) { return checked_number(probability_function(mut sheet,op,args,depth)?)? }
+    if matches(PROBABILITY_OPS,op) { return distribution(mut sheet,.Continuous,op,args,depth)? }
     if matches(IMAGINARY_OPS,op) { return complex_function(mut sheet,op,args,depth)? }
     if matches(ENGINEERING,op) { return engineering_function(mut sheet,op,args,depth)? }
     if matches(INFORMATION,op) { return sheet_information(mut sheet,op,args,depth)? }
     if matches(MATRIX_OPS,op) { return matrix_function(mut sheet,op,args,depth)? }
     if matches(DATABASE_OPS,op) { return database_function(mut sheet,op,args,depth)? }
-    if matches(CRITERIA, op) { return criteria_function(mut sheet, op, args, depth)? }
+    if matches(CRITERIA,op) || op=="SUBTOTAL" || op=="AGGREGATE" { return aggregate_offsets(mut sheet,op,args,depth)? }
     if matches(LOOKUPS, op) { return lookup_function(mut sheet, op, args, depth)? }
     if matches(TEXT_OPS, op) { return text_function(mut sheet, op, args, depth)? }
     if matches(DATES, op) { return date_function(mut sheet, op, args, depth)? }
     if matches(ACCRUAL,op) { return checked_number(accrual_function(mut sheet,op,args,depth)?)? }
-    if matches(FINANCE, op) { return checked_number(finance(mut sheet, op, args, depth)?)? }
+    if matches(FINANCE, op) { return finance(mut sheet,op,args,depth)? }
     if matches(MEASURES,op) { return measure_function(mut sheet,op,args,depth)? }
     if matches(STATS, op) || matches(INCLUSIVE_STATS,op) || matches(ORDER_STATS,op) { return stats_function(mut sheet, op, args, depth)? }
     if matches(MATH, op) { return math_value(mut sheet,op,args,depth)? }
+    // An imported workbook name such as SUM cannot intercept an
+    // unqualified Excel function call. Sheet-qualified calls have
+    // already been resolved by the parser.
+    if slot==0 && !sheet.names.is_empty() {
+        let d = definition_of(sheet,op)
+        if !d.formula.is_empty() { return defined_call(mut sheet,d,args,depth)? }
+    }
     fail Fault { code: "#NAME?" }
 }
 
@@ -81,62 +111,83 @@ priv fn logic_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) ->
         return logical(op == "TRUE")
     }
     if matches(" IF IFERROR IFNA ",op) { return conditional_array(mut sheet,op,args,depth)? }
-    if op == "IFS" {
-        count_args(args, 2, 254)?
-        if args.len() % 2 != 0 { fail Fault { code: "#VALUE!" } }
-        for i in 0..args.len() / 2 {
-            if truth(scalar(mut sheet, args[i * 2], depth)?)? { return scalar(mut sheet, args[i * 2 + 1], depth)? }
-        }
-        fail Fault { code: "#N/A" }
-    }
-    if op == "CHOOSE" {
-        count_args(args, 2, 255)?
-        let n = as_integer(scalar(mut sheet, args[0], depth)?)?
-        if n < 1 || n >= args.len().to_i64() { fail Fault { code: "#VALUE!" } }
-        return scalar(mut sheet, args[n.to_u64()], depth)?
-    }
-    if op == "SWITCH" {
-        count_args(args, 3, 255)?
-        let key = scalar(mut sheet, args[0], depth)?
-        let i: u64 = 1
-        while i + 1 < args.len() {
-            if compare(key, scalar(mut sheet, args[i], depth)?) == 0 { return scalar(mut sheet, args[i + 1], depth)? }
-            i += 2
-        }
-        if i < args.len() { return scalar(mut sheet, args[i], depth)? }
-        fail Fault { code: "#N/A" }
-    }
+    if op=="IFS" || op=="CHOOSE" || op=="SWITCH" { return branch_result(mut sheet,op,args,depth)? }
     if op == "AND" || op == "OR" || op == "XOR" {
         count_args(args, 1, 255)?
         let result = op == "AND"
         let found = false
         for arg in args {
             let src = operand(mut sheet, arg, depth)?
-            for i in 0..scan_size(sheet,src) {
+            let w=src.area.width()
+            let rows=truth_rows(sheet,src)
+            for i in 0..rows*w {
                 let v = fetch(mut sheet, src, i, depth)?
                 if src.range && (blank(v) || v.string) { continue }
+                // Both calculation modes ignore plain text. A direct
+                // logical string still counts. All-text lists that lack
+                // a logical input produce #VALUE! after the scan.
+                if v.string && v.error.is_empty() {
+                    let word = uppercase(v.text)
+                    if word!="TRUE" && word!="FALSE" { continue }
+                }
                 let positive = truth(v)?
                 found = true
                 if op == "AND" { result = result && positive }
                 if op == "OR" { result = result || positive }
-                if op == "XOR" { result = result != positive }
+                if op == "XOR" && (i/w+1<rows || (src.area.height()-rows)%2==0) { result = result != positive }
             }
         }
         if !found { fail Fault { code: "#VALUE!" } }
         return logical(result)
     }
     count_args(args, 1, 1)?
-    if op == "ISREF" { return logical((try tab_region(sheet,args[0])).is_ok()) }
-    if op == "FORMULATEXT" || op == "ISFORMULA" {
-        let id = tab_region(sheet,args[0])?.key(0)
-        watch(mut sheet, id, id)
-        let raw = sheet.cells.get(id) ?? ""
-        let formula = raw.starts_with("=") || raw.starts_with("+") || raw.starts_with("@")
-        if op == "ISFORMULA" { return logical(formula) }
-        if !formula { fail Fault { code: "#N/A" } }
-        return string_value(raw)
+    if op=="ISEVEN" || op=="ISODD" {
+        let x = toolpak_number(mut sheet,args[0],depth)?
+        return logical((as_integer(number(x))? % 2 == 0) == (op=="ISEVEN"))
     }
-    let value = try { scalar(mut sheet, args[0], depth)? } catch { Fault { code } => Value { error: code } }
+    if op == "ISREF" {
+        if (try sheet_span(sheet,args[0],depth)) is .Ok(span) && span.count>0 { return logical(true) }
+        return logical((try address_set(mut sheet,args[0],depth)).is_ok())
+    }
+    if op == "FORMULATEXT" || op == "ISFORMULA" {
+        return inspect_formulas(mut sheet,op,args[0],depth)?
+    }
+    let value = if op=="N" {
+        let src=value_operand(mut sheet,args[0],depth)?
+        if src.range && src.value.matrix==0 { return logical_item(op,fetch(mut sheet,src,0,depth)?)? }
+        src.value.clone()
+    } else {
+        try { scalar(mut sheet, args[0], depth)? } catch { Fault { code } => Value { error: code } }
+    }
+    if op=="TYPE" && (value.matrix!=0 || value.singleton) { return number(64.0) }
+    if value.matrix==0 { return logical_item(op,value)? }
+    let source = as_operand(sheet,value)
+    let data: Vec<Value> = []
+    let step=if op=="N" { column_step(sheet,source) } else { 0.0 }
+    let rows=if op=="NOT" { truth_rows(sheet,source) } else { physical_rows(sheet,source) }
+    let count=prefix_size(source.area.width(),source.area.height(),rows)?
+    for i in 0..count {
+        let v = try { logical_item(op,item(mut sheet,source,i,depth))? }
+            catch { Fault { code } => Value { error: code } }
+        data.push(v)
+    }
+    if step!=0.0 { return column_matrix(mut sheet,source.area.height(),data,step)? }
+    matrix_rows(mut sheet,source.area.width(),source.area.height(),data)?
+}
+
+priv fn error_ordinal(code: str) -> i64 {
+    let codes = ["#NULL!","#DIV/0!","#VALUE!","#REF!","#NAME?","#NUM!","#N/A","#GETTING_DATA",
+        "#SPILL!","#CONNECT!","#BLOCKED!","#UNKNOWN!","#FIELD!","#CALC!","#BUSY!"]
+    for i in 0..codes.len() { if code==codes[i] { return (i+1).to_i64() } }
+    0
+}
+
+priv fn logical_item(op: str,value: Value) -> Value fails { Fault } {
+    if op=="ERROR.TYPE" {
+        let index=error_ordinal(value.error)
+        if index==0 { fail Fault { code:"#N/A" } }
+        return number(index.to_f64())
+    }
     if op == "ISERROR" { return logical(!value.error.is_empty()) }
     if op == "ISERR" { return logical(!value.error.is_empty() && value.error != "#N/A") }
     if op == "ISNA" { return logical(value.error == "#N/A") }
@@ -145,16 +196,16 @@ priv fn logic_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) ->
     if op == "ISNONTEXT" { return logical(!value.string) }
     if op == "ISLOGICAL" { return logical(value.logical) }
     if op == "ISBLANK" { return logical(blank(value)) }
-    if op == "TYPE" { return number(if !value.error.is_empty() { 16.0 } else if value.logical { 4.0 } else if value.string { 2.0 } else { 1.0 }) }
-    if !value.error.is_empty() { fail Fault { code: value.error } }
+    if op == "TYPE" { return number(if value.entity { 128.0 } else if !value.error.is_empty() { 16.0 } else if value.logical { 4.0 } else if value.string { 2.0 } else { 1.0 }) }
+    if !value.error.is_empty() { fail Fault { code: value.error.clone() } }
     if op == "N" { return number(value.number) }
     if op == "NOT" { return logical(!truth(value)?) }
-    logical((as_integer(value)? % 2 == 0) == (op == "ISEVEN"))
+    fail Fault {code:"#NAME?"}
 }
 
 priv fn math_function(op: str,x: f64,y: f64,away: bool) -> f64 fails { Fault } {
     if op == "ABS" { return std.f64.abs(x) }
-    if op == "INT" { return std.f64.floor(x) }
+    if op == "INT" { return std.f64.floor(whole_at_precision(x)) }
     if op == "SIGN" { return if x < 0.0 { -1.0 } else if x == 0.0 { 0.0 } else { 1.0 } }
     if op == "SQRT" { return std.f64.sqrt(x) }
     if op == "SQRTPI" { return std.f64.sqrt(x * std.f64.PI) }
@@ -180,8 +231,9 @@ priv fn math_function(op: str,x: f64,y: f64,away: bool) -> f64 fails { Fault } {
         let add: f64 = if op == "ODD" { 1.0 } else { 0.0 }
         return sign * (std.f64.ceil((std.f64.abs(x) - add) / 2.0) * 2.0 + add)
     }
-    if op == "POWER" { return std.f64.pow(x, y) }
+    if op == "POWER" { return arithmetic(x,y,94)? }
     if op == "LOG" {
+        if x<=0.0 || y<=0.0 { fail Fault {code:"#NUM!"} }
         if y == 1.0 { fail Fault { code: "#DIV/0!" } }
         return std.f64.ln(x) / std.f64.ln(y)
     }
@@ -189,25 +241,35 @@ priv fn math_function(op: str,x: f64,y: f64,away: bool) -> f64 fails { Fault } {
         if x == 0.0 && y == 0.0 { fail Fault { code: "#DIV/0!" } }
         return std.f64.atan2(y, x)
     }
-    if op == "MOD" || op == "QUOTIENT" {
+    if op == "MOD" { return sheet_mod(x,y)? }
+    if op == "QUOTIENT" {
         if y == 0.0 { fail Fault { code: "#DIV/0!" } }
-        if op == "QUOTIENT" { return std.f64.trunc(x / y) }
-        return x - y * std.f64.floor(x / y)
+        return std.f64.trunc(x/y)
     }
     if op == "MROUND" {
-        if x * y < 0.0 { fail Fault { code: "#NUM!" } }
-        return if y == 0.0 { 0.0 } else { std.f64.round(x / y) * y }
+        if x!=0.0 && y!=0.0 && (x<0.0)!=(y<0.0) { fail Fault { code: "#NUM!" } }
+        if y==0.0 { return 0.0 }
+        // This absolute tolerance is on the fractional quotient, not the
+        // currency amount. Scaling it with x would round 6.05 the wrong way.
+        // https://handbook.dnacalc.com/functions/MROUND.html
+        let q=x/y
+        let units=std.f64.floor(q)
+        if 0.5-(q-units)<=5e-15 { units+=1.0 }
+        return units*y
     }
-    if op.starts_with("FLOOR") || op.starts_with("CEILING") {
+    if op.starts_with("FLOOR") || op.starts_with("CEILING") || op=="ISO.CEILING" {
         let step_size = std.f64.abs(y)
+        let classic = op=="FLOOR" || op=="CEILING"
+        if classic && x>0.0 && y<0.0 { fail Fault {code:"#NUM!"} }
+        if op=="FLOOR" && y==0.0 && x!=0.0 { fail Fault {code:"#DIV/0!"} }
         if step_size == 0.0 { return 0.0 }
-        if op.starts_with("FLOOR") != (x<0.0 && away) { return std.f64.floor(x / step_size) * step_size }
-        return std.f64.ceil(x / step_size) * step_size
+        let quotient = x/step_size
+        if !std.f64.is_finite(quotient) { fail Fault { code:"#NUM!" } }
+        let nearest = std.f64.round(quotient)
+        if same_number(quotient,nearest) { return x }
+        let reverse = if classic { y<0.0 } else { x<0.0 && away }
+        if op.starts_with("FLOOR") != reverse { return std.f64.floor(quotient)*step_size }
+        return std.f64.ceil(quotient)*step_size
     }
-    let scale = std.f64.pow(10.0, std.f64.trunc(y))
-    if op == "ROUND" { return std.f64.round(x * scale) / scale }
-    if op == "ROUNDUP" {
-        return (if x < 0.0 { -1.0 } else { 1.0 }) * std.f64.ceil(std.f64.abs(x) * scale) / scale
-    }
-    std.f64.trunc(x * scale) / scale
+    decimal_round(op,x,std.f64.trunc(y))?
 }

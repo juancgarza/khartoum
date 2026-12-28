@@ -1,0 +1,70 @@
+namespace khartoum
+
+// O records describe a cell's lock bit, concealed formula and alignment.
+// OR and OC set row and column defaults. OW stores a rounded column width
+// plus one, keeping zero available for the sheet's default width.
+// OD gives that width for a whole imported sheet, in character units.
+priv fn cell_info_record(mut sheet: Sheet,field: str,raw: str) fails { Fault } {
+    let invalid = Fault { code: "#VALUE!" }
+    let row = field.starts_with("OR")
+    let column = field.starts_with("OC")
+    let default_width = field.starts_with("OD")
+    let width = field.starts_with("OW") || default_width
+    let skip: u64 = if row || column || width { 2 } else { 1 }
+    let value = std.num.parse_u64(raw) ?? { fail invalid }
+    let key = std.num.parse_u64(field[skip..]) ?? { fail invalid }
+    let stride = if default_width { 1 } else if row { TAB_ROWS } else if column || width { 16384 } else { TAB_SIZE }
+    if key/stride>=sheet.tabs.len() { fail invalid }
+    if width {
+        if value>256 || (default_width && value>255) { fail invalid }
+    } else if value>43 || value%10>3 { fail invalid }
+    let base: u64 = if row { 1 } else if column { 2 } else if default_width { 4 } else if width { 3 } else { 0 }
+    sheet.cell_info.insert(base*BAND_BASE+key,value)
+}
+
+priv fn cell_flags(sheet: Sheet,id: u64) -> u64 {
+    if (try sheet.cell_info.get(id)) is .Ok(v) { return v }
+    if (try sheet.cell_info.get(BAND_BASE+id/16384)) is .Ok(v) { return v }
+    sheet.cell_info.get(2*BAND_BASE+id/TAB_SIZE*16384+id%16384) ?? 0
+}
+
+priv fn standard_format_code(pattern: str) -> str {
+    let p = pattern.replace("\"","").replace("\\","").replace("_)","").replace("_(","")
+    if p=="GENERAL" || p=="@" || p.is_empty() || p.contains("?/?") { return "G" }
+    if p=="D-MMM-YY" || p=="DD-MMM-YY" { return "D1" }
+    if p=="D-MMM" || p=="DD-MMM" { return "D2" }
+    if p=="MMM-YY" { return "D3" }
+    if p=="MM/DD" || p=="M/D" { return "D5" }
+    if p.contains("YY") && (p.contains("D") || p.contains("M")) { return "D4" }
+    if p.contains("H:MM") {
+        if p.contains("AM/PM") { return if p.contains(":SS") { "D6" } else { "D7" } }
+        return if p.contains(":SS") { "D8" } else { "D9" }
+    }
+    if !p.contains("0") { return "G" }
+    let places: u64 = 0
+    if (try p.find(".")) is .Ok(start) {
+        let at = start+1
+        while at<p.len() && p.byte(at)==48 { places += 1; at += 1 }
+    }
+    let tag = if p.contains("%") { "P" } else if p.contains("E+") || p.contains("E-") { "S" }
+        else if p.contains("$$") || p.contains("€") || p.contains("£") || p.contains("¥") { "C" }
+        else if p.contains(",") { "," } else { "F" }
+    "$tag$places"
+}
+
+priv fn cell_format_info(kind: str,fmt: str) -> Value {
+    let parts = uppercase(fmt).split(";")
+    let first = if parts.is_empty() { "" } else { parts[0].clone() }
+    let negative = if parts.len()>1 { parts[1].clone() } else { first.clone() }
+    let color = negative.contains("[RED]") || negative.contains("[BLUE]") ||
+        negative.contains("[GREEN]") || negative.contains("[WHITE]") || negative.contains("[BLACK]") ||
+        negative.contains("[CYAN]") || negative.contains("[YELLOW]") || negative.contains("[MAGENTA]") ||
+        negative.contains("[COLOR")
+    let parentheses = first.replace("_(","").contains("(") && first.replace("_)","").contains(")")
+    if kind=="COLOR" { return number(if color { 1.0 } else { 0.0 }) }
+    if kind=="PARENTHESES" { return number(if parentheses { 1.0 } else { 0.0 }) }
+    let code = standard_format_code(first)
+    if color { code.push("-") }
+    if parentheses { code.push("()") }
+    string_value(code)
+}

@@ -1,0 +1,80 @@
+namespace khartoum
+
+test "trim operators remove only requested outside rows and columns" {
+    let s=Sheet.new()
+    s.set("C3","6")?
+    s.set("E5","8")?
+    assert s.eval("=ROWS(B1.:.F9)")=="3"
+    assert s.eval("=COLUMNS(B1.:.F9)")=="3"
+    assert s.eval("=ROWS(B1.:F9)")=="7"
+    assert s.eval("=COLUMNS(B1.:F9)")=="4"
+    assert s.eval("=ROWS(B1:.F9)")=="5"
+    assert s.eval("=COLUMNS(B1:.F9)")=="4"
+    assert s.eval("=COUNTBLANK(B1.:.F9)")=="7"
+    assert s.eval("=SUM($$B1.:.F$$9*2)")=="28"
+    assert s.eval("=SUM(B1.:.F9 D1:F9)")=="8"
+    assert s.eval("=SUM(OFFSET(B1.:.F9,0,0,1,1))")=="6"
+    assert s.eval("=ISREF(B1.:.F9)")=="TRUE"
+    assert s.eval("=CELL(\"address\",B1.:.F9)")=="$$C$$3"
+    assert s.eval("=ROWS(TRIMRANGE(B1:F9,0,3))")=="9"
+    assert s.eval("=COLUMNS(TRIMRANGE(B1:F9,3,0))")=="5"
+    assert s.eval("=ROWS(TRIMRANGE(B1:F9,\"2\"))")=="5"
+    assert s.eval("=ROWS(TRIMRANGE(B1:F9,TRUE))")=="7"
+    assert s.eval("=ROWS(TRIMRANGE(B1:F9,2.9))")=="#VALUE!"
+    assert s.eval("=TRIMRANGE(B1:F9,0,-0.1)")=="#VALUE!"
+    assert s.eval("=TRIMRANGE((B1:C4,E1:E5))")=="#VALUE!"
+}
+
+test "trimmed full columns and rows remain sparse even across the worksheet" {
+    let s=Sheet.new()
+    s.set("F1048576","9")?
+    s.set("XFD1048576","4")?
+    assert s.eval("=SUM(A.:.XFD)")=="13"
+    assert s.eval("=SUM(TRIMRANGE(A:XFD))")=="13"
+    assert s.eval("=ROWS(A.:.XFD)")=="1"
+    assert s.eval("=COLUMNS(1048576.:.1048576)")=="16379"
+    assert s.eval("=COLUMN(A.:.F)")=="6"
+    assert s.eval("=ROW($$F.:.$$F)")=="1048576"
+    assert s.eval("=SUM(F:.F)")=="9"
+    assert s.eval("=A.:.E")=="#REF!"
+    assert s.eval("=COUNT(A.:.E)")=="0"
+    assert s.eval("=SUM(A.:.E)")=="#REF!"
+    assert s.eval("=ROWS(TRIMRANGE(A1:A9,0,0))")=="9"
+}
+
+test "trim retains zero false errors empty strings and interior holes" {
+    let s=Sheet.new()
+    s.set("A2","0")?
+    s.set("A4","FALSE")?
+    s.set("A5","=\"\"")?
+    s.set("A6","=1/0")?
+    assert s.eval("=ROWS(A.:.A)")=="5"
+    assert s.eval("=SUM(TRIMRANGE(A:A))")=="#DIV/0!"
+    assert s.eval("=COUNTA(A.:.A)")=="4"
+    assert s.eval("=COUNTBLANK(A.:.A)")=="2"
+    assert s.eval("=ROWS(A1.:.A5)")=="4"
+    assert s.eval("=ROWS(A1.:.A4)")=="3"
+    assert s.eval("=SUM(TRIMRANGE({1,2;3,4}))")=="10"
+    assert s.eval("=SUM(TRIMRANGE(8))")=="8"
+    assert s.eval("=\"A.:.B\"&\"4:.8\"")=="A.:.B4:.8"
+    assert s.eval("=IF(FALSE,SUM(C.:.C),1.5)")=="1.5"
+}
+
+test "trim steps follow edits spill children sheet qualifier and defined name" {
+    let s=Sheet.new()
+    s.set("A2","hi")?
+    s.set("A4","text")?
+    s.set("C1","=ROWS(A.:.A)")?
+    assert s.get("C1")?=="3"
+    s.set("A1048576","4")?
+    assert s.get("C1")?=="1048575"
+    s.set("A1048576","")?
+    assert s.get("C1")?=="3"
+    assert group_grid(mut s,"LEN(A:.A)")?=="0\n2\n0\n4"
+    assert group_grid(mut s,"LEN(2.:.2)")?=="2"
+    let raw="T\tO'Neil, totals\nT\tReport\nN1024\tBILLS\t'O''Neil, totals'!$$B.:.$$B\n16385\t=SEQUENCE(4)\n17179869184\t=SUM(BILLS)\n17179869185\t=ROWS('O''Neil, totals'!B:.B)\n17179869186\t=SUM('O''Neil, totals'!2.:.8)"
+    let result=calculate_book(raw,0.0)?
+    assert result.contains("17179869184\t1\t1\t1\t10\n")
+    assert result.contains("17179869185\t1\t1\t1\t5\n")
+    assert result.contains("17179869186\t1\t1\t1\t10\n")
+}

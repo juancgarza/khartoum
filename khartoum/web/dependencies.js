@@ -75,25 +75,33 @@ function applyBloodPatch(m,changed){
   for(const id of dirty){
     const raw=m.inputs[Math.floor(id/tabStride)].get(id%tabStride);
     if(!raw)return false;
-    lines.push(id+'\t'+packField(raw));
+    lines.push(id+'\t'+packCellText(raw));
   }
   for(const id of cached){
     const cell=m.results[Math.floor(id/tabStride)].cells.get(id%tabStride);
-    if(cell)lines.push(cell.record??=('C'+id+'\t'+cell.type+'\t'+packField(cell.text)));
+    if(cell){
+      const shape=cell.array?.DynamicAnchor;
+      if(cell.array&&(!shape||shape[0]!==1||shape[1]!==1))return false;
+      lines.push(cell.record??=((shape?'CS':'C')+id+'\t'+cell.type+'\t'+packCellText(cell.text)));
+    }
   }
   const output=runBloodWorkbook(engine,lines.join('\n'),Date.now()/86400000+25569);
   const updates=new Map(),readIndex=new Map();
   for(const {id,type,width,height,text} of bloodResults(output)){
-    if(type===21)return false;
+    if(type===21||type===22||type===27)return false;
     if(type===20){
       const deps=graph.reads.get(id),offset=readIndex.get(id)||0;
       if(!deps||deps[offset]!==width||deps[offset+1]!==height)return false;
       readIndex.set(id,offset+2);
       continue;
     }
-    if(id>=128*tabStride||width!==1||height!==1||!dirty.has(id))return false;
-    const raw=m.inputs[Math.floor(id/tabStride)].get(id%tabStride);
-    updates.set(id,{type,text,formatted:type===1?defaultDisplay(raw,text):text});
+    if(id>=linkBase||width!==1||height>1||!dirty.has(id))return false;
+    const tab=Math.floor(id/tabStride),key=id%tabStride,raw=m.inputs[tab].get(key);
+    const prev=m.results[tab].cells.get(key),array=prev?.array;
+    if(height===0){
+      if(array?.DynamicAnchor?.[0]!==1||array.DynamicAnchor[1]!==1)return false;
+    }else if(array)return false;
+    updates.set(id,{type,text,array,formatted:type===1?defaultDisplay(raw,text,m.date1904):text});
   }
   if(updates.size!==dirty.size)return false;
   for(const id of dirty)if((graph.reads.get(id)?.length||0)!==(readIndex.get(id)||0))return false;

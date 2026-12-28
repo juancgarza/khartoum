@@ -9,6 +9,8 @@
 /khartoum
 
 /web/node_modules/
+/agent/node_modules/
+/agent/dist/
 /web/codecs.js
 /engine.wasm
 

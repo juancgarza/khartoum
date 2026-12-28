@@ -1,0 +1,182 @@
+namespace khartoum
+
+// OFFSET or INDIRECT with vector arguments describes an array of *references*. Taking
+// the values first would discard the positions and filter state needed by
+// SUBTOTAL and the relative origin needed by the criteria functions.
+priv struct ReferenceGrid {
+    base: Region = Region {left:0,right:0,top:0,bottom:0},
+    indirect: bool = false,
+    inputs: Inputs,
+    name: str = "",
+}
+
+priv fn offset_inputs(mut sheet: Sheet,args: Vec<str>,depth: u64) -> ReferenceGrid fails { Fault } {
+    count_args(args,3,5)?
+    let base=resolve_region(mut sheet,args[0],depth+1)?
+    let inputs = Inputs {}
+    for i in 1..5 {
+        if i>=args.len() || args[i].is_empty() {
+            let value = if i==3 { base.height() } else if i==4 { base.width() } else { 0 }
+            add_input(mut inputs,Operand { value: number(value.to_f64()) })
+        } else {
+            add_input(mut inputs,value_operand(mut sheet,args[i],depth)?)
+        }
+    }
+    let _ = input_size(inputs)?
+    ReferenceGrid { base,inputs }
+}
+
+priv fn reference_at(mut sheet: Sheet,g: ReferenceGrid,x: u64,y: u64,depth: u64) -> Region fails { Fault } {
+    if g.indirect {
+        let text=broadcast(mut sheet,g.inputs.sources[0],x,y,depth)
+        if !text.error.is_empty() { fail Fault {code:text.error} }
+        let a1=g.inputs.sources.len()==1 || truth(broadcast(mut sheet,g.inputs.sources[1],x,y,depth))?
+        return indirect_address(mut sheet,display(text).trim(),a1,depth)?
+    }
+    offset_at(mut sheet,g,x,y,depth)?
+}
+
+priv fn offset_at(mut sheet: Sheet,g: ReferenceGrid,x: u64,y: u64,depth: u64) -> Region fails { Fault } {
+    let numbers: Vec<i64> = []
+    for src in g.inputs.sources {
+        let v = broadcast(mut sheet,src,x,y,depth)
+        if !v.error.is_empty() { fail Fault { code: v.error } }
+        let value = number_in(v,date_input(sheet))?
+        let pos = as_integer(number(value))?
+        if numbers.len()>=2 && pos==0 && value!=0.0 { pos = if value>0.0 { 1 } else { -1 } }
+        numbers.push(pos)
+    }
+    let left = g.base.left.to_i64()+numbers[1]
+    let top = g.base.top.to_i64()+numbers[0]
+    let h = numbers[2]
+    let w = numbers[3]
+    // Negative dimensions extend backwards from the displaced corner.
+    if w<0 { left += w+1
+        w = -w }
+    if h<0 { top += h+1
+        h = -h }
+    let origin = (g.base.top/TAB_ROWS*TAB_ROWS).to_i64()
+    if w<1 || h<1 || left<0 || top<origin || left+w>16384 || top+h>origin+TAB_ROWS.to_i64() { fail Fault { code: "#REF!" } }
+    Region { left: left.to_u64(),top: top.to_u64(),right: (left+w-1).to_u64(),bottom: (top+h-1).to_u64() }
+}
+
+priv fn offset_value(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let grid = offset_inputs(mut sheet,args,depth)?
+    reference_values(mut sheet,grid,depth)?
+}
+
+priv fn reference_values(mut sheet: Sheet,grid: ReferenceGrid,depth: u64) -> Value fails { Fault } {
+    let n = input_size(grid.inputs)?
+    if n==1 {
+        let area = reference_at(mut sheet,grid,0,0,depth)?
+        if area.size()==1 { return read_cell(mut sheet,area.key(0),depth)? }
+        return array_region(mut sheet,area,depth)?
+    }
+    let w = grid.inputs.width
+    let data: Vec<Value> = []
+    for i in 0..n {
+        let v = try {
+            let area = reference_at(mut sheet,grid,i%w,i/w,depth)?
+            if area.size()!=1 { fail Fault { code: "#CALC!" } }
+            read_cell(mut sheet,area.key(0),depth)?
+        } catch { Fault { code } => Value { error: code } }
+        data.push(v)
+    }
+    let result=matrix(mut sheet,w,data)?
+    sheet.arrays[result.matrix-1].references=true
+    result
+}
+
+priv fn aggregate_offsets(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let criteria = matches(CRITERIA,op)
+    let formulas = args.clone()
+    let grids: Vec<ReferenceGrid> = []
+    let inputs = Inputs {}
+    let start: u64 = if op=="SUBTOTAL" { 1 } else { 2 }
+    if criteria { inputs=criterion_inputs(mut sheet,op,args,depth)? }
+    else {
+        count_args(args,start+1,255)?
+        for j in 0..start { add_input(mut inputs,element_operand(mut sheet,args[j],depth)?) }
+    }
+    for i in 0..args.len() {
+        if criteria && i>0 {
+            let field = if op.ends_with("IF") { i==2 } else if op=="COUNTIFS" { i%2==0 } else { i%2==1 }
+            if !field { continue }
+        }
+        if !criteria && i<(if op=="SUBTOTAL" { 1 } else { 2 }) { continue }
+        let arg = args[i].clone()
+        if !arg.ends_with(")") { continue }
+        let at: u64 = 0
+        let kind=word(arg,mut at)
+        if (kind!="OFFSET" && kind!="INDIRECT") || !take(arg,mut at,40) { continue }
+        let parts = arguments(arg,mut at)?
+        if at!=arg.len() { continue }
+        let g = if kind=="OFFSET" { offset_inputs(mut sheet,parts,depth)? } else { indirect_inputs(mut sheet,parts,depth)? }
+        // These internal slots cannot collide with a user-defined LET name.
+        g.name = "\x01RANGE$i"
+        formulas[i] = g.name.clone()
+        inputs.width = std.num.max(inputs.width,g.inputs.width)
+        inputs.height = std.num.max(inputs.height,g.inputs.height)
+        grids.push(g)
+    }
+    let n = input_size(inputs)?
+    if grids.is_empty() && criteria {
+        return try { criteria_scan(mut sheet,op,args,inputs,false,0,depth)? }
+            catch { Fault {code} => repeated_error(mut sheet,inputs,code)? }
+    }
+    let old=sheet.scope
+    let bound=sheet.bindings.len()
+    defer { unbind(mut sheet,bound,old) }
+    // Freeze ordinary data operands once. In particular, a volatile data
+    // array must be the same for the average and sum requested together.
+    if grids.is_empty() && n>1 {
+        for j in start..formulas.len() {
+            let src = try { summary_source(mut sheet,args[j],depth)? }
+                catch { Fault {code} => Operand {value:Value {error:code}} }
+            let name="\x01TOTAL$j"
+            bind_operand(mut sheet,name,src)
+            formulas[j]=name.clone()
+        }
+    }
+    let cache: Map<u64,Value> = Map.new()
+    let data: Vec<Value> = []
+    for i in 0..n {
+        let v = try { offset_summary(mut sheet,op,formulas,grids,inputs,mut cache,i,depth)? }
+            catch { Fault { code } => {
+                if n==1 { fail Fault {code} }
+                Value { error: code }
+            } }
+        if n==1 { return v }
+        if v.matrix!=0 { v = broadcast(mut sheet,as_operand(sheet,v),i%inputs.width,i/inputs.width,depth) }
+        data.push(v)
+    }
+    matrix(mut sheet,inputs.width,data)?
+}
+
+priv fn offset_summary(mut sheet: Sheet,op: str,args: Vec<str>,grids: Vec<ReferenceGrid>,inputs: Inputs,mut cache: Map<u64,Value>,i: u64,depth: u64) -> Value fails { Fault } {
+    let start = sheet.bindings.len()
+    let old = sheet.scope
+    defer { unbind(mut sheet,start,old) }
+    for grid in grids {
+        let area = reference_at(mut sheet,grid,i%inputs.width,i/inputs.width,depth)?
+        if area.size()>1048576 { fail Fault { code: "#SIZE!" } }
+        watch_region(mut sheet,area)
+        bind_operand(mut sheet,grid.name,Operand { range: true,area })
+    }
+    if matches(CRITERIA,op) { return criteria_scan(mut sheet,op,args,inputs,true,i,depth)? }
+    let rules=date_input(sheet)
+    let values=input_values(mut sheet,inputs,i,depth)?
+    let index=integer_value(values[0],rules)?
+    let option=optional_int(values,1,0,rules)?
+    if index<1 || index>111 || option<0 || option>7 { fail Fault {code:"#VALUE!"} }
+    let key=index.to_u64()*8+option.to_u64()
+    let reusable=grids.is_empty() && inputs.width*inputs.height>1
+    if reusable && (try cache.get(key)) is .Ok(v) { return v }
+    let result=try { reduce_stats(mut sheet,op,args,index,option,depth)? }
+        catch { Fault {code} => {
+            if !reusable { fail Fault {code} }
+            Value {error:code}
+        } }
+    if reusable { cache.insert(key,result.clone()) }
+    result
+}

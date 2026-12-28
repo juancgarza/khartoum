@@ -1,0 +1,188 @@
+namespace khartoum
+
+// One edge per ordered pair of worksheets, from input to consumer.
+// The host keeps worksheet names, cell addresses and on-sheet examples.
+// The graph receives only local sheet numbers for the current scope.
+@derive(std.Json)
+priv struct LinkRequest {
+    sheets: u64,
+    focus: u64,
+    links: Vec<u64>,
+}
+
+priv struct LinkIndex {
+    starts: Vec<u64>,
+    neighbors: Vec<u64>,
+}
+
+@derive(std.Json)
+priv struct LinkLayout {
+    group: Vec<u64>,
+    rank: Vec<u64>,
+    upstream: Vec<u64>,
+    downstream: Vec<u64>,
+}
+
+priv fn link_vector(n: u64,val: u64) -> Vec<u64> {
+    let slots: Vec<u64>=[]
+    for _ in 0..n { slots.push(val) }
+    slots
+}
+
+priv fn link_index(n: u64,links: Vec<u64>,reverse: bool) -> LinkIndex {
+    let starts=link_vector(n+1,0)
+    let neighbors=link_vector(links.len(),0)
+    for edge in links {
+        let i=if reverse { edge%n } else { edge/n }
+        starts[i+1]+=1
+    }
+    for i in 0..n {
+        let prev=starts[i]
+        starts[i+1]+=prev
+    }
+    let cursor=starts.clone()
+    for edge in links {
+        let i=if reverse { edge%n } else { edge/n }
+        neighbors[cursor[i]]=if reverse { edge/n } else { edge%n }
+        cursor[i]+=1
+    }
+    LinkIndex {starts,neighbors}
+}
+
+// A breadth-first search finds the fewest links to and from the selected
+// sheet. The sheet count is the sentinel for an unreachable worksheet.
+priv fn link_distance(graph: LinkIndex,n: u64,focus: u64) -> Vec<u64> {
+    let dist=link_vector(n,n)
+    dist[focus]=0
+    let queue: Vec<u64>=[focus]
+    let pos: u64=0
+    while pos<queue.len() {
+        let here=queue[pos]
+        let next=dist[here]+1
+        for j in graph.starts[here]..graph.starts[here+1] {
+            let child=graph.neighbors[j]
+            if dist[child]!=n { continue }
+            dist[child]=next
+            queue.push(child)
+        }
+        pos+=1
+    }
+    dist
+}
+
+// Iterative Kosaraju traversal keeps the full 1,024-sheet case off the
+// call stack. Keep a cursor at each vertex to visit each arc only once.
+priv fn link_order(graph: LinkIndex,n: u64) -> Vec<u64> {
+    let seen=link_vector(n,0)
+    let cursor=graph.starts.clone()
+    let path: Vec<u64>=[]
+    let order: Vec<u64>=[]
+    for root in 0..n {
+        if seen[root]!=0 { continue }
+        seen[root]=1
+        path.push(root)
+        while !path.is_empty() {
+            let here=path[path.len()-1]
+            if cursor[here]==graph.starts[here+1] {
+                let _=path.pop() ?? { break }
+                order.push(here)
+                continue
+            }
+            let child=graph.neighbors[cursor[here]]
+            cursor[here]+=1
+            if seen[child]==0 {
+                seen[child]=1
+                path.push(child)
+            }
+        }
+    }
+    order
+}
+
+priv fn layout_links(request: LinkRequest) -> LinkLayout fails { Fault } {
+    let n=request.sheets
+    if n==0 || n>MAX_TABS || request.focus>=n || request.links.len()>500000 {
+        fail Fault {code:"Choose a visible worksheet in a valid relationship graph."}
+    }
+    for edge in request.links {
+        if edge>=n*n || edge/n==edge%n {
+            fail Fault {code:"Expected a link between two different worksheets."}
+        }
+    }
+    let forward=link_index(n,request.links,false)
+    let reverse=link_index(n,request.links,true)
+    let parts=link_components(n,forward,reverse)
+    LinkLayout {group:parts.group,rank:parts.rank,upstream:link_distance(reverse,n,request.focus),
+        downstream:link_distance(forward,n,request.focus)}
+}
+
+// The worksheet map needs ranks. Issue tracing also needs to distinguish
+// a single starting component from two or more converging upstream
+// components. The latter is represented by n+1. Cycle heads use n for
+// vertices outside a cycle.
+priv struct LinkComponents {
+    group: Vec<u64>,
+    rank: Vec<u64>,
+    origin: Vec<u64>,
+    cycle: Vec<u64>,
+}
+
+priv fn link_components(n: u64,forward: LinkIndex,reverse: LinkIndex) -> LinkComponents {
+    let order=link_order(forward,n)
+    let group=link_vector(n,n)
+    let rank=link_vector(n,0)
+    let origin=link_vector(n,n)
+    let cycle=link_vector(n,n)
+    // Visit components in topological order. On a reverse arc to an
+    // earlier component its final rank is already known. Assign one
+    // column and one stable (lowest) sheet ID to the entire component.
+    for pos in 0..n {
+        let root=order[n-1-pos]
+        if group[root]!=n { continue }
+        let batch: Vec<u64>=[root]
+        group[root]=root
+        let column: u64=0
+        let head=root
+        let upstream=n
+        let looped=false
+        let i: u64=0
+        while i<batch.len() {
+            let here=batch[i]
+            for j in reverse.starts[here]..reverse.starts[here+1] {
+                let parent=reverse.neighbors[j]
+                if parent==here { looped=true }
+                if group[parent]==n {
+                    group[parent]=root
+                    head=std.num.min(head,parent)
+                    batch.push(parent)
+                } else if group[parent]!=root {
+                    column=std.num.max(column,rank[parent]+1)
+                    if upstream==n { upstream=origin[parent] }
+                    else if upstream!=origin[parent] { upstream=n+1 }
+                }
+            }
+            i+=1
+        }
+        if upstream==n { upstream=head }
+        for sheet in batch {
+            group[sheet]=head
+            rank[sheet]=column
+            origin[sheet]=upstream
+            if looped || batch.len()>1 { cycle[sheet]=head }
+        }
+    }
+    LinkComponents {group,rank,origin,cycle}
+}
+
+@export("worksheet_links")
+pub fn worksheet_links(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text=std.text.from_utf8_slice(input) ?? { return 0 }
+    let result=try {
+        let plan=std.json.decode<LinkRequest>(text) ?? { fail Fault {code:"Expected a worksheet graph."} }
+        std.json.encode(layout_links(plan)?)
+    } catch { Fault {code} => "\x01$code" }
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

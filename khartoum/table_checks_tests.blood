@@ -1,0 +1,86 @@
+namespace khartoum
+
+test "table checks include both boundaries and count affected rows once across rules" {
+    let q=TableChecks {
+        frame: DataFrame {columns:["Qty","Price","Total"],cells:[
+            "n2","n8","n15", "n3","n11","n33", "n4","n1.5","n6", "n5","n7",""
+        ]},
+        rules:[
+            TableRule {field:"Total",rule:"product",left:"Qty",right:"Price"},
+            TableRule {field:"Total",rule:"formula"},
+            TableRule {field:"Qty",rule:"minimum",bound:"2"},
+            TableRule {field:"Qty",rule:"maximum",bound:"4"}
+        ],
+        formulas:"001001000000",limit:3
+    }
+    let r=table_check(q)?
+    assert r.rows==4 && r.total==5 && r.affected==3
+    assert r.count[0]==2 && r.count[1]==2 && r.count[2]==0 && r.count[3]==1
+    assert r.items.len()==3 && r.items[0].row==1 && r.items[1].row==4
+    assert r.items[2].rule==2 && r.items[2].row==3
+    q.offset=3
+    let rest=table_check(q)?
+    assert rest.total==5 && rest.items.len()==2 && rest.items[0].row==4 && rest.items[1].rule==4
+}
+
+test "table checks keep types apart and mark every occurrence of duplicate identifiers" {
+    let q=TableChecks {frame:DataFrame {columns:["ID"],cells:[
+        "n1","s1","b1","d1","t1","n1.0","sStraße","sSTRASSE","s","s  ","","e#VALUE!","s=1+1"
+    ]},rules:[
+        TableRule {field:"ID",rule:"unique"},TableRule {field:"ID",rule:"present"},
+        TableRule {field:"ID",rule:"no_error"},TableRule {field:"ID",rule:"boolean"},
+        TableRule {field:"ID",rule:"time"},TableRule {field:"ID",rule:"date"},
+        TableRule {field:"ID",rule:"text"},TableRule {field:"ID",rule:"number"}
+    ]}
+    let r=table_check(q)?
+    assert r.count[0]==8 && r.count[1]==4 && r.count[2]==1
+    assert r.items[0].row==1 && r.items[1].row==6 && r.items[2].row==7 && r.items[3].row==8
+    assert r.count[3]==12 && r.count[4]==12 && r.count[5]==12 && r.count[6]==9 && r.count[7]==11
+}
+
+test "row arithmetic requires finite numbers, permits explicit tolerance and treats blanks as missing" {
+    let q=TableChecks {
+        frame:DataFrame {columns:["A","B","C"],cells:[
+            "n4","n0.01","n4.01", "n3","n2","n1", "n-2.5","n0","n-2.5", "n0","s0","n0",
+            "n1e308","n1e308","n1e308", "sOK","n4","sok", "","n0",""
+        ]},
+        rules:[
+            TableRule {field:"C",rule:"sum",left:"A",right:"B"},
+            TableRule {field:"C",rule:"difference",left:"A",right:"B"},
+            TableRule {field:"C",rule:"equals",left:"A",tolerance:"0.02"},
+            TableRule {field:"C",rule:"whole"},
+            TableRule {field:"C",rule:"product",left:"A",right:"B"}
+        ]
+    }
+    let r=table_check(q)?
+    assert r.count[0]==5 && r.count[1]==5 && r.count[2]==2
+    assert r.count[3]==4 && r.count[4]==7
+}
+
+test "a table check cannot silently ignore missing fields, invalid rules or a missing formula mask" {
+    let q=TableChecks {frame:DataFrame {columns:["A"],cells:["n42"]},rules:[TableRule {field:"A",rule:"number"}]}
+    assert table_check(q)?.total==0
+    q.rules.push(TableRule {field:"A",rule:"formula"})
+    assert (try table_check(q)) is .Err(_)
+    q.formulas="1"
+    assert table_check(q)?.total==0
+    q.formulas="2"
+    assert (try table_check(q)) is .Err(_)
+    q.formulas="0"
+    for rule in [
+        TableRule {field:"B",rule:"number"},
+        TableRule {field:"A",rule:"product",left:"A"},
+        TableRule {field:"A",rule:"equals",left:"B"},
+        TableRule {field:"A",rule:"sum",left:"A",right:"A",tolerance:"-1"},
+        TableRule {field:"A",rule:"number",tolerance:"1"},
+        TableRule {field:"A",rule:"minimum"},
+        TableRule {field:"A",rule:"sum product"},
+        TableRule {field:"A",rule:"=1+1"}
+    ] {
+        q.rules[1]=rule.clone()
+        assert (try table_check(q)) is .Err(_)
+    }
+    q.rules=[TableRule {field:"A",rule:"number"}]
+    q.frame.cells=[]
+    assert (try table_check(q)) is .Err(_)
+}

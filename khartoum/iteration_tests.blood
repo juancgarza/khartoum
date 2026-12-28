@@ -1,0 +1,58 @@
+namespace khartoum
+
+test "iteration is opt in and seeds are consulted only on true back edges" {
+    let raw = "T\tModel\n0\t=(A1+2)/2\n1\t=A1*2\n2\t=B1+1\nP\t1\n"
+    assert calculate_book(raw,0.0)?.contains("#CYCLE!")
+    let hit = calculate_book("${raw}E\t100\t0.001\nE1\t1\t9999\n",0.0)?
+    assert hit.contains("0\t1\t1\t1\t1.9990234375\n")
+    assert hit.contains("1\t1\t1\t1\t3.998046875\n")
+    assert hit.contains("2\t1\t1\t1\t4.998046875\n")
+    assert hit.contains("\n11\t25\t1\t1\t")
+    assert hit.contains("\n0\t26\t")
+    assert !hit.contains("\n1\t26\t")
+    let warm = calculate_book("${raw}E\t100\t0.001\nE0\t1\t2\n",0.0)?
+    assert warm.contains("2\t1\t1\t1\t5\n")
+    assert warm.contains("\n1\t25\t1\t1\t")
+}
+
+test "circular chains through ranges and sheet boundaries reach a fixed point" {
+    let raw = "T\tA\nT\tB\nE\t100\t0\nP\t1\n2\t=A1*10\n0\t=MIN(8,B!A1+1)\n17179869184\t=SUM(A!A1:B1)\n1\t1\n"
+    let hit = calculate_book(raw,0.0)?
+    assert hit.contains("0\t1\t1\t1\t8\n")
+    assert hit.contains("2\t1\t1\t1\t80\n")
+    assert hit.contains("17179869184\t1\t1\t1\t9\n")
+    assert hit.contains("\t25\t2\t1\t")
+    assert hit.contains("\n0\t26\t") && hit.contains("\n17179869184\t26\t")
+    assert !hit.contains("\n2\t26\t")
+}
+
+test "nonconvergence leaves the last full pass with diagnostics" {
+    let raw = "T\tTest\n0\t=1-A1\n1\t=A1+3\nP\t1\nE\t5\t0.001\n"
+    let hit = calculate_book(raw,0.0)?
+    assert hit.contains("0\t1\t1\t1\t1\n")
+    assert hit.contains("1\t1\t1\t1\t4\n")
+    assert hit.contains("\n5\t25\t1\t0\t")
+    assert (try calculate_book("T\tTest\nE\t32768\t0.001\n",0.0)) is .Err(_)
+    assert (try calculate_book("T\tTest\nE\t100\t-1\n",0.0)) is .Err(_)
+}
+
+test "iteration replays spills without losing the scalar loop" {
+    let src = "T\tTest\nE\t4\t0.01\n0\t=MIN(3,A1+1)\n1\t=SEQUENCE(1,2,A1)\n3\t=C1*2\nP\t1\n"
+    let result = calculate_book(src,0.0)?
+    assert result.contains("3\t1\t1\t1\t8\n")
+    assert result.contains("\n4\t25\t1\t1\t")
+}
+
+test "manual mode retains formula identity with scalar and spill caches" {
+    let raw = "T\tPlan\n0\t3\n1\t=A1*4\n2\t=FORMULATEXT(B1)\n3\t=SEQUENCE(2,2)\n5\t=SUM(D1#)+B1\n"
+    let held = "M1\t1\t4\nMA3\t2\t2\t1\t6\t1\t7\t1\t8\t1\t9\n"
+    let deferred = calculate_book("$raw$held",0.0)?
+    assert deferred.contains("1\t1\t1\t1\t4\n")
+    assert deferred.contains("2\t2\t1\t1\t=A1*4\n")
+    assert deferred.contains("3\t1\t2\t2\t6\n")
+    assert deferred.contains("16388\t1\t0\t0\t9\n")
+    assert deferred.contains("5\t1\t1\t1\t34\n")
+    assert calculate_book(raw,0.0)?.contains("5\t1\t1\t1\t22\n")
+    assert (try calculate_book("${raw}M0\t1\t11\n",0.0)) is .Err(_)
+    assert (try calculate_book("${raw}MA3\t1\t2\t1\t10\n",0.0)) is .Err(_)
+}

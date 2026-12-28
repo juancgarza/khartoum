@@ -1,0 +1,40 @@
+namespace khartoum
+
+test "CSV split to rows preserves adjacent fields, quoted delimiters, blanks and embedded newlines" {
+    let src = DataFrame {columns:["Code","Stops","Count"],cells:[
+        "s10","sA,\"B, C\",\"D\"\"E\",\nF,","n2","s20","","n3","s30","e#N/A","n4","s40","s","n5"]}
+    let split = DataStep {op:"split",mode:"rows",fields:["Stops"],args:[",","csv"]}
+    assert frame_text([src],[split])?=="Code|Stops|Count\ns10|sA|n2\ns10|sB, C|n2\ns10|sD\"E|n2\ns10|s\nF|n2\ns10|s|n2\ns20||n3\ns30|e#N/A|n4\ns40|s|n5"
+    let city = DataFrame {columns:["Cities"],cells:["sRío ⇒ \"São ⇒ San\" ⇒ 東京"]}
+    assert frame_text([city],[DataStep {op:"split",mode:"rows",fields:["Cities"],args:[" ⇒ ","csv"]}])?=="Cities\nsRío\nsSão ⇒ San\ns東京"
+}
+
+test "CSV split to columns rejects malformed quotes and respects the selected excess-field policy" {
+    let src = DataFrame {columns:["Name"],cells:["s\"One, first\",Two,Three","s=4+4","s,", ""]}
+    let split = DataStep {op:"split",mode:"every",fields:["Name"],args:[",","csv"],labels:["A","B"]}
+    assert !(try frame_text([src.clone()],[split.clone()])).is_ok()
+    split.args.push("ignore")
+    assert frame_text([src],[split.clone()])?=="A|B\nsOne, first|sTwo\ns=4+4|\ns|s\n|"
+    let bad = DataFrame {columns:["Name"],cells:["s\"bad"]}
+    assert !(try frame_text([bad],[split])).is_ok()
+}
+
+test "query conversions retain a date and time, four-place currency and the any type" {
+    let src = DataFrame {columns:["Stamp","Price","ID"],cells:["n45123.5","s1.23455","s002","n45211","n-1.23445","b0","", "n0.00005", "n0"]}
+    let ops: Vec<DataStep> = [DataStep {op:"type",mode:"datetime",fields:["Stamp"]},
+        DataStep {op:"type",mode:"currency",fields:["Price"]},
+        DataStep {op:"type",mode:"any",fields:["ID"]}]
+    assert frame_text([src],ops)?=="Stamp|Price|ID\nd45123.5|n1.2346|s002\nd45211|n-1.2344|b0\n|n0|n0"
+    let names = DataFrame {columns:["a","b","c","d"],cells:["","sGross","sGross","n2019","sA","n1","n2","n3"]}
+    assert frame_text([names],[DataStep {op:"promote"}])?=="Column1|Gross|Gross_1|2019\nsA|n1|n2|n3"
+}
+
+test "a CSV empty field remains empty text but missing numeric values do not become zero" {
+    let src = DataFrame {columns:["Note","Votes","Price","Cost"],cells:[
+        "s","s","s","s", "","s0","s0.00","s0","s0","sx","s?","sno"]}
+    let ops: Vec<DataStep> = [DataStep {op:"type",mode:"text",fields:["Note"]},
+        DataStep {op:"type",mode:"integer",fields:["Votes"]},
+        DataStep {op:"type",mode:"number",fields:["Price"]},
+        DataStep {op:"type",mode:"currency",fields:["Cost"]}]
+    assert frame_text([src],ops)?=="Note|Votes|Price|Cost\ns|||\n|n0|n0|n0\ns0|e#VALUE!|e#VALUE!|e#VALUE!"
+}

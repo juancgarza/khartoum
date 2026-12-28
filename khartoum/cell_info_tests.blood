@@ -1,0 +1,23 @@
+namespace khartoum
+
+test "CELL uses lock and display metadata from its own sheet" {
+    let result = calculate_book("T\tRaw\nT\tRead\nOC0\t1\nOR1\t0\nO0\t33\nOW0\t14\n0\t=\"hidden\"\n17179869184\t=CELL(\"protect\",Raw!A1)\n17179869185\t=CELL(\"protect\",Raw!A2)\n17179869186\t=FORMULATEXT(Raw!A1)\n17179869187\t=CELL(\"prefix\",Raw!A1)\n17179869188\t=CELL(\"width\",Raw!A1)\n17179869190\t=ISFORMULA(Raw!A1)",0.0)?
+    assert result.contains("17179869184\t1\t1\t1\t0\n")
+    assert result.contains("17179869185\t1\t1\t1\t1\n")
+    assert result.contains("17179869186\t16\t1\t1\t#N/A")
+    assert result.contains("17179869187\t2\t1\t1\t^\n")
+    assert result.contains("17179869188\t1\t2\t1\t13\n")
+    assert result.contains("17179869189\t4\t0\t0\tFALSE\n")
+    assert result.contains("17179869190\t4\t1\t1\tTRUE\n")
+}
+
+test "CELL built-in format codes" {
+    let source = "T\tFormats\nS0\t$$#,##0.00_);[Red]($$#,##0.00)\nS1\t0.00%\nS2\tdd-mmm-yy\nS3\th:mm:ss AM/PM\nS4\t(#,##0)\n16384\t=CELL(\"format\",A1)\n16385\t=CELL(\"color\",A1)\n16386\t=CELL(\"format\",B1)\n16387\t=CELL(\"format\",C1)\n16388\t=CELL(\"format\",D1)\n16389\t=CELL(\"parentheses\",E1)"
+    let result = calculate_book(source,0.0)?
+    assert result.contains("16384\t2\t1\t1\tC2-\n")
+    assert result.contains("16385\t1\t1\t1\t1\n")
+    assert result.contains("16386\t2\t1\t1\tP2\n")
+    assert result.contains("16387\t2\t1\t1\tD1\n")
+    assert result.contains("16388\t2\t1\t1\tD6\n")
+    assert result.contains("16389\t1\t1\t1\t1\n")
+}

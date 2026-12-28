@@ -1,0 +1,181 @@
+namespace khartoum
+
+// Run declarative checks against every data row. Worksheet addresses, formula
+// text and display strings stay with the caller. Only the positions of the
+// failures, in rule then source order, leave the engine.
+@derive(std.Json)
+priv struct TableRule {
+    field: str,
+    rule: str,
+    left: str = "",
+    right: str = "",
+    bound: str = "",
+    tolerance: str = "",
+}
+
+@derive(std.Json)
+priv struct TableChecks {
+    frame: DataFrame,
+    rules: Vec<TableRule>,
+    formulas: str = "",
+    offset: u64 = 0,
+    limit: u64 = 12,
+}
+
+@derive(std.Json)
+priv struct TableIssue {
+    rule: u64,
+    row: u64,
+}
+
+@derive(std.Json)
+priv struct TableCheckResult {
+    rows: u64,
+    count: Vec<u64> = [],
+    affected: u64 = 0,
+    total: u64 = 0,
+    items: Vec<TableIssue> = [],
+}
+
+priv struct TableCondition {
+    op: str,
+    col: u64,
+    left: u64 = 0,
+    right: u64 = 0,
+    bound: f64 = 0.0,
+    tolerance: f64 = 0.0,
+}
+
+priv fn table_condition(input: TableChecks,rule: TableRule) -> TableCondition fails { Fault } {
+    let op=rule.rule.clone()
+    let calc=matches(" sum product difference ",op)
+    let equality=op=="equals"
+    let bounded=op=="minimum" || op=="maximum"
+    let invalid=Fault { code: "Choose a valid table rule and its required fields." }
+    if op.contains(" ") || !matches(" present unique no_error number whole text date time boolean formula minimum maximum equals sum product difference ",op) {
+        fail invalid
+    }
+    if (calc || equality)==rule.left.is_empty() || calc==rule.right.is_empty() || bounded==rule.bound.is_empty() {
+        fail invalid
+    }
+    if op=="formula" && input.formulas.is_empty() { fail invalid }
+    let c=TableCondition {op:op.clone(),col:data_column(input.frame,rule.field)?}
+    if calc || equality { c.left=data_column(input.frame,rule.left)? }
+    if calc { c.right=data_column(input.frame,rule.right)? }
+    if bounded {
+        c.bound=std.num.parse_f64(rule.bound) ?? { fail invalid }
+        if !std.f64.is_finite(c.bound) { fail invalid }
+    }
+    if !rule.tolerance.is_empty() {
+        if !calc && !equality { fail invalid }
+        c.tolerance=std.num.parse_f64(rule.tolerance) ?? { fail invalid }
+        if !std.f64.is_finite(c.tolerance) || c.tolerance<0.0 { fail invalid }
+    }
+    c
+}
+
+priv fn table_populated(raw: str) -> bool {
+    if raw.is_empty() || raw.starts_with("e") { return false }
+    !raw.starts_with("s") || !raw[1..].trim().is_empty()
+}
+
+priv fn table_accepts(c: TableCondition,frame: DataFrame,base: u64,raw: str,flags: str) -> bool {
+    if c.op=="no_error" { return !raw.starts_with("e") }
+    if c.op=="formula" { return flags.byte(base+c.col)==49 && !raw.starts_with("e") }
+    if !table_populated(raw) { return false }
+    if c.op=="present" { return true }
+    if c.op=="text" { return raw.starts_with("s") }
+    if c.op=="date" { return raw.starts_with("d") }
+    if c.op=="time" { return raw.starts_with("t") }
+    if c.op=="boolean" { return raw.starts_with("b") }
+    if c.op=="equals" {
+        let other=frame.cells[base+c.left].clone()
+        if !table_populated(other) { return false }
+        if !raw.starts_with("n") { return analysis_key(raw)==analysis_key(other) }
+        return other.starts_with("n") && std.f64.abs(data_value(raw).number-data_value(other).number)<=c.tolerance
+    }
+    if !raw.starts_with("n") { return false }
+    if c.op=="number" { return true }
+    let actual=data_value(raw).number
+    if c.op=="whole" { return std.f64.floor(actual)==actual }
+    if c.op=="minimum" { return actual>=c.bound }
+    if c.op=="maximum" { return actual<=c.bound }
+    let left=frame.cells[base+c.left].clone()
+    let right=frame.cells[base+c.right].clone()
+    if !left.starts_with("n") || !right.starts_with("n") { return false }
+    let a=data_value(left).number
+    let b=data_value(right).number
+    let expected=if c.op=="product" { a*b } else if c.op=="sum" { a+b } else { a-b }
+    std.f64.is_finite(expected) && std.f64.abs(actual-expected)<=c.tolerance
+}
+
+priv fn table_flags(frame: DataFrame,formulas: str) fails { Fault } {
+    if !formulas.is_empty() {
+        let invalid=Fault { code: "Expected one formula flag for each table cell." }
+        if formulas.len()!=frame.cells.len() { fail invalid }
+        for i in 0..formulas.len() {
+            if formulas.byte(i)!=48 && formulas.byte(i)!=49 { fail invalid }
+        }
+    }
+}
+
+priv fn table_check(input: TableChecks) -> TableCheckResult fails { Fault } {
+    frame_check(input.frame)?
+    let rows=frame_rows(input.frame)
+    let width=input.frame.columns.len()
+    if rows==0 || width>64 || input.rules.is_empty() || input.rules.len()>16 {
+        fail Fault { code: "Choose 1 to 16 rules, up to 64 columns and at least one record." }
+    }
+    if input.limit==0 || input.limit>32 || input.offset>800000 { fail Fault { code: "Check the table result page." } }
+    table_flags(input.frame,input.formulas)?
+    // Check the entire request before scanning a column. Don't silently skip
+    // a missing field when a new month's export has a different schema.
+    let conditions: Vec<TableCondition> = []
+    for rule in input.rules { conditions.push(table_condition(input,rule)?) }
+    let report=TableCheckResult {rows}
+    let affected: Set<u64> = Set.new()
+    for j in 0..conditions.len() {
+        let c=conditions[j].clone()
+        let seen: Map<str,u64> = Map.new()
+        // A duplicate implicates the original occurrence as well. Mark both
+        // even when one falls outside the requested page of examples.
+        if c.op=="unique" {
+            for i in 0..rows {
+                let raw=input.frame.cells[i*width+c.col].clone()
+                if table_populated(raw) {
+                    let key=analysis_key(raw)
+                    let n=seen.get(key) ?? 0
+                    seen.insert(move key,n+1)
+                }
+            }
+        }
+        let before=report.total
+        for i in 0..rows {
+            let raw=input.frame.cells[i*width+c.col].clone()
+            let ok=if c.op=="unique" { table_populated(raw) && (seen.get(analysis_key(raw)) ?? 0)==1 }
+                else { table_accepts(c,input.frame,i*width,raw,input.formulas) }
+            if ok { continue }
+            let _=affected.insert(i)
+            if report.total>=input.offset && report.items.len()<input.limit {
+                report.items.push(TableIssue {rule:j+1,row:i+1})
+            }
+            report.total+=1
+        }
+        report.count.push(report.total-before)
+    }
+    report.affected=affected.len()
+    report
+}
+
+@export("check_table")
+pub fn check_table(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(input) ?? { return 0 }
+    let result = try {
+        let plan = std.json.decode<TableChecks>(text) ?? { fail Fault { code: "Expected typed table checks." } }
+        std.json.encode(table_check(plan)?)
+    } catch { Fault { code } => "\x01$code" }
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i] = result.byte(i) }
+    }
+    result.len().to_u32()
+}

@@ -1,0 +1,25 @@
+namespace khartoum
+
+// A rectangular sequence can be read by INDEX or a reducer without
+// allocating every grid cell. Bound the logical area too, so ordinary
+// consumers cannot turn a tiny input into unbounded work.
+priv fn large_sequence(mut sheet: Sheet,w: u64,h: u64,start: f64,step: f64) -> Value fails { Fault } {
+    let size=w*h
+    if size>TAB_ROWS { fail Fault {code:"#SPILL!"} }
+    if !std.f64.is_finite(start+step*(size-1).to_f64()) { fail Fault {code:"#NUM!"} }
+    let row: Vec<Value> = Vec.with_capacity(w)
+    for x in 0..w { row.push(number(start+step*x.to_f64())) }
+    let v=matrix_rows(mut sheet,w,h,row)?
+    sheet.arrays[v.matrix-1].sequence=true
+    sheet.arrays[v.matrix-1].step=step
+    v
+}
+
+// SUMPRODUCT visits a final varying row per column. A row stride of w
+// covers one complete pass across a generated rectangle.
+priv fn product_stride(sheet: Sheet,src: Operand) -> f64 {
+    if src.value.matrix>0 && sheet.arrays[src.value.matrix-1].sequence {
+        return sheet.arrays[src.value.matrix-1].step*src.area.width().to_f64()
+    }
+    column_step(sheet,src)
+}

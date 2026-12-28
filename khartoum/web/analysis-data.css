@@ -1,0 +1,97 @@
+/* Grouped questions share the worksheet palette and scale. */
+.panel.analyze-data{
+  width:min(940px,96vw);max-height:95dvh;overflow:auto;padding:20px 23px;
+  color:var(--ink);font-variant-numeric:tabular-nums
+}
+.analyze-data form{display:flex;flex-direction:column;max-height:calc(95dvh - 44px)}
+.analyze-data [hidden]{display:none!important}
+.analyze-data h2{white-space:nowrap}
+.panel.analyze-data section{
+  display:flex;flex-direction:column;min-height:0;gap:0;overflow:auto;margin:16px 0;
+  border-bottom:1px solid var(--line)
+}
+.panel.analyze-data select.ad-source{font:12px/normal var(--mono);max-width:min(52%,415px);height:35px;padding-block:4px;min-width:0;margin-left:8px}
+.ad-ask,.ad-headline,.ad-prompts,.ad-pager,.ad-records-head{display:flex;align-items:center;gap:10px}
+.ad-intro{min-width:0;padding:0 2px 16px;border-bottom:1px solid var(--line)}
+.ad-ask{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}
+.analyze-data .ad-ask input{font:15px var(--sans);height:41px;padding:6px 13px;min-width:0;width:100%}
+.analyze-data .ad-ask button{height:41px;gap:10px;padding:0 20px}
+.ad-prompts{gap:6px 8px;flex-wrap:wrap;margin:12px 0 16px}
+.analyze-data .ad-prompts button{
+  font:500 12px var(--sans);padding:6px 9px;min-width:0;max-width:100%;white-space:normal;
+  overflow-wrap:anywhere;height:auto;min-height:29px;text-align:left;color:var(--ink)
+}
+.analyze-data .ad-prompts button:hover{color:var(--strong);border-color:var(--accent)}
+.ad-options{display:flex;gap:10px;flex-wrap:wrap}
+.ad-options label{flex:1 1 124px;min-width:100px}
+.analyze-data select{font-size:13px;text-overflow:ellipsis;width:100%}
+.ad-options select{padding-left:9px;min-width:0}
+.analyze-data .aw-more{padding-top:9px}
+.analyze-data .aw-more summary{display:list-item}
+.analyze-data .ad-help{margin:7px 0 0;font:13px/1.45 var(--sans);color:var(--muted)}
+.ad-output{min-width:0;max-width:100%}
+.ad-answer,.ad-records{padding:18px 2px}
+.ad-headline{justify-content:space-between}
+.ad-headline .ad-caption{flex:1;min-width:0}
+.ad-answer h3,.ad-records h3{font:600 16px/1.4 var(--sans);margin:0;color:var(--strong);overflow-wrap:anywhere}
+.ad-census,.ad-members,.ad-more,.ad-status{color:var(--muted);font:12px/1.45 var(--sans)}
+.ad-census{display:block;padding-top:3px}
+.ad-total{font:500 24px var(--mono);color:var(--strong);max-width:50%;overflow-wrap:anywhere;text-align:right}
+.ad-answer .ad-blank,.ad-answer .ad-insight{font:500 13px/1.4 var(--sans);margin:9px 0 0;color:var(--ink);overflow-wrap:anywhere}
+.ad-trend{display:block;width:100%;height:106px;margin-top:14px;fill:var(--accent)}
+.ad-axis,.ad-curve{fill:none;stroke:var(--line);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.ad-curve{stroke:var(--accent);stroke-width:2}
+.ad-bars{margin:15px 0 12px;border-block:1px solid var(--line)}
+.analyze-data .ad-bar{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(60px,2fr) minmax(0,1fr) 71px;
+  gap:16px;align-items:center;width:100%;min-height:44px;height:auto;border:0;
+  border-radius:0;padding:10px 6px;background:none;text-align:left;white-space:normal;overflow-wrap:anywhere
+}
+.analyze-data .ad-bar+.ad-bar{border-top:1px solid var(--line)}
+.ad-bar .ad-name{font:500 13px/1.4 var(--sans);color:var(--ink);unicode-bidi:plaintext}
+.ad-bar .ad-metric{font:500 13px/1.4 var(--mono);color:var(--strong);text-align:right}
+.ad-members{text-align:right}
+.ad-bar .ad-flag{display:block;color:var(--strong);font:600 11px/1.45 var(--sans)}
+.ad-pattern,.ad-limit {font:500 13px/1.4 var(--sans);margin:7px 0 0;color:var(--ink);overflow-wrap:anywhere}
+.ad-pattern{border-left:2px solid var(--accent);padding-left:8px}
+.analyze-data .ad-limit{padding-top:0}
+.ad-track{position:relative;height:11px;border-radius:2px;background:var(--raised)}
+.ad-track::after{position:absolute;content:'';width:1px;top:-4px;bottom:-4px;left:var(--zero);background:var(--edge)}
+.ad-fill{position:absolute;top:0;bottom:0;background:var(--accent);border-radius:2px}
+.ad-fill.ad-loss{background:var(--muted)}
+.analyze-data .ad-bar:hover,.analyze-data .ad-bar:focus-visible{background:var(--panel)}
+.analyze-data button:focus-visible,.analyze-data summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ad-pager,.ad-records-head{flex-wrap:wrap}
+.ad-pager .ad-more{flex:1 1 160px}
+.analyze-data .ad-records .aw-table{max-height:380px;overflow:auto}
+.analyze-data .aw-ref{font:13px var(--mono);color:var(--link);padding-inline:1px}
+.analyze-data form>.row:last-child{flex-wrap:wrap;justify-content:flex-end}
+.analyze-data .ad-status{flex:1 1 225px;margin-right:12px}
+.analyze-data .problem{overflow-wrap:anywhere}
+@media(max-width:760px){
+  .panel.analyze-data{padding:14px}
+  .analyze-data form{max-height:calc(95dvh - 32px)}
+  .panel.analyze-data section{margin:11px 0}
+  .ad-options{gap:8px}
+  .ad-options label{flex:1 1 105px}
+  .analyze-data .ad-status{flex-basis:100%;margin:0}
+  .analyze-data form>.row:last-child{gap:7px}
+  .analyze-data form>.row:last-child button{font-size:12px;padding:5px 8px}
+  .analyze-data .ad-bar{grid-template-columns:1.25fr 1fr 1fr;gap:8px;padding-inline:3px}
+  .ad-members{display:none}
+  .ad-total{font-size:19px}
+  .ad-answer h3,.ad-records h3{font-size:14px}
+  .ad-prompts{gap:6px;margin:10px 0}
+  .ad-prompts button:nth-child(n+4){display:none}
+  .analyze-data .ad-ask button{padding:0 11px}
+  .ad-pager button,.ad-records button{font-size:12px}
+}
+@media(max-width:520px){
+  .analyze-data form>.row:last-child button svg,.ad-ask button svg{display:none}
+  .panel.analyze-data select.ad-source{margin-left:0;max-width:41%;font-size:11px}
+  .ad-options label{flex:1 1 84px;min-width:84px}
+  .ad-options select{font-size:12px;padding-inline:5px}
+  .analyze-data .ad-bar .ad-metric{font-size:12px}
+  .ad-total{font-size:17px}
+  .ad-headline{flex-wrap:wrap}
+}

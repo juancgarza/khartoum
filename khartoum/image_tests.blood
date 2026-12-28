@@ -1,0 +1,52 @@
+namespace khartoum
+
+test "IMAGE validates sources and dimensions before any host request" {
+    let s = Sheet.new()
+    s.set("A1","https://pictures.invalid/horse.png")?
+    assert s.eval("=IMAGE(A1)")=="#BLOCKED!"
+    assert s.eval("=IFERROR(IMAGE(A1),\"Unavailable\")")=="Unavailable"
+    assert s.image_requests.len()==1
+    assert s.eval("=IMAGE(3)")=="#VALUE!"
+    assert s.eval("=IMAGE(\"http://pictures.invalid/horse.png\")")=="#VALUE!"
+    assert s.eval("=IMAGE(A1,3)")=="#VALUE!"
+    assert s.eval("=IMAGE(A1,,3)")=="#VALUE!"
+    assert s.eval("=IMAGE(A1,,3,0)")=="#VALUE!"
+    assert s.eval("=IMAGE(A1,,1,1)")=="#VALUE!"
+    assert s.eval("=IMAGE(A1,,4)")=="#VALUE!"
+    assert s.eval("=IMAGE(A1,,1.1)")=="#VALUE!"
+    assert s.eval("=IMAGE(A1,,2,,30)")=="#VALUE!"
+    assert s.eval("=IMAGE(A1,,3,,45)")=="#BLOCKED!"
+    assert s.eval("=IMAGE(1/0)")=="#DIV/0!"
+    assert s.eval("=IFERROR(#BLOCKED!,42)")=="42"
+}
+
+test "pictures are typed cells, survive lookups and carry alt text and sizes" {
+    let results = calculate_book("T\tShop\nI0\titem1\n0\t'Saddle\n1\t=TYPE(A1)\n2\t=ISFORMULA(A1)\n3\t=IMAGE(\"https://stock.invalid/photo\",\"Halter\",3,40,60)\nJitem2\thttps://stock.invalid/photo\n4\t=IF(TRUE,D1,A1)\n5\t=IMAGE(\"https://stock.invalid/bad\")\nJ-\thttps://stock.invalid/bad\n6\t=XLOOKUP(1,{1},A1)\n",0.0)?
+    assert results.contains("0\t2\t1\t1\tSaddle\n0\t22")
+    assert results.contains("1\t1\t1\t1\t128\n")
+    assert results.contains("2\t4\t1\t1\tFALSE\n")
+    assert results.contains("3\t2\t1\t1\tHalter\n3\t22")
+    assert results.contains("\"key\":\"item2\"")
+    assert results.contains("\"width\":60")
+    assert results.contains("\"height\":40")
+    assert results.contains("4\t2\t1\t1\tHalter\n4\t22")
+    assert results.contains("5\t16\t1\t1\t#CONNECT!\n")
+    // A one-cell XLOOKUP return range has the one-cell spill marker.
+    assert results.contains("6\t2\t1\t0\tSaddle\n6\t22")
+}
+
+test "IMAGE broadcasts arguments independently and never fetches remote content" {
+    let source = "T\tTeam\n0\thttps://test.invalid/a\n16384\thttps://test.invalid/b\n32768\thttps://test.invalid/a\n1\t=IMAGE(A1:A3,{\"Top\";\"Middle\";\"Bottom\"},3,,40)\nJz1\thttps://test.invalid/a\n"
+    let out = calculate_book(source,0.0)?
+    assert out.contains("1\t2\t1\t3\tTop\n1\t22")
+    assert out.contains("16385\t16\t0\t0\t#BLOCKED!\n")
+    assert out.contains("32769\t2\t0\t0\tBottom\n32769\t22")
+    assert out.contains("0\t23\t0\t0\thttps://test.invalid/b\n")
+}
+
+test "picture lookups use the asset, not its position or caption" {
+    let r = calculate_book("T\tShop\nI0\tred\nI1\tblue\nI2\tblue\n0\tJacket\n1\tJacket\n2\tCoat\n3\t=XMATCH(C1,A1:B1)\n4\t=XLOOKUP(C1,A1:B1,{7,11})\n5\t=XMATCH(0,A1:B1)\n",0.0)?
+    assert r.contains("3\t1\t1\t1\t2\n")
+    assert r.contains("\t11\n")
+    assert r.contains("5\t16\t1\t1\t#N/A\n")
+}

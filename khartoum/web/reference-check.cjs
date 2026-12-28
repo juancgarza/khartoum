@@ -1,87 +1,156 @@
-// Offline compatibility checks only. Nothing in the worksheet imports this
-// module, the reference implementation, or its Wasm binary.
+'use strict';
+// An independent cell-by-cell oracle. No calls back into the formula
+// parser to construct expected totals, even for cross-sheet area lists.
 const assert=require('node:assert/strict');
-const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-require('./bundle.cjs');
-const {engines,compile}=require('./pack.cjs');
-const file=name=>fs.readFileSync(path.join(__dirname,name),'utf8');
-async function main(){
-  const iron=await import('@ironcalc/wasm-xlsx');
-  const binary=fs.readFileSync(path.join(path.dirname(require.resolve('@ironcalc/wasm-xlsx')),'wasm_bg.wasm'));
-  iron.initSync({module:binary});
-  const html=compile();
-  assert(!html.includes(binary.subarray(0,300).toString('base64')),'Worksheet contains the test engine');
-  assert(!/\b(?:Iron|Codec)\.(?:Model|initSync|getTokens|quoteName)\b/.test(html));
-  const wasm=new WebAssembly.Module(Buffer.from(engines().sheet,'base64'));
-  assert.deepEqual(WebAssembly.Module.imports(wasm).map(i=>i.name),['kh_sheet_request']);
-  const engine=new WebAssembly.Instance(wasm,{env:{kh_sheet_request(){throw Error('Unexpected macro call')}}}).exports;
-  engine.__wasm_call_ctors();
-  const api=vm.runInNewContext(file('blood-model.js')+'\n;({runBloodWorkbook,bloodResults,supportedFunctions})',{TextDecoder,TextEncoder});
-  const known=api.supportedFunctions(engine);
-  assert(known.size>=492);
-  for(const name of Object.keys(require('./function-data.json')))assert(known.has(name),name);
-  const reference=new iron.Model('Compatibility','en','UTC','en');
-  try{
-    reference.pauseEvaluation();
-    const records=['T\tSheet1'];
-    function set(x,y,raw){
-      records.push(((y-1)*16384+x-1)+'\t'+raw);
-      reference.setUserInput(0,y,x,raw);
-    }
-    for(let n=1;n<=16;n++){
-      set(1,n,String(n));
-      set(2,n,String(30-n*2));
-      set(3,n,['a','b','a'][n%3]);
-    }
-    const cases=[
-      'SUM(A1:A16)','PRODUCT(A1:A6)','AVERAGE(B2:B9)','COUNT(A1:C16)','COUNTA(A1:C16)','COUNTBLANK(A1:A20)',
-      'MIN(B1:B16)','MAX(A1:A16)','MEDIAN(A1:A16)','LARGE(A1:A16,3)','SMALL(B1:B16,2)',
-      'SUMIF(C1:C16,"a",A1:A16)','COUNTIFS(C1:C16,"a",B1:B16,">0")','SUMPRODUCT(A1:A16,B1:B16)',
-      'IFERROR(1/0,"empty")','IF(AND(A1>0,B1>1),A2,0)','IFNA(NA(),4)','NOT(FALSE)','ISNUMBER(A1)','ISTEXT(C1)',
-      'INDEX(B1:B16,4)','MATCH(3,A1:A16,0)','VLOOKUP(9,A1:C16,2,FALSE)','XLOOKUP(4,A1:A16,B1:B16)',
-      'LEFT("North",3)','TRIM("  fast    horse  ")','SUBSTITUTE("open","e","a")','TEXTJOIN("-",TRUE,C1:C5)',
-      'LEN("worksheet")','BIN2DEC("1010")','DEC2HEX(31)','CONVERT(3,"m","cm")','COMPLEX(2,3)',
-      'ROUND(6.25,1)','ABS(-3)','GCD(30,18,24)','LCM(12,18)','SIN(0)','MOD(-5,3)','POWER(3,4)',
-      'SLOPE(B1:B16,A1:A16)','CORREL(A1:A16,B1:B16)','TEXT(DATE(2026,2,1),"yyyy-mm-dd")','YEAR(DATE(2020,4,9))',
-      'LET(tax,0.2,100*(1+tax))','LAMBDA(n,n*n)(6)','REDUCE(0,A1:A16,LAMBDA(total,item,total+item))',
-      '1/0','NA()','3+2*4^2','(3+2)*4','A1&":"&C2',
-      'BIN2HEX("1111")','OCT2DEC("377")','DEC2OCT(256)','HEX2DEC("FF")',
-      'BITXOR(15,5)','BITOR(4,1)','BITAND(14,6)','BITLSHIFT(3,2)','BITRSHIFT(16,2)',
-      'DELTA(3,3)','GESTEP(2,3)','IMABS("3+4i")','IMREAL("3-4i")','IMAGINARY("3-4i")',
-      'IMSUM("2+3i","1+4i")','IMPRODUCT("3+2i","2-3i")','IMCONJUGATE("3+4i")',
-      'MDETERM({1,2;3,4})','COMBIN(8,3)','PERMUT(8,3)','BASE(42,2)','DECIMAL("2A",16)',
-      'ROMAN(2026)','ARABIC("MMXXVI")','FACTDOUBLE(9)','MULTINOMIAL(2,3,4)',
-      'NORM.S.DIST(0,TRUE)','BINOM.DIST(2,4,0.5,FALSE)','EXPON.DIST(0,2,TRUE)',
-      'AVERAGEIFS(A1:A16,C1:C16,"a")','INTERCEPT(B1:B16,A1:A16)','RSQ(B1:B16,A1:A16)',
-      'FORECAST(20,B1:B16,A1:A16)','DEVSQ(A1:A16)','AVEDEV(A1:A16)','MEDIAN(B1:B16)',
-      'ROUND(GEOMEAN(A1:A16),5)','ROUND(HARMEAN(A1:A16),5)','QUARTILE.INC(A1:A16,1)',
-      'DAYS(DATE(2024,3,1),DATE(2024,2,28))','DAYS360(DATE(2020,1,1),DATE(2021,1,1))',
-      'DOLLARDE(1.125,16)','DOLLARFR(1.125,16)','SYD(1000,100,9,1)',
-    ];
-    for(let n=1;n<=16;n++)cases.push('A'+n+'*2+B'+n,'SUM($A$1:A'+n+')','IF(B'+n+'>5,"big","small")');
-    cases.forEach((f,i)=>set(4,i+1,'='+f));
-    set(5,1,'=SEQUENCE(3,2,1,2)');
-    set(7,1,'=SORT(A1:B16,2)');
-    set(9,1,'=FILTER(A1:A16,C1:C16="b")');
-    set(10,1,'=UNIQUE(C1:C16)');
-    reference.resumeEvaluation();reference.evaluate();
-    const output=api.runBloodWorkbook(engine,records.join('\n'),46000);
-    const result=new Map(Array.from(api.bloodResults(output),r=>[r.id,r]));
-    const errors=[];
-    let checked=0;
-    for(let x=4;x<=10;x++){
-      for(let y=1;y<=(x===4?cases.length:17);y++){
-        const expected=reference.getFormattedCellValue(0,y,x);
-        const actual=result.get((y-1)*16384+x-1);
-        if(expected===''&&!actual)continue;
-        const type=reference.getCellType(0,y,x);
-        const equal=actual?.type===type&&(type===1?Math.abs(+actual.text-Number(expected.replace(/[,$]/g,'')))<1e-8:actual.text===expected);
-        checked++;
-        if(!equal)errors.push({x,y,formula:x===4?cases[y-1]:undefined,expected,type,actual});
-      }
-    }
-    assert.deepEqual(errors,[]);
-    console.log(checked+' result and type comparisons passed. Blood exposes '+known.size+' functions.');
-  }finally{reference.free()}
+const {BloodWorkbook}=require('./model-node.cjs').loadModel();
+const book=new BloodWorkbook(['Summary',"Lane, O'Brien"]),checks=[];
+let state=17836;
+const pick=n=>{state=(Math.imul(1664525,state)+1013904223)>>>0;return (state>>>8)%n};
+const tab="'Lane, O''Brien'!";
+const label=(x,y)=>String.fromCharCode(65+x)+(y+1);
+const grid=Array.from({length:19},(_,y)=>Array.from({length:9},(_,x)=>{
+  const n=pick(137)-24;
+  book.setUserInput(1,y+1,x+1,''+n);return n;
+}));
+function rectangle(){
+  const l=pick(9),t=pick(19),r=l+pick(9-l),d=t+pick(19-t),ids=[];
+  for(let y=t;y<=d;y++)for(let x=l;x<=r;x++)ids.push(y*9+x);
+  const start=label(l,t),end=label(r,d);
+  return {l,t,r,d,ids,formula:tab+(pick(2)?start+':'+end:end+':'+start)};
 }
-main().catch(error=>{console.error(error);process.exitCode=1});
+const number=id=>grid[Math.floor(id/9)][id%9],sum=ids=>ids.reduce((t,k)=>t+number(k),0);
+function check(formula,value){
+  book.setUserInput(0,checks.length+1,1,'='+formula);
+  checks.push([formula,String(value)]);
+}
+for(let n=0;n<256;n++){
+  const blocks=Array.from({length:2+pick(4)},rectangle);
+  const chosen=pick(blocks.length),{l,t,r,d}=blocks[chosen],x=l+pick(r-l+1),y=t+pick(d-t+1);
+  const cells=blocks.flatMap(range=>range.ids),source=blocks.map(range=>range.formula).join(',');
+  const name='Block_'+n;
+  const area=n<32?name:'('+source+')';
+  if(n<32)book.newDefinedName(name,null,source);
+  const target=rectangle();
+  const filtered=blocks.map(b=>b.ids.filter(id=>target.ids.includes(id))).filter(a=>a.length);
+  const overlap=area+' '+target.formula;
+  check('SUM('+area+')',sum(cells));
+  check('COUNT('+area+')',cells.length);
+  check('MAX('+area+')',Math.max(...cells.map(number)));
+  check('MIN('+area+')',Math.min(...cells.map(number)));
+  check('AREAS('+area+')',blocks.length);
+  check('INDEX('+area+','+(y-t+1)+','+(x-l+1)+','+(chosen+1)+')',grid[y][x]);
+  check('SUM(INDEX('+area+',0,0,'+(chosen+1)+'))',sum(blocks[chosen].ids));
+  check('AREAS('+overlap+')',filtered.length||'#NULL!');
+  check('SUM('+overlap+')',filtered.length?sum(filtered.flat()):'#NULL!');
+  check('SUM('+target.formula+' '+blocks[0].formula+')',(()=>{const a=blocks[0].ids.filter(k=>target.ids.includes(k));return a.length?sum(a):'#NULL!'})());
+}
+// For nonempty rows compute the expected answers by visiting the actual
+// orders. For a million generated rows use a separate integer summation.
+for(let n=0;n<64;n++){
+  const x=pick(9),c=String.fromCharCode(65+x),range=tab+c+':'+c;
+  const min=1+pick(99),positions=grid.flatMap((row,i)=>row[x]>=min?[i+1]:[]);
+  check('MAX(('+range+'>='+min+')*ROW('+range+'))',positions.at(-1)||0);
+  check('SUM(IF('+range+'>='+min+',ROW('+range+'),0))',positions.reduce((s,k)=>s+k,0));
+  check('SUM(ROW('+range+')*'+range+')',grid.reduce((s,row,i)=>s+row[x]*(i+1),0));
+  const count=250001+pick(798576),start=pick(53)-26,step=pick(15)-7;
+  const series='SEQUENCE('+count+',1,'+start+','+step+')';
+  let total=0;
+  for(let i=0;i<count;i++)total+=start+i*step;
+  check('SUM('+series+')',total);
+  check('INDEX('+series+','+count+')',start+(count-1)*step);
+}
+// Stay within the exact integer range for every term and partial sum.
+// These expected results never use a closed-form series or moment.
+for(let n=0;n<64;n++){
+  const count=250001+pick(24000),x0=pick(501)-250,y0=pick(501)-250,dx=pick(2)?1:-1,dy=pick(2)?1:-1;
+  const seq=(x,d)=>'SEQUENCE('+count+',1,'+x+','+d+')';
+  const threshold=pick(100)-50,sign=pick(2)?'<=':'>',op=pick(2)?'=':'<>';
+  let dot=0,retained=0,matches=0;
+  for(let i=0;i<count;i++){
+    const x=x0+i*dx,y=y0+i*dy;
+    dot+=x*y;
+    if(sign==='<='?x<=threshold:x>threshold)retained+=y;
+    if(op==='='?x===threshold:x!==threshold)matches++;
+  }
+  const left=seq(x0,dx),right=seq(y0,dy);
+  check('SUMPRODUCT('+left+','+right+')',dot);
+  check('SUM(IF('+left+sign+threshold+','+right+',0))',retained);
+  check('SUM(--('+left+op+threshold+'))',matches);
+}
+book.evaluate();
+for(const [i,[formula,value]] of checks.entries())assert.equal(book.getCell(0,i+1,1).text,value,formula);
+console.log(checks.length+' reference and sequence results agree with individually enumerated values');
+
+// A few thousand stored values, including row 1,048,576. Compare
+// arbitrary column rectangles and pairs against explicit row objects.
+const sparse=new BloodWorkbook(['Output','Orders']),physical=new Map(),summaries=[];
+for(let i=0;i<440;i++){
+  const y=i?1+pick(1048575):1048576,values=physical.get(y)||Array(10).fill(null);
+  for(let x=0;x<10;x++)if(!i||pick(4)!==0){
+    const value=pick(1000)-500;values[x]=value;sparse.setUserInput(1,y,x+1,String(value));
+  }
+  physical.set(y,values);
+}
+function expect(formula,value){
+  sparse.setUserInput(0,summaries.length+1,1,'='+formula);
+  summaries.push([formula,value]);
+}
+const area=(x,w)=>'Orders!'+String.fromCharCode(65+x)+':'+String.fromCharCode(64+x+w);
+for(let i=0;i<64;i++){
+  const width=1+pick(7),a=pick(11-width),b=pick(11-width),source=area(a,width);
+  let total=0,count=0,product=0;
+  for(const row of physical.values())for(let j=0;j<width;j++){
+    if(row[a+j]!=null){count++;total+=row[a+j]}
+    product+=(row[a+j]??0)*(row[b+j]??0);
+  }
+  expect('SUM('+source+')',total);
+  expect('COUNTBLANK('+source+')',1048576*width-count);
+  expect('COUNT('+source+')',count);
+  expect('SUMPRODUCT('+source+','+area(b,width)+')',product);
+}
+sparse.evaluate();
+for(const [i,[formula,value]] of summaries.entries())assert.equal(sparse.getCell(0,i+1,1).text,String(value),formula);
+console.log(summaries.length+' sparse full-column results agree with '+physical.size+' scattered rows');
+
+// Generate both notations independently, including full bands, mixed
+// anchors, leading Unicode, quoted addresses and structured selectors.
+const {book:style,canonicalFormula,formulaR1C1}=require('./model-node.cjs').loadModel();
+style.r1c1=true;
+style.formulaLanguage='fr';
+style.formulaSyntax='decimalComma';
+assert.equal(canonicalFormula('=SOMME(R1C1:R2C1;1,25)',3,4),'=SUM($A$1:$A$2,1.25)');
+delete style.formulaLanguage;
+delete style.formulaSyntax;
+const letters=n=>{
+  let name='';
+  for(n++;n;n=Math.floor((n-1)/26))name=String.fromCharCode(65+(n-1)%26)+name;
+  return name;
+};
+function coordinate(x,y,kind){
+  const row=pick(1048576),column=pick(16384),rx=pick(2),ry=pick(2);
+  const a=(kind===1?'':(rx?'':'$')+letters(column))+(kind===2?'':(ry?'':'$')+(row+1));
+  const relative=v=>v?'['+v+']':'';
+  const r=(kind===2?'':'R'+(ry?relative(row-y):row+1))+(kind===1?'':'C'+(rx?relative(column-x):column+1));
+  return [a,r];
+}
+let converted=0;
+for(let j=0;j<8192;j++){
+  const x=pick(16384),y=pick(1048576),axis=pick(3);
+  const a=coordinate(x,y,axis),b=coordinate(x,y,axis);
+  const begin='=IF("🐎R3C2"="A1", SUM('+(j%3===0?tab:j%3===1?'Q1:Q3!':'') ;
+  const end='),Orders[[#Data],[R1C1]])';
+  const [standard,alternate]=[0,1].map(i=>begin+a[i]+(axis&&i&&a[i]===b[i]?'':':'+b[i])+end);
+  assert.equal(formulaR1C1(standard,x,y),alternate);
+  assert.equal(canonicalFormula(alternate,x,y),standard);
+  converted+=2;
+}
+for(const [source,rc] of [
+  ['=INDEX(2:2,1)','=INDEX(R[-1],1)'],['=COUNTIF(B:B,"R1")','=COUNTIF(C[-1],"R1")'],
+  ['=LET(r,A1,r+1)','=LET(r,R[-2]C[-2],r+1)'],['=SUM(C3#)','=SUM(RC#)'],
+  ['=MyTable[R]+Data[@C]+C3.[R1C1]','=MyTable[R]+Data[@C]+RC.[R1C1]'],
+  ['=INDIRECT("R[-1]C",FALSE)+[3]Costs!A$5','=INDIRECT("R[-1]C",FALSE)+[3]Costs!R5C[-2]']
+]){
+  assert.equal(formulaR1C1(source,2,2),rc);assert.equal(canonicalFormula(rc,2,2),source);converted+=2;
+}
+assert.equal(canonicalFormula('=R0C+#REF!+RC[1]+RC[-1]+R1048577C1',0,0),'=#REF!+#REF!+B1+#REF!+#REF!');
+console.log(converted+' A1 and R1C1 notation checks passed');

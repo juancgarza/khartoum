@@ -1,0 +1,76 @@
+namespace khartoum
+
+test "URL encoding escapes UTF-8 bytes once and keeps URI unreserved characters" {
+    let s = Sheet.new()
+    assert s.eval("=ENCODEURL(\"https://example.com/tack & feed?size=M/L#1\")")=="https%3A%2F%2Fexample.com%2Ftack%20%26%20feed%3Fsize%3DM%2FL%231"
+    assert s.eval("=ENCODEURL(\"ñ東🐴%.-_~\")")=="%C3%B1%E6%9D%B1%F0%9F%90%B4%25.-_%7E"
+    assert group_grid(mut s,"ENCODEURL({\"30%\";\"a b\";\"\"})")?=="30%25\na%20b\n"
+    assert s.eval("=ENCODEURL(REPT(\" \",12000))")=="#VALUE!"
+    assert s.eval("=ENCODEURL(1/0)")=="#DIV/0!"
+}
+
+test "Japanese character width conversion covers paired katakana and mixed scripts" {
+    let s = Sheet.new()
+    assert s.eval("=ASC(\"ＡＢ\")")=="ＡＢ"
+    assert s.eval("=DBCS(\"AB\")")=="AB"
+    s.formula_locale = "ja-JP"
+    assert s.eval("=DBCS(\"KH-10 ｶﾀｶﾅ\")")=="ＫＨ－１０　カタカナ"
+    assert s.eval("=JIS(\"ｶﾞｯﾂﾎﾟｰｽﾞ\")")=="ガッツポーズ"
+    assert s.eval("=DBCS(\"ｻﾞｳﾞﾀﾞﾍﾟﾎﾞ\")")=="ザヴダペボ"
+    assert s.eval("=JIS(\"｡｢馬｣､🐴･\")")=="。「馬」、🐴・"
+    assert s.eval("=ASC(JIS(\"LEFT 123 / ｳﾞｨｰﾅｽ!\"))")=="LEFT 123 / ｳﾞｨｰﾅｽ!"
+    assert group_grid(mut s,"DBCS({\"ｱ\",\"ﾝ\"})")?=="ア|ン"
+}
+
+test "BAHTTEXT rounds to satang and handles millions, ones, tens and negatives" {
+    let s = Sheet.new()
+    assert s.eval("=BAHTTEXT(0)")=="ศูนย์บาทถ้วน"
+    assert s.eval("=BAHTTEXT(0.01)")=="หนึ่งสตางค์"
+    assert s.eval("=BAHTTEXT(-12.38)")=="ลบสิบสองบาทสามสิบแปดสตางค์"
+    assert s.eval("=BAHTTEXT(101)")=="หนึ่งร้อยเอ็ดบาทถ้วน"
+    assert s.eval("=BAHTTEXT(20.21)")=="ยี่สิบบาทยี่สิบเอ็ดสตางค์"
+    assert s.eval("=BAHTTEXT(1234)")=="หนึ่งพันสองร้อยสามสิบสี่บาทถ้วน"
+    assert s.eval("=BAHTTEXT(1000001)")=="หนึ่งล้านเอ็ดบาทถ้วน"
+    assert s.eval("=BAHTTEXT(2000011)")=="สองล้านสิบเอ็ดบาทถ้วน"
+    assert s.eval("=BAHTTEXT(1.999)")=="สองบาทถ้วน"
+    assert s.eval("=BAHTTEXT(\"cash\")")=="#VALUE!"
+}
+
+test "EUROCONVERT fixed conversion, precision and unsupported codes" {
+    let s = Sheet.new()
+    assert s.eval("=EUROCONVERT(1.20,\"DEM\",\"EUR\")")=="0.61"
+    assert s.eval("=EUROCONVERT(1,\"frf\",\"EUR\",TRUE,3)")=="0.152"
+    assert s.eval("=EUROCONVERT(1,\"frf\",\"EUR\",FALSE,3)")=="0.15"
+    assert s.eval("=ROUND(EUROCONVERT(1,\"FRF\",\"DEM\",TRUE,3),8)")=="0.29728616"
+    assert s.eval("=EUROCONVERT(1,\"EUR\",\"ITL\")")=="1936"
+    assert s.eval("=EUROCONVERT(1,\"EUR\",\"PTE\")")=="200"
+    assert s.eval("=EUROCONVERT(1,\"EUR\",\"BEF\",TRUE)")=="40.3399"
+    assert s.eval("=EUROCONVERT(1.953,\"EUR\",\"EUR\")")=="1.953"
+    assert s.eval("=EUROCONVERT(1,\"DEM\",\"USD\")")=="#VALUE!"
+    assert s.eval("=EUROCONVERT(1,\"DEM\",\"EUR\",TRUE,2)")=="#VALUE!"
+    assert s.eval("=EUROCONVERT(1,\"DEM\",\"EUR\",FALSE,3.5)")=="#VALUE!"
+}
+
+test "western CHAR and CODE preserve ANSI bytes independently of Unicode functions" {
+    let s = Sheet.new()
+    assert s.eval("=CHAR(128)")=="€"
+    assert s.eval("=CHAR(151)")=="—"
+    assert s.eval("=CODE(\"€1\")")=="128"
+    assert s.eval("=CODE(\"馬\")")=="63"
+    assert s.eval("=UNICODE(CHAR(128))")=="8364"
+    assert s.eval("=SUM(--(CODE(CHAR(SEQUENCE(255)))=SEQUENCE(255)))")=="255"
+}
+
+test "clean removes control codes without touching multibyte letters or printable currency" {
+    let s = Sheet.new()
+    assert s.eval("=CLEAN(UNICHAR(128)&\"€ñ🐴\"&UNICHAR(159)&CHAR(10))")=="€ñ🐴"
+    assert s.eval("=UNICODE(CLEAN(UNICHAR(160)))")=="160"
+    assert s.eval("=UNICODE(CLEAN(UNICHAR(127)))")=="127"
+    assert s.eval("=UNICHAR(64976)")=="#N/A"
+    assert s.eval("=UNICHAR(131071)")=="#N/A"
+    assert s.eval("=VALUE(A1)")=="0"
+    assert s.eval("=VALUE(\"\")")=="#VALUE!"
+    assert s.eval("=VALUE(\"23€\")")=="23"
+    assert s.eval("=VALUE(\"1e400\")")=="#VALUE!"
+    assert s.eval("=REPLACE(\"abc\",\"NaN\",1,\"-\")")=="#VALUE!"
+}

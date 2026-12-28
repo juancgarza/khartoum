@@ -1,0 +1,41 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "check_links"
+    },
+    {
+      "tool": "check_cells",
+      "args": {
+        "checks": [
+          {
+            "address": "Settlement!A5",
+            "expected": 3440
+          },
+          {
+            "address": "Settlement!C5",
+            "expected": 516
+          },
+          {
+            "address": "Settlement!E5",
+            "expected": 2924
+          },
+          {
+            "address": "Settlement!G5",
+            "expected": "MATCH"
+          },
+          {
+            "address": "Settlement!D15",
+            "expected": 0.15
+          }
+        ]
+      }
+    },
+    {
+      "tool": "check_excel",
+      "args": {
+        "requireMatch": true
+      }
+    }
+  ]
+}

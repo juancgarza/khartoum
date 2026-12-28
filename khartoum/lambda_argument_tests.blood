@@ -1,0 +1,67 @@
+namespace khartoum
+
+test "built-in callbacks accept ranges and multiple inputs" {
+    let s = Sheet.from_tsv("2\t5\n3\t8\n5\t4")?
+    assert group_grid(mut s,"BYROW(A1:B3,SUM)")?=="7\n11\n9"
+    assert group_grid(mut s,"BYCOL(A1:B3,MAX)")?=="5|8"
+    assert group_grid(mut s,"MAP(A1:A3,B1:B3,MIN)")?=="2\n3\n4"
+    assert group_grid(mut s,"MAP({-2,0,3},abs)")?=="2|0|3"
+    assert group_grid(mut s,"MAKEARRAY(2,3,PRODUCT)")?=="1|2|3\n2|4|6"
+    assert group_grid(mut s,"SCAN(0,A1:B3,SUM)")?=="2|7\n10|18\n23|27"
+    assert group_grid(mut s,"SCAN(,{5;2;8},COUNT)")?=="2\n2\n2"
+    assert group_grid(mut s,"REDUCE(1,A1:A3,PRODUCT)")?=="30"
+    assert s.eval("=BYROW(A1:B3,LAMBDA(x,y,x+y))")=="#VALUE!"
+}
+
+test "an omitted REDUCE seed comes from the first cell and the accumulator can grow" {
+    let s = Sheet.new()
+    assert s.eval("=REDUCE(,{20,3,1},LAMBDA(total,x,total-x))")=="16"
+    assert s.eval("=REDUCE(,42,PRODUCT)")=="42"
+    assert s.eval("=REDUCE(0,{20,3,1},LAMBDA(total,x,total-x))")=="-24"
+    assert group_grid(mut s,"REDUCE(,{2;3;4},VSTACK)")?=="2\n3\n4"
+    assert group_grid(mut s,"REDUCE({1,2},{3,4},LAMBDA(acc,x,HSTACK(acc,x)))")?=="1|2|3|4"
+    assert s.eval("=REDUCE(0,{2,#N/A,4},LAMBDA(acc,x,acc+IFERROR(x,0)))")=="6"
+}
+
+test "helper callbacks keep definition scope, nested lambda capture and call-site arguments" {
+    let records = "T\tReport\nT\tCosts\nN1024\tScale\t3\nN1024\tPrice\tLAMBDA(q,q*Scale)\nN1\tScale\t2\nN1\tAddCost\tLAMBDA(total,q,total+q*Scale)\n"
+    records.push("0\t4\n1\t8\n2\t=LET(Scale,9,SUM(MAP(A1:B1,Price)))\n")
+    records.push("3\t=LET(Scale,9,REDUCE(0,A1:B1,Costs!AddCost))\n")
+    records.push("4\t=LET(Scale,9,SUM(MAP(A1:B1,LAMBDA(q,q*Scale))))\n")
+    records.push("5\t=LET(twice,LAMBDA(x,x*2),SUM(MAP(A1:B1,twice)))\n")
+    let rows = calculate_book(records,0.0)?
+    assert rows.contains("2\t1\t1\t1\t36\n")
+    assert rows.contains("3\t1\t1\t1\t24\n")
+    assert rows.contains("4\t1\t1\t1\t108\n")
+    assert rows.contains("5\t1\t1\t1\t24\n")
+}
+
+test "optional LAMBDA arguments distinguish zero and blank references from missing inputs" {
+    let s = Sheet.new()
+    assert s.eval("=LAMBDA(a,[b],IF(ISOMITTED(b),a/2,a*b))(12)")=="6"
+    assert s.eval("=LAMBDA(a,[b],IF(ISOMITTED(b),a/2,a*b))(12,3)")=="36"
+    assert s.eval("=LAMBDA([rate],ISOMITTED(rate))()")=="TRUE"
+    assert s.eval("=LAMBDA([rate],ISOMITTED(rate))(0)")=="FALSE"
+    assert s.eval("=LAMBDA([rate],ISOMITTED(rate))(Z1)")=="FALSE"
+    assert s.eval("=LAMBDA([rate],ISOMITTED(rate))(\"\")")=="FALSE"
+    assert s.eval("=LAMBDA(a,[b],[c],IF(ISOMITTED(b),a+c,b))(4,,3)")=="7"
+    assert s.eval("=LET(f,LAMBDA(a,[b],IF(ISOMITTED(b),a^2,a*b)),f(3)+f(5,2))")=="19"
+    assert group_grid(mut s,"MAP({2;4},LAMBDA(x,[y],IF(ISOMITTED(y),x*2,x+y)))")?=="4\n8"
+    assert s.eval("=LAMBDA(a,b,a+b)(2)")=="#VALUE!"
+    assert s.eval("=LAMBDA([a],b,a+b)(2,3)")=="#VALUE!"
+    assert s.eval("=LAMBDA(a,[A],a)(2,3)")=="#VALUE!"
+    assert s.eval("=LAMBDA(a,[b],a+b)(2,3,4)")=="#VALUE!"
+}
+
+test "array helpers reject invalid callbacks and MAP aligns uneven inputs by position" {
+    let s = Sheet.from_tsv("1\t10\n2")?
+    assert group_grid(mut s,"MAP(A1:A2,B1,LAMBDA(a,b,a+b))")?=="11\n#N/A"
+    assert group_grid(mut s,"MAP({1;2},{10,20},LAMBDA(a,b,IFNA(a,0)+IFNA(b,0)))")?=="11|20\n2|0"
+    assert s.eval("=BYROW(A1:B2)")=="#CALC!"
+    assert s.eval("=BYCOL(A1:B2,1)")=="#VALUE!"
+    assert s.eval("=MAP(A1:A2,#NAME?)")=="#VALUE!"
+    assert s.eval("=REDUCE(0,A1:A2,1)")=="#VALUE!"
+    assert s.eval("=SCAN(0,A1:A2,1)")=="#VALUE!"
+    assert s.eval("=HSTACK(A1:A2,)")=="#VALUE!"
+    assert s.eval("=VSTACK(,A1:A2)")=="#VALUE!"
+}

@@ -1,0 +1,100 @@
+namespace khartoum
+
+// Excel stores the bounds of a what-if data table separately from its
+// =TABLE(row_input,column_input) expression. The W record carries only
+// the computed rectangle. The header cells stay ordinary editable cells.
+priv fn what_if_record(mut sheet: Sheet,tag: str,last: str) fails { Fault } {
+    let bad = Fault { code: "Invalid what-if table" }
+    let a = std.num.parse_u64(tag[1..]) ?? { fail bad }
+    let b = std.num.parse_u64(last) ?? { fail bad }
+    if a/TAB_SIZE!=b/TAB_SIZE || b/TAB_SIZE>=sheet.tabs.len() || a%TAB_SIZE<16384 || a%16384==0 ||
+        a%16384>b%16384 || a>b { fail bad }
+    let area = Region { left: a%16384,top: a/16384,right: b%16384,bottom: b/16384 }
+    if area.size()>250000 { fail bad }
+    for old in sheet.what_if {
+        if area.left<=old.right && area.right>=old.left && area.top<=old.bottom && area.bottom>=old.top { fail bad }
+    }
+    sheet.what_if.push(area)
+}
+
+priv fn trial_input(area: Region,arg: str) -> u64 fails { Fault } {
+    if arg.is_empty() { return BAND_BASE }
+    let slot = (area.top/TAB_ROWS)*TAB_SIZE+address(arg.replace("$$",""))?
+    let x = slot%16384
+    let y = slot/16384
+    if x>=area.left-1 && x<=area.right && y>=area.top-1 && y<=area.bottom { fail Fault { code: "#REF!" } }
+    slot
+}
+
+// Evaluation is demand driven. A trial starts with only the replacement
+// inputs cached, so all intermediate formulas read the trial values even
+// across tabs. No cell text, live cache or spill ownership is rewritten.
+// Goal Seek, data tables and Solver put numbers directly into the
+// calculation cache. Treat them like a worksheet entry at that address.
+priv fn install_trial(mut sheet: Sheet,id: u64,v: Value) {
+    let cell=v.clone()
+    if sheet.precision.enabled { round_cell(mut sheet,id,mut cell) }
+    sheet.cache.insert(id,move cell)
+}
+
+priv fn trial_result(mut sheet: Sheet,output: u64,row: u64,col: u64,across: Value,down: Value,depth: u64) -> Value {
+    let cache = std.mem.replace(mut sheet.cache,Map.new())
+    let spills = std.mem.replace(mut sheet.spill_owners,Map.new())
+    let cube = std.mem.replace(mut sheet.cube,CubeCache {})
+    let pending = sheet.new_spill
+    let seed = sheet.seed
+    let arrays = sheet.arrays.len()
+    let allocated = sheet.allocated
+    let records = sheet.records.len()
+    let bytes = sheet.record_bytes
+    sheet.trial = true
+    sheet.cache.insert(sheet.active,Value { error: "#CYCLE!" })
+    if row!=BAND_BASE { install_trial(mut sheet,row,across) }
+    if col!=BAND_BASE { install_trial(mut sheet,col,down) }
+    let v = evaluate(mut sheet,output,depth+1)
+    sheet.trial = false
+    sheet.cache = move cache
+    sheet.spill_owners = move spills
+    sheet.cube = move cube
+    sheet.new_spill = pending
+    sheet.seed = seed
+    sheet.allocated = allocated
+    sheet.record_bytes = bytes
+    while sheet.arrays.len()>arrays { let _ = sheet.arrays.pop() ?? { break } }
+    while sheet.records.len()>records { let _ = sheet.records.pop() ?? { break } }
+    if v.record>0 || v.cube>0 || v.entity { return Value { error: "#VALUE!" } }
+    v.matrix = 0
+    v.singleton = false
+    if blank(v) { number(0.0) } else { v }
+}
+
+priv fn table_scenarios(mut sheet: Sheet,area: Region,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let row = trial_input(area,args[0])?
+    let col = trial_input(area,args[1])?
+    if row==col { fail Fault { code: "#VALUE!" } }
+    // A trial can touch arbitrary precedents, including a dynamic INDIRECT.
+    // Invalidate the full workbook on edit instead of retaining trial edges.
+    sheet.needs_full = true
+    let corner = area.key(0)-16385
+    let values: Vec<Value> = Vec.with_capacity(area.size())
+    for i in 0..area.size() {
+        let offset = i%area.width()+1
+        let stride = (i/area.width()+1)*16384
+        let across = if row==BAND_BASE { Value {} } else { evaluate(mut sheet,corner+offset,depth+1) }
+        let down = if col==BAND_BASE { Value {} } else { evaluate(mut sheet,corner+stride,depth+1) }
+        if sheet.trial_reads>=4000000 { fail Fault { code: "#SIZE!" } }
+        let output = if row==BAND_BASE { corner+offset } else if col==BAND_BASE { corner+stride } else { corner }
+        values.push(trial_result(mut sheet,output,row,col,across,down,depth))
+    }
+    matrix(mut sheet,area.width(),values)?
+}
+
+priv fn what_if_table(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,2,2)?
+    if sheet.trial { fail Fault { code: "#CYCLE!" } }
+    for i in 0..sheet.what_if.len() {
+        let area = sheet.what_if[i]
+        if area.key(0)==sheet.active { return table_scenarios(mut sheet,area,args,depth)? }
+    }
+    fail Fault { code: "#REF!" }
+}

@@ -1,0 +1,63 @@
+{
+  "format": "khartoum.record/v1",
+  "workbook": "Matinee",
+  "edits": [
+    {
+      "address": "Orders!C3",
+      "from": 2,
+      "to": 5
+    }
+  ],
+  "watch": [
+    {
+      "address": "Orders!E3",
+      "from": {
+        "type": "number",
+        "value": 48
+      },
+      "to": {
+        "type": "number",
+        "value": 120
+      }
+    },
+    {
+      "address": "Orders!D3",
+      "from": {
+        "type": "number",
+        "value": 24
+      },
+      "to": {
+        "type": "number",
+        "value": 24
+      }
+    }
+  ],
+  "request": {
+    "table": "BoxOffice",
+    "keys": [
+      {
+        "field": "Receipt",
+        "equals": "VS-1002"
+      }
+    ],
+    "input": "Seats",
+    "output": "Gross",
+    "goal": 120,
+    "watch": [
+      "Price"
+    ]
+  },
+  "record": {
+    "table": "BoxOffice",
+    "sheet": "Orders",
+    "status": "unique",
+    "matches": 1,
+    "row": 3,
+    "keyFields": [
+      {
+        "field": "Receipt",
+        "address": "Orders!F3"
+      }
+    ]
+  }
+}

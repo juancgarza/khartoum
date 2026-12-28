@@ -1,0 +1,195 @@
+namespace khartoum
+
+// Excel gives ':' higher precedence than space (intersection), which in
+// turn binds before ',' (union). Do the set algebra on coordinates. Looking
+// at an address for AREAS or an unchosen INDEX area must not read the cells.
+priv fn ref_piece_end(s: str,from: u64) -> u64 fails { Fault } {
+    let at = from
+    if at>=s.len() { return from }
+    if s.byte(at)==40 {
+        at += 1
+        let _ = arguments(s,mut at)?
+        return at
+    }
+    let _ = qualifier(s,mut at)?
+    let name = word(s,mut at)
+    if at<s.len() && s.byte(at)==91 { return bracket_end(s,at)? }
+    if name.is_empty() { return from }
+    if at<s.len() && s.byte(at)==35 { return at+1 }
+    if matches(REFERENCE_CALLS,name) && take(s,mut at,40) {
+        let _ = arguments(s,mut at)?
+    }
+    at
+}
+
+priv fn extended_reference(s: str,start: u64) -> bool {
+    if start>=s.len() || !s.contains(":") { return false }
+    let first=s.find_from(":",start) ?? { return false }
+    s.byte(start)==40 || (try s.find_from("#",start)).is_ok() || (try s.find_from(":",first+1)).is_ok()
+}
+
+priv fn ref_range_end(s: str,from: u64) -> u64 fails { Fault } {
+    let end = ref_piece_end(s,from)?
+    if end==from { return from }
+    // Consume a whole chain before looking for an intersection. A
+    // range operator accepts the result of the previous range operator.
+    while end<s.len() {
+        let at=end
+        if !take(s,mut at,58) { break }
+        skip(s,mut at)
+        let last=ref_piece_end(s,at)?
+        if last==at { return from }
+        end=last
+    }
+    end
+}
+
+// Keep an ordinary expression like A1 + B2, a quoted tab name and spaces
+// in a table selector on the fast path. When a space is an operator, return
+// just the reference prefix so the expression parser owns trailing math.
+priv fn intersect_end(s: str,from: u64) -> u64 {
+    if !s.contains(" ") { return from }
+    let first = ref_range_end(s,from) ?? { return from }
+    if first==from { return from }
+    let end = first
+    while end<s.len() && s.byte(end)==32 {
+        let at = end
+        skip(s,mut at)
+        // A function and a table may have the same name. SUM (x) is a
+        // function call even with a space before the opening parenthesis.
+        if at<s.len() && s.byte(at)==40 && end>from {
+            let c = s.byte(end-1)
+            if (letter(c) || digit(c) || c==95 || c>=128) && !s[from..end].contains(":") { break }
+        }
+        let next = ref_range_end(s,at) ?? { break }
+        if next==at { break }
+        end = next
+    }
+    if end==first { from } else { end }
+}
+
+priv fn grouped_references(text: str) -> Vec<str> fails { Fault } {
+    let at: u64 = 0
+    if text.starts_with("(") && text.ends_with(")") {
+        at = 1
+        let parts = arguments(text,mut at)?
+        if at==text.len() { return parts }
+        at = 0
+    }
+    let parts = arguments("${text})",mut at)?
+    if at!=text.len()+1 { fail Fault { code:"#REF!" } }
+    parts
+}
+
+// Commas in the body of a name need no outer parentheses. A tuple in a
+// function argument does, so SUM(A1,B2) and SUM((A1,B2)) both work.
+priv fn composite_reference(mut sheet: Sheet,text: str,depth: u64) -> bool {
+    if depth>128 || text.is_empty() { return false }
+    if text.contains(",") {
+        let parts = grouped_references(text) ?? { return false }
+        if parts.len()>1 { return true }
+        if parts.len()==1 && parts[0].len()<text.len() { return composite_reference(mut sheet,parts[0],depth+1) }
+    }
+    if intersect_end(text,0)==text.len() { return true }
+    if sheet.names.is_empty() || text.len()>1200 { return false }
+    let key = case_key(text)
+    if sheet.scope>0 && bound_name(sheet,key)>0 { return false }
+    let d = definition_of(sheet,key)
+    if d.formula.is_empty() { return false }
+    let prior = enter_definition(mut sheet,d.tab)
+    defer { leave_definition(mut sheet,prior) }
+    composite_reference(mut sheet,d.formula,depth+1)
+}
+
+priv fn shared_cells(left: Vec<Region>,right: Vec<Region>) -> Vec<Region> fails { Fault } {
+    let out: Vec<Region> = []
+    if left.len()*right.len()>65536 { fail Fault {code:"#SIZE!"} }
+    for a in left {
+        for b in right {
+            if a.bottom<b.top || a.top>b.bottom || a.right<b.left || a.left>b.right { continue }
+            out.push(Region {left:std.num.max(a.left,b.left),right:std.num.min(a.right,b.right),
+                top:std.num.max(a.top,b.top),bottom:std.num.min(a.bottom,b.bottom)})
+            if out.len()>4096 { fail Fault {code:"#SIZE!"} }
+        }
+    }
+    if out.is_empty() { fail Fault {code:"#NULL!"} }
+    out
+}
+
+priv fn address_set(mut sheet: Sheet,text: str,depth: u64) -> Vec<Region> fails { Fault } {
+    if depth>128 { fail Fault {code:"#DEPTH!"} }
+    if text.is_empty() { fail Fault {code:"#REF!"} }
+    let out: Vec<Region> = []
+    if text.contains(",") || text.starts_with("(") {
+        let parts = grouped_references(text)?
+        if parts.len()>1 || (parts.len()==1 && parts[0].len()<text.len()) {
+            for part in parts {
+                let areas = address_set(mut sheet,part,depth+1)?
+                if out.len()+areas.len()>4096 { fail Fault {code:"#SIZE!"} }
+                for a in areas { out.push(a) }
+            }
+            return out
+        }
+    }
+    if intersect_end(text,0)==text.len() {
+        let at: u64 = 0
+        while at<text.len() {
+            let end = ref_range_end(text,at)?
+            if end==at { fail Fault {code:"#REF!"} }
+            let part = address_set(mut sheet,text[at..end],depth+1)?
+            if out.is_empty() { out = part } else { out = shared_cells(out,part)? }
+            at = end
+            skip(text,mut at)
+        }
+        return out
+    }
+    if !sheet.names.is_empty() && text.len()<=1200 {
+        let key = case_key(text)
+        if sheet.scope==0 || bound_name(sheet,key)==0 {
+            let d = definition_of(sheet,key)
+            if !d.formula.is_empty() {
+                let prior = enter_definition(mut sheet,d.tab)
+                defer { leave_definition(mut sheet,prior) }
+                return address_set(mut sheet,d.formula,depth+1)?
+            }
+        }
+    }
+    out.push(resolve_region(mut sheet,text,depth+1)?)
+    out
+}
+
+priv fn one_address(mut sheet: Sheet,text: str,depth: u64) -> Region fails { Fault } {
+    let areas = address_set(mut sheet,text,depth)?
+    if areas.len()!=1 { fail Fault {code:"#VALUE!"} }
+    areas[0]
+}
+
+priv fn index_reference(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Region fails { Fault } {
+    if args.len()<4 && !composite_reference(mut sheet,args[0],depth) {
+        return resolve_region(mut sheet,args[0],depth+1)?
+    }
+    let areas = address_set(mut sheet,args[0],depth+1)?
+    let which = index_area_arg(mut sheet,args,depth)?
+    if which.matrix>0 { fail Fault {code:"#VALUE!"} }
+    let n = integer_value(which,date_input(sheet))?
+    if n<1 || n>areas.len().to_i64() { fail Fault {code:"#REF!"} }
+    for area in areas {
+        if area.top/TAB_ROWS!=areas[0].top/TAB_ROWS { fail Fault {code:"#VALUE!"} }
+    }
+    areas[n.to_u64()-1]
+}
+
+priv fn area_label(sheet: Sheet,a: Region) -> str {
+    let text = ""
+    if !sheet.tabs.is_empty() {
+        let label = sheet.tabs[a.top/TAB_ROWS].replace("'","''")
+        text.push("'$label'!")
+    }
+    let row = a.top%TAB_ROWS+1
+    let last = a.bottom%TAB_ROWS+1
+    text.push(column(a.left))
+    text.push("$row:")
+    text.push(column(a.right))
+    text.push("$last")
+    text
+}

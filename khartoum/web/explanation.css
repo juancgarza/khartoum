@@ -1,0 +1,68 @@
+#sheetBody.explanation-open{display:flex;flex:1;min-width:0;min-height:0;overflow:hidden}
+#sheetBody.explanation-open #viewport{min-width:0}
+#formulaExplanation{
+  width:clamp(328px,28vw,445px);flex:none;min-height:0;min-width:0;display:flex;flex-direction:column;
+  background:var(--surface);color:var(--ink);border-left:1px solid var(--edge);
+  font:13px/1.5 var(--sans);font-variant-numeric:tabular-nums
+}
+#formulaExplanation [hidden]{display:none!important}
+#formulaExplanation>.row{flex:none;margin:0 14px 8px;gap:6px}
+#formulaExplanation>.row:first-child{margin:10px 12px 4px 16px}
+#formulaExplanation h2{margin:0;color:var(--strong);font:650 16px/1.5 var(--sans);letter-spacing:-.025em}
+#formulaExplanation h3{font:600 13px/1.6 var(--sans);color:var(--strong);margin:14px 0 6px}
+#formulaExplanation .row>h3{margin-top:6px}
+#formulaExplanation .row:has(.ex-count){gap:8px;margin-top:8px}
+#formulaExplanation button{font:500 12px/1.5 var(--sans);color:var(--ink);cursor:pointer;display:inline-flex;gap:6px;align-items:center;padding:5px 7px;border-radius:4px}
+#formulaExplanation button:hover{background:var(--hover);color:var(--strong)}
+#formulaExplanation button:disabled{opacity:.5;cursor:default}
+#formulaExplanation .check{margin:0;font-size:12px;display:flex;align-items:center;gap:6px}
+#formulaExplanation input{accent-color:var(--accent)}
+#formulaExplanation button:focus-visible,#formulaExplanation .ex-body:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#formulaExplanation code{font:12px/1.55 var(--mono);unicode-bidi:plaintext;overflow-wrap:anywhere;white-space:pre-wrap}
+.ex-result,.ex-input{display:flex;align-items:baseline;gap:10px;justify-content:space-between;overflow-wrap:anywhere}
+.ex-result{flex:none;padding:11px 16px;border-block:1px solid var(--line);background:var(--panel);max-height:110px;overflow:auto;font:500 14px/1.5 var(--mono)}
+.ex-result:empty{display:none}
+.ex-result strong,.ex-input .ex-cell{min-width:0}
+.ex-result .aw-value,.ex-input .aw-value{text-align:right;font:500 13px/1.5 var(--mono);unicode-bidi:plaintext;overflow-wrap:anywhere;white-space:pre-wrap;max-width:63%}
+.ex-result .aw-value{font-size:16px;color:var(--strong)}
+.ex-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:14px 16px 18px;scrollbar-width:thin}
+.ex-formula{display:block;color:var(--strong);max-height:145px;overflow:auto}
+.ex-body p{margin:4px 0;color:var(--ink)}
+.ex-count,.ex-body small,.ex-body .ex-note{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.ex-body .ex-fault,.ex-body .aw-error,.ex-result .aw-error{color:var(--danger)}
+.ex-inputs{border-block:1px solid var(--line)}
+.ex-input{padding:6px 0;align-items:center}
+.ex-input+.ex-input{border-top:1px solid var(--line)}
+.ex-cell small{display:block}
+#formulaExplanation .ex-reference{padding:4px 0;font:12px/1.4 var(--mono);white-space:normal;word-break:break-word;text-align:left;color:var(--link)}
+#formulaExplanation .ex-reference:hover{background:none;text-decoration:underline}
+.ex-steps{list-style:none;padding:0;margin:8px 0 0}
+.ex-step{border-left:2px solid var(--line);padding:1px 0 10px 12px;overflow-wrap:anywhere}
+.ex-step:last-child{padding-bottom:4px}
+.ex-step+.ex-step{margin-top:5px}
+.ex-step small{font:11px/1.3 var(--mono);letter-spacing:.02em}
+.ex-step .ex-expression{display:flex;gap:7px;align-items:baseline;flex-wrap:wrap;margin:3px 0}
+.ex-expression code,.ex-expression .ex-equals{color:var(--muted)}
+.ex-expression .ex-number{color:var(--strong)}
+.ex-decision{border-left-color:var(--accent)}
+.ex-decision small{color:var(--accent)}
+.ex-actions{flex:none;padding:9px 14px;border-top:1px solid var(--line)}
+.ex-actions:empty{display:none}
+@media(max-width:1020px){
+  #sheetBody.explanation-open :is(#pivotFieldList,#navigationPane){display:none}
+}
+@media(max-width:740px){
+  #sheetBody.explanation-open{flex-direction:column}
+  #formulaExplanation{width:auto;height:clamp(270px,48dvh,450px);max-height:78%;border:0;border-top:1px solid var(--edge)}
+  #formulaExplanation>.row:first-child{margin:4px 10px 0 14px}
+  #formulaExplanation>.row{margin:0 10px 5px 14px}
+  #formulaExplanation .ex-result{padding:6px 14px;max-height:70px}
+  .ex-body{padding:10px 14px}
+  .ex-actions{padding:5px 10px}
+}
+@media(max-width:740px) and (max-height:590px){
+  #sheetBody.explanation-open{position:relative}
+  #formulaExplanation{position:absolute;inset:0;height:100%;max-height:none;z-index:8;overflow:auto}
+  #formulaExplanation .ex-body{flex:auto;min-height:100px}
+}
+@media print{#formulaExplanation{display:none}}

@@ -42,10 +42,18 @@ async function exercise(base,{dev=false,mobile=false,target}={}){
       assert.equal(home.status(),200);
       const csp=home.headers()["content-security-policy"]||"";
       assert.match(csp,/connect-src 'none'/);
+      assert.match(csp,/worker-src blob:/);
       assert.equal(csp.match(/sha256-/g)?.length,3);
       assert.equal(home.headers()["x-content-type-options"],"nosniff");
       assert.equal(home.headers()["referrer-policy"],"no-referrer");
-      assert.deepEqual(await home.body(),await readFile("dist-cloudflare/index.html"));
+      // Chromium can evict the document from its inspector cache before
+      // page.goto returns. Check the served bytes independently with no
+      // redirects, while testing the response headers on the navigation.
+      const delivered=await context.request.get(base,{maxRedirects:0});
+      assert.equal(delivered.status(),200);
+      assert.equal(delivered.headers()["content-security-policy"],csp);
+      assert.deepEqual(await delivered.body(),await readFile("dist-cloudflare/index.html"));
+      await delivered.dispose();
     }
     await ready();
     assert.equal(await page.locator("iframe").count(),0);
@@ -58,6 +66,33 @@ async function exercise(base,{dev=false,mobile=false,target}={}){
     await jump("D2");
     await page.keyboard.type("2500");await press("Enter");
     assert.equal(await value("D10"),"$4,980");
+    // Run both file formats in fresh local workers under the actual site's
+    // policy. The operator's live edits and undo state stay in the editor.
+    const checkBatch=async()=>{
+      const result=await page.evaluate(async()=>{
+        const files=[new File([excelBytes()],"Expenses.xlsx"),new File([serializeBook()],"Expenses.khartoum")];
+        const job={format:"khartoum.recipe/v1",steps:[{tool:"check_cells",
+          args:{checks:[{address:"Expenses!D10",expected:4980}]}}]};
+        const before=[serializeBook(),undo.length,model.lastCalculation];
+        const report=await agentRunFiles(files,job,true,new AbortController().signal,()=>{});
+        return {report,unchanged:JSON.stringify(before)===JSON.stringify([serializeBook(),undo.length,model.lastCalculation])};
+      });
+      assert.equal(result.unchanged,true);
+      assert.deepEqual(result.report.totals,{files:2,passed:2,review:0,observed:0,errors:0,verified:2,checked:2,failed:0});
+    };
+    await checkBatch();
+    // The session sees unsaved edits in the current React worksheet. It
+    // never registers browser tools or changes the input during replay.
+    await jump("Tool session");
+    const tools=page.locator(".agent-workbench[open]");
+    await tools.getByRole("button",{name:"Start local session"}).click();
+    await tools.getByLabel("Tool command").fill("/read_range Expenses!D10");
+    await tools.getByRole("button",{name:"Run command"}).click();
+    assert.match(await tools.locator(".aw-command-card").innerText(),/4,980/);
+    await tools.getByRole("button",{name:"Replay",exact:true}).click();
+    // Replay recalculates asynchronously. The empty receipt is present while it runs.
+    await tools.locator(".aw-command-receipt").filter({hasText:"Every field matched"}).waitFor();
+    await press("Escape");assert.equal(await value("D10"),"$4,980");
     if(target&&!mobile){
       await page.click("#macro");await page.click("#previewMacro");
       assert.match(await page.textContent("#macroPreview"),/9 changed cells/);
@@ -79,6 +114,45 @@ async function exercise(base,{dev=false,mobile=false,target}={}){
     await page.reload();await ready();await jump("D10");
     assert.equal(await value("D10"),"$4,980");
     if(!mobile)assert.equal(await page.locator("html").getAttribute("data-theme"),"paper");
+    // Execute the bundled decoder under the actual worker policy, then
+    // recalculate a deliberately stale Excel 2003 XML formula in Blood.
+    const importTest=async()=>{
+      const result=await page.evaluate(async()=>{
+        const xml='<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'+
+          '<Worksheet ss:Name="Week"><Table><Row><Cell><Data ss:Type="Number">17</Data></Cell>'+
+          '<Cell ss:Formula="=RC[-1]*3"><Data ss:Type="Number">-1</Data></Cell></Row></Table></Worksheet></Workbook>';
+        const imported=await openOfficeFile("Purse.xml",new TextEncoder().encode(xml));
+        const tab=imported.sheets[0],m=new BloodWorkbook([tab.name]);
+        for(const [x,y,v] of entries(tab))m.setUserInput(0,y+1,x+1,inputText(v));
+        m.evaluate();
+        return [imported.name,tab.name,tab.rows[0][1],m.getCell(0,1,2).text];
+      });
+      assert.deepEqual(result,["Purse","Week","=A1*3","51"]);
+    };
+    await importTest();
+    // Exercise worksheet commands and the Blood engine through the React shell.
+    // Each example is one undoable change. Return to the user's sheet before
+    // exporting it, so the offline file test also verifies the undo boundary.
+    await jump("Example gallery");
+    const gallery=page.getByRole("dialog",{name:"Example gallery"});
+    if(mobile){
+      const picker=gallery.getByLabel("Example workbook");
+      await picker.selectOption(await picker.locator("option").filter({hasText:/^Weekend /}).getAttribute("value"));
+    }else await gallery.getByRole("tab",{name:"Weekend",exact:true}).click();
+    await click("Open example");
+    assert.equal(await page.inputValue("#address"),"B2:E8");
+    await press("Alt+=");
+    assert.equal(await value("E8"),"2,540");
+    assert.equal(await page.evaluate(()=>valueAt(0,9)),"All totals match");
+    await press("Control+z");
+    await jump("A1:D7");
+    await press("Control+q");
+    const analysis=page.getByRole("dialog",{name:"Quick Analysis"});
+    await analysis.getByRole("tab",{name:"Totals"}).click();
+    assert.deepEqual(await analysis.locator(".quick-values strong").allTextContents(),["790","1,055","695"]);
+    await press("Escape");await analysis.waitFor({state:"hidden"});
+    await press("Control+z");await jump("D10");
+    assert.equal(await value("D10"),"$4,980");
     if(!dev&&!mobile){
       await click("Export");await page.getByText("Portable workbook (.html)…",{exact:true}).click();
       const download=page.waitForEvent("download");await click("Download HTML");
@@ -87,8 +161,10 @@ async function exercise(base,{dev=false,mobile=false,target}={}){
       await context.setOffline(true);
       await page.goto(pathToFileURL(file).href);await ready();
       assert(!await page.evaluate(()=>!!window.khartoumUI));
+      await importTest();
       await jump("D10");
       assert.equal(await value("D10"),"$4,980");
+      await checkBatch();
     }
     assert.deepEqual(errors,[]);
     console.log((target?"Cloudflare "+target+" local":dev?"Vite dev":"Production "+base)+" passed"+(mobile?" at phone width":""));

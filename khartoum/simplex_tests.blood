@@ -1,0 +1,44 @@
+namespace khartoum
+
+test "linear programs return decision variables and dual prices" {
+    let model = LinearModel { cost: [3.0,2.0],domains: [0,0],matrix: [1.0,1.0,1.0,0.0,0.0,1.0],rhs: [4.0,2.0,3.0] }
+    let work = LinearWork {}
+    let point = solve_linear(model,[],mut work)?
+    assert point.value==10.0
+    assert point.x[0]==2.0 && point.x[1]==2.0
+    assert point.prices[0]==2.0 && point.prices[1]==1.0 && point.prices[2]==0.0
+    assert work.nodes==1
+}
+
+test "phase I finds a negative free variable and detects incompatible constraints" {
+    let work = LinearWork {}
+    let model = LinearModel { cost: [-1.0],domains: [0],matrix: [-1.0,1.0],rhs: [8.0,-2.0],nonnegative: false }
+    let answer = solve_linear(model,[],mut work)?
+    assert answer.value==8.0 && answer.x[0]== -8.0
+    model.nonnegative = true
+    assert (try solve_linear(model,[],mut work)) is .Err(_)
+    model.rhs[1] = 4.0
+    model.cost[0] = 1.0
+    model.matrix[1] = -1.0
+    assert (try solve_linear(model,[],mut work)) is .Err(_)
+}
+
+test "branch and bound distinguishes binary, integer and continuous constraints" {
+    let work = LinearWork {}
+    let model = LinearModel { cost: [5.0,4.0],domains: [2,1],matrix: [3.0,3.0],rhs: [7.0] }
+    let result = solve_linear(model,[0.0,0.0],mut work)?
+    assert result.value==9.0 && result.x[0]==1.0 && result.x[1]==1.0
+    assert work.nodes>1
+    model.domains[1] = 0
+    let fractional = solve_linear(model,[],mut work)?
+    assert std.f64.abs(fractional.value-31.0/3.0)<1e-10
+    let impossible = LinearModel { cost: [0.0],domains: [1],matrix: [1.0,-1.0],rhs: [0.5,-0.5] }
+    assert (try solve_linear(impossible,[],mut work)) is .Err(_)
+}
+
+test "a redundant equality remains feasible after the auxiliary column leaves the basis" {
+    let work = LinearWork {}
+    let model = LinearModel { cost: [1.0,1.0],domains: [0,0],matrix: [1.0,1.0,-1.0,-1.0,-2.0,-2.0],rhs: [5.0,-5.0,-10.0] }
+    let answer = solve_linear(model,[],mut work)?
+    assert answer.value==5.0
+}

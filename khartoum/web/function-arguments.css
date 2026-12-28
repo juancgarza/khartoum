@@ -1,0 +1,88 @@
+#library.guided .function-actions button:not(#functionBuild){display:none}
+#library.guided .function-actions{justify-content:flex-end}
+.argument-panel{width:min(720px,96vw);max-width:96vw;max-height:95dvh}
+.argument-panel form>section{min-width:0}
+.argument-panel h2,.argument-range h2{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 15px;min-width:0}
+.arg-target{font:12px var(--mono);color:var(--muted);overflow-wrap:anywhere}
+.arg-intro{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:12px;font-size:13px;line-height:1.5}
+.arg-intro strong{font:700 16px var(--mono);color:var(--accent);overflow-wrap:anywhere;max-width:17ch}
+.arg-intro span{max-height:4.5em;overflow:auto;overflow-wrap:anywhere}
+.arg-fields{max-height:min(43dvh,350px);overflow:auto;scrollbar-width:thin;border-block:1px solid var(--line);padding:7px 0}
+.arg-row{display:grid;grid-template-columns:minmax(99px,.95fr) minmax(155px,1.5fr) 34px minmax(0,1.1fr);gap:7px;align-items:center;min-width:0;padding:4px}
+.arg-row label,.arg-value{font:12px/1.4 var(--mono);overflow-wrap:anywhere}
+.arg-row label{cursor:text}
+.arg-row:focus-within label,.arg-hint b{color:var(--accent)}
+.arg-row textarea{height:auto;resize:vertical;width:100%;min-width:0;font:13px/1.38 var(--mono);scrollbar-width:thin}
+.arg-row .arg-pick{padding:7px;justify-content:center;color:var(--muted);background:var(--panel);border:1px solid var(--line)}
+.arg-value{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+.arg-hint{min-height:2.9em;max-height:5.8em;overflow:auto;font:13px/1.45 var(--sans);overflow-wrap:anywhere}
+.arg-hint b{font-family:var(--mono)}
+.arg-output{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:12px 14px;overflow-wrap:anywhere}
+.arg-output small{display:block;font:12px/1.4 var(--sans);color:var(--muted);margin-bottom:4px}
+.arg-result{font:14px/1.5 var(--mono);color:var(--strong);max-height:23dvh;overflow:auto}
+.arg-result b{display:block;font-size:19px}
+.arg-result[aria-busy]{color:var(--muted)}
+.result-cells{display:grid;margin-block:6px 2px;gap:1px;background:var(--line)}
+.result-cells span{background:var(--surface);padding:3px 8px;text-align:right;font:12px/1.6 var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arg-expression{display:block;font:13px/1.55 var(--mono);margin-top:7px;max-height:6.2em;overflow:auto;white-space:pre-wrap}
+.argument-panel .formula-error{color:var(--danger)}
+@media(max-width:600px){
+ .argument-panel{padding:13px}
+ .arg-row{grid-template-columns:minmax(75px,.8fr) minmax(115px,1.5fr) 32px;gap:2px 6px}
+ .arg-row textarea{font-size:12px}
+ .arg-value:not(:empty){grid-column:2/-1;font-size:11px}
+ .arg-value:empty{display:none}
+ .argument-panel h2{font-size:16px}
+ .arg-intro{display:block}.arg-intro strong{display:block}
+ .arg-intro span{display:block;max-height:3em}
+ .argument-panel form>.row:last-child{flex-wrap:wrap;justify-content:flex-end}
+ .argument-panel button{font-size:12px}
+ .arg-output{padding:9px}
+ .result-cells span{padding:3px}
+}
+@media(max-height:640px){.arg-fields{max-height:none}.arg-result{max-height:none}}
+
+.argument-panel .arg-output{margin:0;gap:4px}
+.argument-panel .arg-target{margin-left:3px}
+.argument-panel button[hidden]{display:none}
+.arg-intro summary{cursor:pointer;font-size:12px;color:var(--muted)}
+.arg-intro details[open] span{max-height:8em}
+.argument-range.panel{width:min(1030px,97vw);max-width:97vw;max-height:97dvh;padding:16px}
+.argument-range .range-toolbar{display:grid;grid-template-columns:minmax(95px,1fr) minmax(125px,1fr) auto;gap:8px}
+.range-toolbar input,.range-toolbar select{font:13px var(--mono);width:100%;min-width:0}
+.argument-range .range-formula{font:13px var(--mono);color:var(--accent);overflow-wrap:anywhere;margin-left:auto;max-width:60%}
+.range-window{height:clamp(124px,calc(90dvh - 250px),510px);width:100%;min-width:0;overflow:auto;overscroll-behavior:contain;
+  outline:1px solid var(--line);border-radius:3px;scrollbar-color:var(--edge) var(--panel)}
+.range-window:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.range-scroll{position:relative}.range-cells{position:sticky;inset:0;overflow:hidden}
+.range-cells span{position:absolute;background:var(--panel);font:12px var(--mono);color:var(--muted);
+  padding:5px 7px;text-align:center;border-right:1px solid var(--line);border-bottom:1px solid var(--line);
+  user-select:none;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.range-cells [role=gridcell]{background:var(--surface);color:var(--ink);cursor:crosshair;text-align:left}
+.range-cells .number{text-align:right}
+.range-cells .strong{font-weight:bold;color:var(--strong)}
+.range-cells [aria-selected=true]{background:var(--active);color:var(--strong)}
+.range-cells .active{outline:2px solid var(--accent);outline-offset:-2px}
+@media(max-width:600px){
+ .argument-range.panel{padding:11px}
+ .argument-panel .arg-row textarea{padding:7px 8px}
+ .argument-panel .arg-row{padding-block:3px}
+ .argument-panel .arg-fields{max-height:min(46dvh,391px)}
+ .argument-panel .arg-hint{min-height:0}
+ .argument-panel form>section{gap:9px}
+ .argument-range .range-formula{max-width:51%;font-size:11px}
+ .argument-range .range-toolbar{gap:4px}
+}
+
+.language-panel.panel{width:min(530px,96vw)}
+.language-panel.panel section{gap:10px}
+.language-panel .field select{min-width:0;width:100%}
+.language-panel hr{width:100%;border:0;border-top:1px solid var(--line);margin:3px 0}
+.language-panel .field .row{align-items:start}
+.language-panel .field textarea{font:13px/1.5 var(--mono);flex:1;resize:vertical;min-height:70px;max-height:18dvh;overflow-wrap:anywhere}
+.language-panel .locale-examples{font:13px var(--mono);color:var(--accent);white-space:pre-wrap}
+.language-panel small{line-height:1.4;overflow-wrap:anywhere}
+#library.guided #formulaLanguage{display:none}
+#library #formulaLanguage{font-size:12px;padding:7px}
+#library #formulaLanguage svg{width:14px;height:14px}
+@media(max-width:590px){#library #functionCount{display:none}#formulaLanguage span{display:none}}

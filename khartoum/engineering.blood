@@ -13,20 +13,39 @@ priv fn max_encoded(base: i64) -> i64 {
     limit
 }
 
-priv fn decode_integer(text: str,base: i64,signed: bool) -> i64 fails { Fault } {
-    if base<2 || base>36 || text.len()>255 || (signed && text.len()>10) { fail Fault { code: "#NUM!" } }
+priv fn radix_digit(c: u8,base: i64) -> i64 fails { Fault } {
+    let d = if digit(c) { c.to_i64()-48 } else if letter(c) { upper(c).to_i64()-55 } else { -1 }
+    if d<0 || d>=base { fail Fault { code: "#NUM!" } }
+    d
+}
+
+priv fn decode_integer(text: str,base: i64) -> i64 fails { Fault } {
+    if text.len()>10 { fail Fault { code: "#NUM!" } }
     let n: i64 = 0
-    for i in 0..text.len() {
-        let c = upper(text.byte(i))
-        let d = if digit(c) { c.to_i64()-48 } else if letter(c) { c.to_i64()-55 } else { -1 }
-        if d<0 || d>=base || n>(9007199254740991-d)/base { fail Fault { code: "#NUM!" } }
-        n = n*base+d
-    }
-    if signed {
-        let limit = max_encoded(base)
-        if n>=limit/2 { return n-limit }
-    }
+    for i in 0..text.len() { n = n*base+radix_digit(text.byte(i),base)? }
+    let limit = max_encoded(base)
+    if n>=limit/2 { return n-limit }
     n
+}
+
+// DECIMAL accepts strings longer than the exact integer precision of
+// the worksheet. Accumulate them directly in floating point.
+priv fn decimal_value(text: str,base: i64) -> Value fails { Fault } {
+    if text.len()>255 && chars_count(text)>255 { fail Fault { code: "#VALUE!" } }
+    if base<2 || base>36 { fail Fault { code: "#NUM!" } }
+    let n: f64 = 0.0
+    let at: u64 = 0
+    while at<text.len() && text.byte(at)==32 { at += 1 }
+    for i in at..text.len() {
+        let d = radix_digit(text.byte(i),base)?
+        n = n*base.to_f64()+d.to_f64()
+    }
+    checked_number(n)?
+}
+
+priv fn base_value(n: f64,base: f64,places: f64) -> Value fails { Fault } {
+    if n<0.0 || places<0.0 { fail Fault { code: "#NUM!" } }
+    encode_integer(as_integer(number(n))?,as_integer(number(base))?,as_integer(number(places))?,false)?
 }
 
 priv fn encode_integer(n: i64,base: i64,places: i64,signed: bool) -> Value fails { Fault } {
@@ -52,95 +71,160 @@ priv fn encode_integer(n: i64,base: i64,places: i64,signed: bool) -> Value fails
     string_value(result)
 }
 
-priv struct Unit { kind: str, scale: f64, add: f64 = 0.0 }
-
-priv fn find_unit(symbol: str) -> Unit fails { Fault } {
-    if symbol=="C" || symbol=="cel" { return Unit { kind: "temperature",scale: 1.0,add: 273.15 } }
-    if symbol=="F" || symbol=="fah" { return Unit { kind: "temperature",scale: 5.0/9.0,add: 459.67*5.0/9.0 } }
-    if symbol=="K" || symbol=="kel" { return Unit { kind: "temperature",scale: 1.0 } }
-    // Factors are relative to the SI base for each dimension (litres for
-    // volume, grams for mass, bits for information).
-    let units = [
-        "length m 1", "length in 0.0254", "length ft 0.3048", "length yd 0.9144", "length mi 1609.344", "length Nmi 1852", "length ang 1e-10",
-        "mass g 1", "mass lbm 453.59237", "mass ozm 28.349523125", "mass ton 907184.74", "mass stone 6350.29318",
-        "time s 1", "time sec 1", "time mn 60", "time min 60", "time hr 3600", "time day 86400", "time yr 31557600",
-        "volume l 1", "volume L 1", "volume lt 1", "volume gal 3.785411784", "volume qt 0.946352946", "volume cup 0.2365882365", "volume tsp 0.00492892159375","volume tbs 0.01478676478125", "volume oz 0.0295735295625", "volume m3 1000",
-        "area m2 1", "area ft2 0.09290304", "area acre 4046.8564224", "area ha 10000", "area mi2 2589988.110336",
-        "data bit 1","data byte 8", "speed m/s 1","speed m/h 0.0002777777777777778","speed mph 0.44704","speed kn 0.5144444444444445",
-        "pressure Pa 1", "pressure atm 101325", "pressure mmHg 133.322387415","pressure psi 6894.757293168",
-        "energy J 1", "energy cal 4.1868", "energy Wh 3600", "energy BTU 1055.05585262", "power W 1","power HP 745.6998715822702",
-        "force N 1","force lbf 4.4482216152605"
-    ]
-    let unit = symbol.clone()
-    let scale: f64 = 1.0
-    for step in 0..2 {
-        for row in units {
-            let fields = row.split(" ")
-            if fields[1]!=unit { continue }
-            if step==1 && !matches(" g m m2 m3 l L lt s sec J W Wh Pa N bit byte m/s m/h ",unit) { break }
-            if unit == "m2" { scale = scale*scale }
-            if unit == "m3" { scale = scale*scale*scale }
-            let factor = std.num.parse_f64(fields[2]) ?? { fail Fault { code: "#N/A" } }
-            return Unit { kind: fields[0].clone(),scale: scale*factor }
+// Coercion to text must not change the numeric value returned over the ABI.
+priv fn formula_string(v: Value) -> str {
+    if !v.numeric { return display(v) }
+    if std.f64.abs(v.number)>=1e15 {
+        let text = uppercase(display(v))
+        if (try text.find("E")) is .Ok(i) {
+            if text.byte(i+1)==45 || text.byte(i+1)==43 { return text }
+            let out = text[..i+1].clone()
+            out.push("+")
+            out.push(text[i+1..])
+            return out
         }
-        if step==1 || symbol.len()<2 { break }
-        let found = for pair in ["Ki 1024","Mi 1048576","Gi 1073741824","Ti 1099511627776","P 1e15","T 1e12","G 1e9","M 1e6","k 1e3","h 100","da 10","d 0.1","c 0.01","m 0.001","u 1e-6","n 1e-9","p 1e-12"] {
-            let parts = pair.split(" ")
-            if !symbol.starts_with(parts[0]) { continue }
-            scale = std.num.parse_f64(parts[1]) ?? { fail Fault { code: "#N/A" } }
-            unit = symbol[parts[0].len()..].clone()
-            break true
-        } else { false }
-        if !found { break }
     }
-    fail Fault { code: "#N/A" }
+    if v.number==std.f64.trunc(v.number) { return display(v) }
+    component_text(v.number) ?? display(v)
 }
 
-priv fn complex_text(real: f64,imag: f64,suffix: str) -> Value fails { Fault } {
+// Round numeric text to worksheet precision,
+// including small fixed-point fractions with leading zeroes.
+priv fn component_text(v: f64) -> str fails { Fault } {
+    if v==0.0 { return "0" }
+    let a = std.f64.abs(v)
+    if a>=1e15 || a<1e-18 { return uppercase(display(number(v))) }
+    let places = (14.0-std.f64.floor(std.f64.log10(a))).to_u64()
+    if places<=15 { return decimal_string(v,places,0,1,false)? }
+    let n = std.f64.round(a*std.f64.pow(10.0,places.to_f64())).to_i64()
+    let digits = pad_integer(n,places)
+    let end = digits.len()
+    while end>1 && digits.byte(end-1)==48 { end -= 1 }
+    let sign = if v<0.0 { "-0." } else { "0." }
+    sign.push(digits[..end])
+    sign
+}
+
+// Excel keeps up to fifteen significant digits per component. The switch
+// to scientific notation depends on the length after removing fractional
+// zeros, not just on the exponent. Neither a minus nor the suffix counts.
+priv fn imaginary_component(value: f64) -> str fails { Fault } {
+    let n=std.f64.abs(value)
+    if n==0.0 { return "0" }
+    if !std.f64.is_finite(n) { fail Fault {code:"#NUM!"} }
+    let shift=14-std.f64.floor(std.f64.log10(n)).to_i64()
+    let amount=if shift>290 { n*1e300*std.f64.pow(10.0,(shift-300).to_f64()) }
+        else { n*std.f64.pow(10.0,shift.to_f64()) }
+    let units=std.f64.round(amount).to_i64()
+    let digits="$units"
+    let point=digits.len().to_i64()-shift
+    let end=digits.len()
+    while end>1 && digits.byte(end-1)==48 { end-=1 }
+    let out=if value<0.0 { "-" } else { "" }
+    if point>21 || (point<=0 && 2-point+end.to_i64()>21) {
+        out.push(digits[..1])
+        if end>1 {
+            out.push(".")
+            out.push(digits[1..end])
+        }
+        out.push(if point<1 { "E-" } else { "E+" })
+        out.push(pad_integer(if point<1 { 1-point } else { point-1 },2))
+    } else if point<=0 {
+        out.push("0.")
+        for _ in 0..(-point).to_u64() { out.push("0") }
+        out.push(digits[..end])
+    } else if point>=end.to_i64() {
+        out.push(digits[..end])
+        for _ in end..point.to_u64() { out.push("0") }
+    } else {
+        out.push(digits[..point.to_u64()])
+        out.push(".")
+        out.push(digits[point.to_u64()..end])
+    }
+    out
+}
+
+priv fn complex_normal(x: f64) -> f64 {
+    if std.f64.abs(x)<2.2250738585072014e-308 { 0.0 } else { x }
+}
+
+priv fn complex_text(a: f64,b: f64,suffix: str) -> Value fails { Fault } {
+    let real=complex_normal(a)
+    let imag=complex_normal(b)
     if suffix!="i" && suffix!="j" { fail Fault { code: "#VALUE!" } }
-    let text = if real!=0.0 || imag==0.0 { display(number(real)) } else { "" }
+    let text = if real!=0.0 || imag==0.0 { imaginary_component(real)? } else { "" }
     if imag!=0.0 {
         if imag>0.0 && real!=0.0 { text.push("+") }
         if imag == -1.0 { text.push("-") }
-        else if imag!=1.0 { text.push(display(number(imag))) }
+        else if imag!=1.0 { text.push(imaginary_component(imag)?) }
         text.push(suffix)
     }
     string_value(text)
 }
 
+// The original Analysis ToolPak functions take scalar parameters.
+// A referenced rectangle is different from a computed array: silently
+// using its top-left cell can return an unrelated answer.
+priv fn toolpak_value(mut sheet: Sheet,arg: str,depth: u64) -> Value fails { Fault } {
+    if arg.is_empty() { fail Fault {code:"#N/A"} }
+    let src = value_operand(mut sheet,arg,depth)?
+    if src.range && src.value.matrix==0 && src.area.size()!=1 { fail Fault {code:"#VALUE!"} }
+    let v = fetch(mut sheet,src,0,depth)?
+    if v.logical { fail Fault {code:"#VALUE!"} }
+    v
+}
+
+priv fn toolpak_number(mut sheet: Sheet,arg: str,depth: u64) -> f64 fails { Fault } {
+    let value = toolpak_value(mut sheet,arg,depth)?
+    number_in(value,date_input(sheet))?
+}
+
 priv fn engineering_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
-    if op=="COMPLEX" || op=="CONVERT" {
-        count_args(args,if op=="CONVERT" { 3 } else { 2 },3)?
-        let n = optional_number(mut sheet,args,0,0.0,depth)?
-        if op=="COMPLEX" {
-            let b = optional_number(mut sheet,args,1,0.0,depth)?
-            let suffix = if args.len()>2 { text_at(mut sheet,args,2,depth)? } else { "i" }
-            return complex_text(n,b,suffix)?
-        }
-        let a = find_unit(text_at(mut sheet,args,1,depth)?)?
-        let b = find_unit(text_at(mut sheet,args,2,depth)?)?
-        if a.kind!=b.kind { fail Fault { code: "#N/A" } }
-        return checked_number((n*a.scale+a.add-b.add)/b.scale)?
+    if op=="CONVERT" {
+        count_args(args,3,3)?
+        let value = toolpak_value(mut sheet,args[0],depth)?
+        let source = toolpak_value(mut sheet,args[1],depth)?
+        let target = toolpak_value(mut sheet,args[2],depth)?
+        return measurement(value,source,target,date_input(sheet))?
+    }
+    if op=="COMPLEX" {
+        count_args(args,2,3)?
+        let n = toolpak_number(mut sheet,args[0],depth)?
+        let b = toolpak_number(mut sheet,args[1],depth)?
+        let unit = if args.len()>2 && !args[2].is_empty() { toolpak_value(mut sheet,args[2],depth)? } else { Value {} }
+        return complex_text(n,b,if blank(unit) || (unit.string && unit.text.is_empty()) { "i" } else { formula_string(unit) })?
     }
     if op=="GESTEP" || op=="DELTA" {
         count_args(args,1,2)?
-        let n = optional_number(mut sheet,args,0,0.0,depth)?
-        let step = optional_number(mut sheet,args,1,0.0,depth)?
+        let n = toolpak_number(mut sheet,args[0],depth)?
+        let step = if args.len()==1 || args[1].is_empty() { 0.0 } else { toolpak_number(mut sheet,args[1],depth)? }
         return number(if n==step || (op=="GESTEP" && n>step) { 1.0 } else { 0.0 })
     }
-    if op=="BASE" || op=="DECIMAL" {
-        count_args(args,2,if op=="BASE" { 3 } else { 2 })?
-        let base = int_at(mut sheet,args,1,0,depth)?
-        if op=="DECIMAL" { return number(decode_integer(text_at(mut sheet,args,0,depth)?,base,false)?.to_f64()) }
-        let n = int_at(mut sheet,args,0,0,depth)?
-        return encode_integer(n,base,int_at(mut sheet,args,2,0,depth)?,false)?
-    }
+    if op=="BASE" || op=="DECIMAL" { return math_value(mut sheet,op,args,depth)? }
     let from_base = radix_of(op[..3])
     let to_base = radix_of(op[4..])
     count_args(args,1,if to_base==10 { 1 } else { 2 })?
-    let n = if from_base==10 { int_at(mut sheet,args,0,0,depth)? } else { decode_integer(text_at(mut sheet,args,0,depth)?,from_base,true)? }
+    let padded = args.len()>1 && !args[1].is_empty()
+    let places = if padded { as_integer(number(toolpak_number(mut sheet,args[1],depth)?))? } else { 0 }
+    if padded && (places<1 || places>10) { fail Fault { code: "#NUM!" } }
+    let value = toolpak_value(mut sheet,args[0],depth)?
+    let n = if from_base==10 { integer_value(value,date_input(sheet))? } else { decode_integer(formula_string(value),from_base)? }
     if to_base==10 { return number(n.to_f64()) }
-    let places = int_at(mut sheet,args,1,0,depth)?
-    if args.len()>1 && places<1 && n>=0 { fail Fault { code: "#NUM!" } }
     encode_integer(n,to_base,places,true)?
+}
+
+test "signed conversions and scalar add-in parameters validate their inputs before truncating" {
+    let s = Sheet.from_tsv("10\n11")?
+    assert s.eval("=BIN2DEC(TRUE)")=="#VALUE!"
+    assert s.eval("=HEX2BIN(,2)")=="#N/A"
+    assert s.eval("=BIN2HEX(A1:A2)")=="#VALUE!"
+    assert s.eval("=BIN2HEX(A1)")=="2"
+    assert s.eval("=BIN2HEX(1111111111,0)")=="#NUM!"
+    assert s.eval("=DEC2OCT(-1,11)")=="#NUM!"
+    assert s.eval("=DEC2HEX(-1,2)")=="FFFFFFFFFF"
+    assert s.eval("=GESTEP(TRUE)")=="#VALUE!"
+    assert s.eval("=DELTA(,2)")=="#N/A"
+    assert s.eval("=CONVERT(A1:A2,\"ft\",\"in\")")=="#VALUE!"
+    assert s.eval("=IMREAL(A1:A2)")=="#VALUE!"
+    assert s.eval("=BESSELI(1,FALSE)")=="#VALUE!"
 }

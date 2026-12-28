@@ -15,11 +15,37 @@ priv fn log_gamma(x: f64) -> f64 fails { Fault } {
     0.9189385332046727+(x-0.5)*std.f64.ln(t)-t+std.f64.ln(sum)
 }
 
+// For large shapes the direct expansion can take hundreds of thousands
+// of iterations near the mean. Use the leading correction in Temme's
+// uniform expansion (DLMF 8.12). Evaluate (r*r-1)/d by series to avoid
+// loss of precision for d near zero, with r = eta/(lambda-1).
+priv fn gamma_central(shape: f64,x: f64,upper_tail: bool) -> f64 fails { Fault } {
+    let d = (x-shape)/shape
+    let correction = 0.0
+    let power = -2.0
+    for k in 3..25 {
+        correction += power/k.to_f64()
+        power *= -d
+    }
+    let r = std.f64.sqrt(1.0+d*correction)
+    let scale = std.f64.sqrt(shape)
+    let z = r*d*scale
+    let c0 = correction/(r*(1.0+r))
+    let delta = normal_density(z)*c0/scale
+    let result = if upper_tail { normal_cdf(-z)?+delta } else { normal_cdf(z)?-delta }
+    std.f64.clamp(result,0.0,1.0)
+}
+
 // Series for the lower incomplete gamma, continued fraction for the upper
 // tail. Choosing the smaller tail first avoids subtraction near 1.
 priv fn gamma_ratio(shape: f64,x: f64,upper_tail: bool) -> f64 fails { Fault } {
     if shape<=0.0 || x<0.0 { fail Fault { code: "#NUM!" } }
     if x==0.0 { return if upper_tail { 1.0 } else { 0.0 } }
+    if shape>=125000.0 {
+        if std.f64.abs(x-shape)<=0.2*shape { return gamma_central(shape,x,upper_tail)? }
+        // Even the nearer tail is below binary64 range this far away.
+        return if (x<shape)==upper_tail { 1.0 } else { 0.0 }
+    }
     let factor = std.f64.exp(shape*std.f64.ln(x)-x-log_gamma(shape)?)
     if x<shape+1.0 {
         let term = 1.0/shape
@@ -99,26 +125,26 @@ priv fn gamma_distribution(op: str,x: f64,shape: f64,scale: f64,cumulative: bool
     }
     if cumulative || right { return gamma_ratio(shape,x/scale,right)? }
     if x==0.0 {
-        if shape<1.0 { fail Fault { code: "#NUM!" } }
+        if shape<1.0 || (shape==1.0 && op.starts_with("GAMMA")) { fail Fault { code: "#NUM!" } }
         return if shape==1.0 { 1.0/scale } else { 0.0 }
     }
     std.f64.exp((shape-1.0)*std.f64.ln(x/scale)-x/scale-log_gamma(shape)?)/scale
 }
 
-priv fn probability_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
-    count_args(args,1,4)?
-    let x = optional_number(mut sheet,args,0,0.0,depth)?
+priv fn probability_function(op: str,args: Vec<Value>,rules: DateInput) -> f64 fails { Fault } {
+    count_values(args,1,4)?
+    let x = optional_numeric(args,0,0.0,rules)?
     if op.starts_with("ERF") {
-        count_args(args,1,if op=="ERF" { 2 } else { 1 })?
+        count_values(args,1,if op=="ERF" { 2 } else { 1 })?
         if op.starts_with("ERFC") { return 2.0*normal_cdf(-x*1.4142135623730951)? }
-        let y = optional_number(mut sheet,args,1,0.0,depth)?
+        let y = optional_numeric(args,1,0.0,rules)?
         let left = if x<0.0 { -gamma_ratio(0.5,x*x,false)? } else { gamma_ratio(0.5,x*x,false)? }
         if args.len()==1 { return left }
         let right = if y<0.0 { -gamma_ratio(0.5,y*y,false)? } else { gamma_ratio(0.5,y*y,false)? }
         return right-left
     }
     if matches(" GAMMA GAMMALN GAMMALN.PRECISE GAUSS PHI NORM.S.INV NORMSINV NORMSDIST ",op) {
-        count_args(args,1,1)?
+        count_values(args,1,1)?
         if op=="PHI" { return normal_density(x) }
         if op=="GAUSS" { return normal_cdf(x)?-0.5 }
         if op=="NORMSDIST" { return normal_cdf(x)? }
@@ -130,44 +156,55 @@ priv fn probability_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64)
         return log_gamma(x)?
     }
     if op=="NORM.S.DIST" {
-        count_args(args,2,2)?
-        return if option_at(mut sheet,args,1,false,depth)? { normal_cdf(x)? } else { normal_density(x) }
+        count_values(args,2,2)?
+        return if optional_flag(args,1,false)? { normal_cdf(x)? } else { normal_density(x) }
     }
-    let a = optional_number(mut sheet,args,1,0.0,depth)?
+    let a = optional_numeric(args,1,0.0,rules)?
     if op.starts_with("CHI") {
         let n: u64 = if op=="CHISQ.DIST" { 3 } else { 2 }
-        count_args(args,n,n)?
-        if a<1.0 || a>=1e10 { fail Fault { code: "#NUM!" } }
-        return gamma_distribution(op,x,std.f64.trunc(a)*0.5,2.0,option_at(mut sheet,args,2,true,depth)?)?
+        count_values(args,n,n)?
+        if a<1.0 || (a>1e10 && op!="CHISQ.INV.RT") { fail Fault { code: "#NUM!" } }
+        return gamma_distribution(op,x,std.f64.trunc(a)*0.5,2.0,optional_flag(args,2,true)?)?
     }
     if op.starts_with("EXPON") || op.starts_with("POISSON") {
-        count_args(args,3,3)?
-        let cumulative = option_at(mut sheet,args,2,false,depth)?
-        if x<0.0 || a<=0.0 { fail Fault { code: "#NUM!" } }
+        count_values(args,3,3)?
+        let cumulative = optional_flag(args,2,false)?
+        if x<0.0 || a<0.0 { fail Fault { code: "#NUM!" } }
         if op.starts_with("POISSON") {
             let k = std.f64.trunc(x)
+            if a==0.0 { return if cumulative || k==0.0 { 1.0 } else { 0.0 } }
             if cumulative { return gamma_ratio(k+1.0,a,true)? }
             return std.f64.exp(-a+k*std.f64.ln(a)-log_gamma(k+1.0)?)
         }
+        if a==0.0 { fail Fault {code:"#NUM!"} }
         let decay = std.f64.exp(-a*x)
         return if cumulative { 1.0-decay } else { a*decay }
     }
-    let b = optional_number(mut sheet,args,2,0.0,depth)?
+    let b = optional_numeric(args,2,0.0,rules)?
     if op.starts_with("CONFIDENCE") {
-        count_args(args,3,3)?
+        count_values(args,3,3)?
         if x<=0.0 || x>=1.0 || a<=0.0 || b<1.0 { fail Fault { code: "#NUM!" } }
         return -normal_quantile(x*0.5)?*a/std.f64.sqrt(std.f64.trunc(b))
     }
     let inverse = op.ends_with("INV")
     let required: u64 = if inverse || op=="LOGNORMDIST" { 3 } else { 4 }
-    count_args(args,required,required)?
-    let cumulative = option_at(mut sheet,args,3,true,depth)?
+    count_values(args,required,required)?
+    let cumulative = optional_flag(args,3,true)?
     if b<=0.0 { fail Fault { code: "#NUM!" } }
     if op.starts_with("GAMMA") { return gamma_distribution(op,x,a,b,cumulative)? }
     if op.starts_with("WEIBULL") {
         if x<0.0 || a<=0.0 { fail Fault { code: "#NUM!" } }
-        let exp = std.f64.exp(-std.f64.pow(x/b,a))
-        return if cumulative { 1.0-exp } else { a/b*std.f64.pow(x/b,a-1.0)*exp }
+        // Excel checks the scale factor even at the origin. Its density
+        // there is defined as zero, including for a unit shape.
+        // https://handbook.dnacalc.com/functions/WEIBULL.DIST.html
+        let scale=std.f64.pow(b,a)
+        if !std.f64.is_finite(scale) { fail Fault {code:"#NUM!"} }
+        if scale<2.2250738585072014e-308 { fail Fault {code:"#DIV/0!"} }
+        if x==0.0 { return 0.0 }
+        let power=std.f64.pow(x/b,a)
+        if cumulative { return -rate_increment(-power) }
+        if power>=746.0 { return 0.0 }
+        return a/b*std.f64.pow(x/b,a-1.0)*std.f64.exp(-power)
     }
     let log_normal = op.starts_with("LOG")
     if inverse {
@@ -193,4 +230,14 @@ test "distribution tails, densities and inverse probabilities" {
     assert s.eval("=ROUND(GAMMA.INV(GAMMA.DIST(4,2,3,TRUE),2,3),8)")=="4"
     assert s.eval("=ROUND(WEIBULL.DIST(1,2,1,TRUE),8)")=="0.63212056"
     assert s.eval("=NORM.INV(1,1,1)")=="#NUM!"
+}
+
+test "WEIBULL checks the power of the scale before handling zero and keeps small probabilities" {
+    let s=Sheet.new()
+    assert s.eval("=WEIBULL(0,0.5,2,FALSE)")=="0"
+    assert s.eval("=WEIBULL.DIST(0,1,1,FALSE)")=="0"
+    assert s.eval("=WEIBULL.DIST(10,350,350,FALSE)")=="#NUM!"
+    assert s.eval("=WEIBULL.DIST(0,2,1E200,TRUE)")=="#NUM!"
+    assert s.eval("=WEIBULL.DIST(0,2,1E-155,FALSE)")=="#DIV/0!"
+    assert s.eval("=WEIBULL.DIST(1E-25,2,1,TRUE)*1E50=1")=="TRUE"
 }

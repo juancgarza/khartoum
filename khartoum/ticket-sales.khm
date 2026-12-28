@@ -1,0 +1,8 @@
+# Run on the Weekend example or ticket-sales.tsv.
+TABLE Sales A1:E8 TOTALS
+FILL E2:E7 =SUM([@[Friday]:[Sunday]])
+SET B8 =SUBTOTAL(109,[Friday])
+SET C8 =SUBTOTAL(109,[Saturday])
+SET D8 =SUBTOTAL(109,[Sunday])
+SET E8 =SUBTOTAL(109,[Total])
+ASSERT =E8=SUM(B8:D8)

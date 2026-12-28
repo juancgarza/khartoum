@@ -1,0 +1,52 @@
+namespace khartoum
+
+// ROW/COLUMN (and their size variants) can read the coordinates of an
+// external address from the formula itself, even in a disconnected file.
+// This path never opens an external workbook or fabricates a cell value.
+priv fn external_coordinates(input: str) -> Region fails { Fault } {
+    let bad=Fault {code:"#REF!"}
+    let at: u64 = 0
+    if input.starts_with("'") {
+        let prefix=qualifier(input,mut at)?
+        let l=prefix.find("[") ?? { fail bad }
+        let r=prefix.find_from("]",l+1) ?? { fail bad }
+        if r<=l+1 || r+1==prefix.len() { fail bad }
+    } else if input.starts_with("[") {
+        let end=input.find("]") ?? { fail bad }
+        if end<2 { fail bad }
+        at=end+1
+        let label=qualifier(input,mut at)?
+        if label.is_empty() { fail bad }
+    } else { fail bad }
+    parse_region(input[at..])?
+}
+
+// Excel needs the source workbook open for direct range criteria and
+// COUNTBLANK. Validate the entire external address before reporting that
+// condition. Broken references and local table selectors have other rules.
+priv fn closed_workbook_address(input: str) -> bool {
+    if !(input.starts_with("[") || input.starts_with("'")) || !input.contains("!") || !input.contains("[") { return false }
+    (try external_coordinates(input)) is .Ok(_)
+}
+
+priv fn coordinate_array(mut sheet: Sheet,first: u64,count: u64,vertical: bool) -> Value fails { Fault } {
+    if count<=1 || sheet.implicit { return number(first.to_f64()) }
+    if vertical && count>250000 { return column_matrix(mut sheet,count,[number(first.to_f64())],1.0)? }
+    let width: u64=if vertical { 1 } else { count }
+    let _=array_size(width,count/width)?
+    let indices: Vec<Value> = Vec.with_capacity(count)
+    for i in 0..count { indices.push(number((first+i).to_f64())) }
+    matrix(mut sheet,width,indices)?
+}
+
+priv fn current_coordinates(mut sheet: Sheet,vertical: bool) -> Value fails { Fault } {
+    if sheet.active==BAND_BASE { fail Fault {code:"#REF!"} }
+    let index=if vertical { sheet.active/16384%TAB_ROWS } else { sheet.active%16384 }
+    // In a fixed CSE rectangle, ROW() and COLUMN() describe the cells
+    // in the destination itself. The other dimension is broadcast by CSE.
+    if (try sheet.array_targets.get(sheet.active)) is .Ok(target) {
+        let count=if vertical { target.height } else { target.width }
+        return coordinate_array(mut sheet,index+1,count,vertical)?
+    }
+    number((index+1).to_f64())
+}

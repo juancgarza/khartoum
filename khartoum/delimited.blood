@@ -63,10 +63,11 @@ priv fn write_field(mut out: str, value: str, separator: str) {
 }
 
 priv fn export_text(mut sheet: Sheet, source: bool, separator: str) -> str fails { Fault } {
-    if sheet.rows * sheet.cols > 1000000 { fail Fault { code: "#SIZE!" } }
+    if !source { prepare_grid(mut sheet)? }
+    let rows = if !source && sheet.grid.enabled { sheet.grid.rows } else { sheet.rows }
+    let cols = if !source && sheet.grid.enabled { sheet.grid.cols } else { sheet.cols }
+    if rows*cols>1000000 { fail Fault {code:"#SIZE!"} }
     let out = ""
-    let rows = sheet.rows
-    let cols = sheet.cols
     for y in 0..rows {
         for x in 0..cols {
             if x > 0 { out.push(separator) }

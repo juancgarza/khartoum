@@ -1,0 +1,95 @@
+.special-dialog.panel{width:min(526px,96vw)}
+.special-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 10px}
+.special-dialog .special-options .check{min-width:0;white-space:normal;padding:7px 8px;line-height:1.15;border:1px solid transparent;border-radius:4px;font-size:13px}
+.special-options .check input{flex:none;margin:0}
+.special-options .check:hover{background:var(--raised)}
+.special-options .check:has(:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--panel));color:var(--strong)}
+.special-controls{border-top:1px solid var(--line);padding-top:12px;display:grid;gap:7px}
+.special-controls .row{flex-wrap:wrap}
+.special-controls [hidden]{display:none!important}
+.special-count{color:var(--strong);font-size:13px;font-variant-numeric:tabular-nums}
+.go-dialog select option{padding:6px 8px}
+.go-dialog .field input{font-family:OpenMono,monospace}
+@media(max-width:480px){
+  .special-dialog.panel{padding:15px}
+  .special-dialog .special-options .check{padding:6px 4px;font-size:12px}
+  .special-options{column-gap:4px}
+  .special-dialog .field{flex:auto}
+}
+
+#finder{max-height:calc(100dvh - 142px);overflow:auto}
+#finder .find-rules{flex-wrap:wrap;gap:9px 18px}
+#finder .find-results{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+#finder .find-results[hidden],#finder .find-results [hidden]{display:none!important}
+#finder .find-list{max-height:min(265px,31dvh);overflow:auto;display:grid;grid-template-columns:minmax(0,1fr)}
+#finder .find-match{display:grid;grid-template-columns:1fr 64px 2fr;align-items:center;font-size:13px;text-align:left;gap:8px;padding:8px;border-top:1px solid var(--line)}
+#finder .find-match>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#finder .find-match code{font-family:OpenMono,monospace;font-size:12px;color:var(--accent)}
+#finder .find-match.current{background:var(--raised);box-shadow:inset 2px 0 var(--accent)}
+#finder .find-results .primary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#finder .find-list:empty{display:none}
+@media(max-width:540px){
+  #finder .find-rules{gap:6px 12px}
+  #finder .find-match{grid-template-columns:1fr 54px 1.5fr}
+  #finder .find-rules .check{font-size:12px}
+}
+
+#finder .matches{white-space:nowrap;flex:none}
+.paste-dialog .special-options .check{font-size:14px}
+.paste-dialog .paste-target{font-family:OpenMono,monospace;font-size:12px;color:var(--accent);overflow-wrap:anywhere}
+.paste-dialog .paste-choices{gap:12px 24px;align-items:center;flex-wrap:wrap}
+.paste-dialog .paste-choices .field{flex:1;min-width:118px}
+@media(max-width:540px){
+  .paste-dialog .special-options .check{font-size:13px}
+  .paste-dialog .paste-choices{gap:10px 14px}
+}
+
+.flash-dialog.panel{width:min(678px,96vw)}
+.flash-dialog [hidden]{display:none!important}
+.flash-dialog .flash-source{align-items:flex-end;flex-wrap:wrap}
+.flash-source .field{flex:1;min-width:126px}
+.flash-source .check{padding:7px 0}
+.flash-preview{display:grid;grid-template-columns:36px minmax(0,1.1fr) minmax(0,1fr)}
+.flash-preview>div{display:contents}
+.flash-preview>* >*{min-width:0;align-self:center;margin:2px 0}
+.flash-labels b{font-size:12px;font-weight:500;color:var(--muted);padding-bottom:5px}
+.flash-row code{color:var(--muted);font:12px OpenMono,monospace}
+.flash-preview span,.flash-labels b,.flash-recipe code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.flash-preview span{padding:7px 10px 7px 0;font-size:13px}
+.flash-preview .flash-example{font-weight:600;padding-left:10px}
+.flash-preview input.prediction{background:color-mix(in srgb,var(--accent) 6%,var(--panel));border-color:color-mix(in srgb,var(--accent) 35%,var(--line))}
+.flash-preview input.prediction::placeholder{color:var(--strong);opacity:1}
+.flash-preview input.prediction:focus::placeholder{opacity:.5}
+.flash-dialog .row:has(>.grow){flex-wrap:wrap}
+.flash-recipe{display:flex;flex-wrap:wrap;gap:6px}
+.flash-recipe:empty,.flash-preview:empty{display:none}
+.flash-recipe code{font:12px OpenMono,monospace;border:1px solid var(--line);border-radius:3px;padding:4px 7px}
+.flash-status{font-variant-numeric:tabular-nums;color:var(--strong)}
+@media(max-width:540px){
+  .flash-dialog.panel form section{gap:9px}
+  .flash-dialog .flash-source{gap:4px 8px}
+  .flash-dialog.panel .row button{padding-inline:7px}
+  .flash-dialog .flash-preview{grid-template-columns:34px minmax(0,1fr) minmax(0,1.4fr)}
+  .flash-dialog .flash-preview input,.flash-preview span{font-size:12px;padding:6px 5px}
+}
+
+.series-dialog [hidden]{display:none!important}
+.series-dialog .row{flex-wrap:wrap;align-items:end}
+.series-dialog .row .field{flex:1;min-width:118px}
+.series-dialog .check{padding:7px}
+.series-preview{display:grid;gap:7px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.series-preview span{display:flex;align-items:baseline;gap:12px;padding:9px;border:1px solid var(--line);border-radius:4px}
+.series-preview code{font:11px OpenMono,monospace;color:var(--muted)}
+.series-preview b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.series-preview:empty{display:none}
+.series-status{color:var(--strong);font-variant-numeric:tabular-nums}
+.clipboard-formulas.panel{width:min(600px,96vw)}
+.clipboard-formulas .clipboard-list{overflow:auto;max-height:46dvh;border-block:1px solid var(--line)}
+.clipboard-formulas .clipboard-list .check{display:grid;grid-template-columns:auto 56px minmax(0,1fr);align-items:start;padding:12px 6px;gap:10px;font-size:14px}
+.clipboard-formulas .clipboard-list .check+.check{border-top:1px solid var(--line)}
+.clipboard-formulas .clipboard-list strong{color:var(--accent);font:600 14px/1.45 OpenMono,monospace}
+.clipboard-formulas .clipboard-formula{display:grid;min-width:0;gap:4px;overflow-wrap:anywhere}
+.clipboard-formulas .clipboard-list .check:hover{background:var(--raised)}
+.clipboard-formulas .clipboard-list .check:has(:checked){background:color-mix(in srgb,var(--accent) 9%,var(--panel))}
+.clipboard-formulas .clipboard-list code{white-space:pre-wrap;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate;font:13px/1.5 OpenMono,monospace}
+.clipboard-formulas .row[hidden]{display:none}

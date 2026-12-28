@@ -1,0 +1,166 @@
+namespace khartoum
+
+// Each node is an observed problem. Each arc is a recorded read, from
+// an affected input to an affected formula. The host is responsible for
+// visibility, R1C1 grouping keys and the mapping to sheet coordinates.
+// No expression, filename, value or address crosses this interface.
+@derive(std.Json)
+priv struct IssueBand {
+    inputs: Vec<u64>,
+    owners: Vec<u64>,
+}
+
+@derive(std.Json)
+priv struct IssueGraph {
+    patterns: Vec<u64>,
+    links: Vec<u64>,
+    bands: Vec<IssueBand> = [],
+    focus: u64 = 0,  // zero for the overview, otherwise one-based
+}
+
+@derive(std.Json)
+priv struct IssueTrace {
+    parent: Vec<u64>,
+    source: Vec<u64>,
+    group: Vec<u64>,
+    distance: Vec<u64>,
+    multiple: Vec<bool>,
+    cycle: Vec<u64>,
+    toward: Vec<u64>,
+}
+
+// Repeated reads of a range form a complete bipartite subgraph. Route
+// every such pair through one extra vertex. Put a relay on each direct
+// link too so all issue-to-issue steps have equal cost. No relay can
+// become a source, a component's smallest vertex, or an output address.
+priv struct IssueArcs {
+    size: u64,
+    arcs: Vec<u64>,
+}
+
+priv fn issue_arcs(q: IssueGraph,n: u64) -> IssueArcs fails { Fault } {
+    let limit=Fault {code:"Choose at most 50,000 issues and 250,000 stored links."}
+    if n>50000 || q.focus>n || q.links.len()>250000 || q.bands.len()>50000 { fail limit }
+    for id in q.patterns {
+        if id>=n { fail Fault {code:"Invalid issue pattern."} }
+    }
+    for key in q.links {
+        if key>=n*n { fail Fault {code:"Invalid issue link."} }
+    }
+    if q.bands.is_empty() { return IssueArcs {size:n,arcs:q.links.clone()} }
+    let size=2*n+q.bands.len()
+    let count=q.links.len()
+    let arcs: Vec<u64>=Vec.with_capacity(n+count)
+    for i in 0..n { arcs.push(i*size+n+i) }
+    for key in q.links { arcs.push((n+key/n)*size+key%n) }
+    for i in 0..q.bands.len() {
+        let band=q.bands[i]
+        count+=band.inputs.len()+band.owners.len()
+        if count>250000 { fail limit }
+        let invalid=Fault {code:"Invalid shared issue range."}
+        if band.inputs.is_empty() || band.owners.is_empty() { fail invalid }
+        let relay=2*n+i
+        for input in band.inputs {
+            if input>=n { fail invalid }
+            arcs.push(input*size+relay)
+        }
+        for owner in band.owners {
+            if owner>=n { fail invalid }
+            arcs.push(relay*size+owner)
+        }
+    }
+    IssueArcs {size,arcs}
+}
+
+// Return one shortest path from each reachable node to the selected
+// issue. Pick real child positions before considering relay numbers.
+priv fn issue_toward(reverse: LinkIndex,n: u64,size: u64,focus: u64) -> Vec<u64> {
+    let dist=link_distance(reverse,size,focus)
+    let toward=link_vector(size,n)
+    toward[focus]=focus
+    for child in 0..size {
+        if dist[child]==size { continue }
+        let candidate=if child<n { child } else { toward[child] }
+        for k in reverse.starts[child]..reverse.starts[child+1] {
+            let here=reverse.neighbors[k]
+            if dist[here]==dist[child]+1 && candidate<toward[here] { toward[here]=candidate }
+        }
+    }
+    toward.truncate(n)
+    toward
+}
+
+priv fn trace_issue_graph(q: IssueGraph) -> IssueTrace fails { Fault } {
+    let n=q.patterns.len()
+    let IssueArcs {size,arcs}=issue_arcs(q,n)?
+    let forward=link_index(size,arcs,false)
+    let reverse=link_index(size,arcs,true)
+    let parts=link_components(size,forward,reverse)
+    let parent=link_vector(size,n)
+    let distance=link_vector(size,size)
+    let source=link_vector(size,n)
+    let group=link_vector(size,n)
+    let first=link_vector(n,n)
+    let multiple: Vec<bool>=Vec.with_capacity(n)
+    let cycle: Vec<u64>=Vec.with_capacity(n)
+    let queue: Vec<u64>=Vec.with_capacity(size)
+    for i in 0..n {
+        multiple.push(parts.origin[i]>size)
+        cycle.push(std.num.min(parts.cycle[i],n))
+        if parts.rank[i]!=0 || parts.group[i]!=i { continue }
+        // A source loop gets a deterministic representative, never an
+        // invented first step. Do not merge unrelated loops by template.
+        let pattern=q.patterns[i]
+        if parts.cycle[i]!=size { group[i]=i }
+        else {
+            if first[pattern]==n { first[pattern]=i }
+            group[i]=first[pattern]
+        }
+        source[i]=i
+        parent[i]=i
+        distance[i]=0
+        queue.push(i)
+    }
+    // A multi-source breadth-first search assigns every vertex once.
+    // Break equal distances by start, then predecessor, in sheet order.
+    let j: u64=0
+    while j<queue.len() {
+        let here=queue[j]
+        let next=distance[here]+1
+        let prev=if here<n { here } else { parent[here] }
+        for k in forward.starts[here]..forward.starts[here+1] {
+            let child=forward.neighbors[k]
+            if distance[child]<next { continue }
+            if distance[child]==size { queue.push(child) }
+            else if source[child]<source[here] || (source[child]==source[here] && parent[child]<=prev) { continue }
+            parent[child]=prev
+            distance[child]=next
+            source[child]=source[here]
+            group[child]=group[here]
+        }
+        j+=1
+    }
+    if size>n {
+        for i in 0..n { distance[i]=distance[i]/2 }
+        distance.truncate(n)
+        source.truncate(n)
+        parent.truncate(n)
+        group.truncate(n)
+    }
+    let toward=if q.focus>0 { issue_toward(reverse,n,size,q.focus-1) } else { [] }
+    IssueTrace {parent,source,group,distance,multiple,cycle,toward}
+}
+
+@export("trace_issues")
+pub fn trace_issues(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    if input.len()>4194304 { return 0 }
+    let text=std.text.from_utf8_slice(input) ?? {return 0}
+    let result=try {
+        let q=std.json.decode<IssueGraph>(text) ?? {fail Fault {code:"Expected a graph of worksheet issues."}}
+        std.json.encode(trace_issue_graph(q)?)
+    } catch {Fault {code} => "\x01$code"}
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

@@ -17,7 +17,7 @@ if sys.argv[1] == "verify":
     assert charts[1].barDir == "bar"
     assert charts[4].grouping == "stacked"
     for i, chart in enumerate(charts):
-        assert len(chart.series) == (1 if i >= 6 else 2)
+        assert len(chart.series) == (1 if i == 6 else 2)
         assert chart.anchor._from.col == i % 2 * 4
         assert chart.anchor._from.row == 6 + (i // 2) * 15
         assert chart.title.tx.rich.p[0].r[0].t == f"Sales & quotas <{i}>"
@@ -49,3 +49,47 @@ elif sys.argv[1] == "make":
         else:
             ws.add_chart(chart, "B" + str(6+13*i))
     wb.save(path)
+elif sys.argv[1] == "types":
+    from openpyxl.chart import AreaChart, RadarChart, BubbleChart, Series
+    w = load_workbook(path)
+    combo = w["Lab"]._charts[0]._charts
+    assert [type(c).__name__ for c in combo] == ["BarChart", "LineChart"]
+    assert [len(c.series) for c in combo] == [2, 2]
+    assert combo[1].y_axis.axId == 202 and combo[1].y_axis.axPos == "r"
+    charts = w["Types"]._charts
+    assert len(charts) == 12
+    assert charts[0].barDir == "bar" and charts[0].grouping == "stacked"
+    assert charts[1].grouping == charts[4].grouping == charts[6].grouping == "percentStacked"
+    assert charts[7].radarStyle == "marker" and charts[8].radarStyle == "filled"
+    assert charts[9].series[0].bubbleSize.numRef.f == "'Types'!$C$2:$C$5"
+    assert [len(c.series) for c in charts[-2:]] == [4, 3]
+    print("openpyxl verified the combo axes, grouping modes, bubble sizes and HLC/OHLC")
+    w = Workbook()
+    s = w.active
+    s.title = "Data"
+    for row in [["X","Y","Size"], [1, 20, 1], [2, 40, 4], [3, 33, 6], [4, 21, 8]]:
+        s.append(row)
+    def cells(col, start=2):
+        return Reference(s, min_col=col, min_row=start, max_row=5)
+    first = BarChart()
+    first.add_data(cells(2, 1), titles_from_data=True)
+    first.set_categories(cells(1))
+    second = LineChart()
+    second.y_axis.axId = 300
+    second.y_axis.axPos = "r"
+    second.y_axis.crosses = "max"
+    second.add_data(cells(3, 1), titles_from_data=True)
+    second.set_categories(cells(1))
+    first += second
+    s.add_chart(first,"A7")
+    area = AreaChart(grouping="percentStacked")
+    radar = RadarChart(radarStyle="filled")
+    for chart in [area,radar]:
+        chart.add_data(Reference(s,min_col=2,max_col=3,min_row=1,max_row=5),titles_from_data=True)
+        chart.set_categories(cells(1))
+    bubbles = BubbleChart()
+    bubbles.series.append(Series(cells(2),xvalues=cells(1),zvalues=cells(3)))
+    s.add_chart(area,"J7")
+    s.add_chart(bubbles,"A23")
+    s.add_chart(radar,"J23")
+    w.save(path)

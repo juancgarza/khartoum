@@ -1,0 +1,105 @@
+'use strict';
+const fs=require('node:fs');
+const {unzipSync,strFromU8}=require('fflate');
+require('./harness.cjs')('Table slicers, linked PivotTables and a date timeline',async({p,run,go,press,menu,assert,exportFile,openFile})=>{
+  await run(()=>{
+    const src=sheet('Orders',[['Day','Channel','Shop','Amount'],
+      ['2025-01-02','Web','North','4'],['2025-01-31','Store','West','10'],['2025-02-25','Store','North','20'],
+      ['2025-03-05','Web','West','30'],['2025-04-05','Phone','North','40'],['2025-06-08','Phone','West','12']]);
+    for(let i=2;i<8;i++)src.styles['A'+i]={format:'date'};
+    src.rows[8]=['','','','=SUBTOTAL(109,Sales[Amount])'];
+    loadBook({name:'Dashboard',index:0,sheets:[src]});
+    createTable([0,0,3,6],'Sales');
+  });
+  const insert=async(timeline,cell,field,all=false)=>{
+    await go(cell);await menu('Insert',timeline?'Timeline…':'Slicer…');
+    const dlg=p.locator('dialog.slice-panel');
+    await dlg.getByLabel('Field',{exact:true}).selectOption(field);
+    if(all)for(const c of await dlg.locator('.slice-targets input').all())await c.check();
+    assert.equal(await dlg.locator('button.primary').isEnabled(),true,await dlg.locator('.slice-preview').innerText());
+    await dlg.locator('button.primary').click();
+    assert.equal(await dlg.count(),0,await dlg.locator('.problem').allTextContents());
+  };
+  const cell=(i,y,x)=>run(([i,y,x])=>model.getCell(i,y,x)?.text,[i,y,x]);
+  const slicer=p.locator('.slice-frame').first(),item=(el,name)=>el.getByRole('button',{name,exact:true});
+  await insert(false,'F3','Channel');
+  await item(slicer,'Web').click();
+  assert.equal(await cell(0,9,4),'34');
+  assert.equal(await slicer.isVisible(),true);
+  await item(slicer,'Store').click({modifiers:['Control']});
+  assert.equal(await cell(0,9,4),'64');
+  await item(slicer,'Clear filter').click();
+  assert.equal(await cell(0,9,4),'116');
+  await run(()=>{
+    const source={table:'Sales',range:[0,0,3,6],sheet:'Orders'};
+    for(const [name,rowFields] of [['Stores',['Shop']],['Total',[]]]){
+      const spec={name,source,rowFields,colFields:[],pages:[],values:[pivotValue('Amount','SUM')],totals:true,subtotals:true};
+      putPivot(buildPivotLayout(spec));
+    }
+    add(sheet('Dashboard',[]));
+  });
+  await insert(false,'B2','Channel',true);
+  await insert(true,'D2','Day',true);
+  const time=p.locator('.slice-frame').last();
+  await item(slicer,'Store').click();
+  assert.equal(await cell(1,4,2),'30');
+  assert.equal(await cell(2,2,1),'30');
+  await item(slicer,'Web').click({modifiers:['Control']});
+  assert.equal(await cell(2,2,1),'64');
+  await item(time,'Jan 2025').click();
+  assert.equal(await cell(2,2,1),'14');
+  await item(time,'Feb 2025').click({modifiers:['Shift']});
+  assert.equal(await cell(2,2,1),'34');
+  await press('Control+z');
+  assert.equal(await cell(2,2,1),'14');
+  await press('Control+y');
+  assert.equal(await cell(1,4,2),'34');
+  if(process.env.SHOTS)await p.screenshot({path:'/tmp/kh-slicers.png'});
+  await item(time,'Clear filter').click();
+  const middle=async name=>{
+    const b=await item(time,name).boundingBox();
+    return [b.x+b.width/2,b.y+b.height/2];
+  };
+  await p.mouse.move(...await middle('Feb 2025'));await p.mouse.down();
+  await p.mouse.move(...await middle('Mar 2025'),{steps:8});await p.mouse.up();
+  assert.equal(await cell(2,2,1),'50');
+  await time.getByLabel('Time level').selectOption('1');
+  assert.equal(await item(time,'Q1 2025').getAttribute('aria-pressed'),'true');
+  await item(slicer,'Filter settings').click();
+  const settings=p.locator('dialog.slice-panel');
+  await settings.locator('.slice-targets input').last().uncheck();
+  await settings.locator('button.primary').click();
+  await item(time,'Clear filter').click();
+  assert.equal(await cell(1,4,2),'64');
+  assert.equal(await cell(2,2,1),'116');
+  await item(time,'Q1 2025').click();
+  await run(()=>{switchTo(1);selectRect([1,3,1,3]);showPivotDetails()});
+  assert.deepEqual(await run(()=>values.slice(1).map(r=>r[3])),['4','10','20','30']);
+  await press('Control+z');
+  await run(()=>switchTo(3));
+  assert.equal(await cell(2,2,1),'64');
+  const file=await exportFile('Excel workbook (.xlsx)');
+  if(process.env.SLICE_XLSX)fs.writeFileSync(process.env.SLICE_XLSX,file);
+  const parts=unzipSync(file),xml=path=>strFromU8(parts['xl/'+path+'.xml']);
+  assert.match(xml('slicerCaches/slicerCache1'),/tableSlicerCache.*column="2"/);
+  assert.match(xml('slicerCaches/slicerCache2'),/pivotTable tabId="2" name="Stores"/);
+  assert.match(xml('timelineCaches/timelineCache1'),/selection startDate="2025-01-01T00:00:00" endDate="2025-04-01T00:00:00"/);
+  assert.match(xml('pivotCache/pivotCacheDefinition1'),/pivotCacheId="1000000001"/);
+  assert.match(xml('pivotTables/pivotTable1'),/item x="2" h="1"/);
+  await openFile('Reopened.xlsx',file);
+  await p.waitForFunction(()=>book.name==='Reopened');
+  assert.deepEqual(await run(()=>book.importWarnings||[]),[]);
+  assert.deepEqual(await run(()=>book.slicerCaches.map(c=>c.table||c.reports.length)),['Sales',1,2]);
+  assert.equal(await cell(2,2,1),'64');
+  await item(time,'Clear filter').click();
+  assert.equal(await cell(2,2,1),'116');
+  await item(slicer,'Phone').click();
+  assert.equal(await cell(1,4,2),'52');
+  await item(slicer,'Filter settings').click();
+  await settings.getByText('Remove',{exact:true}).click();
+  assert.equal(await cell(1,4,2),'116');
+  assert.equal(await run(()=>book.slicerCaches.length),2);
+  await run(()=>switchTo(0));
+  await item(slicer,'Store').click();
+  assert.equal(await cell(0,9,4),'30');
+});

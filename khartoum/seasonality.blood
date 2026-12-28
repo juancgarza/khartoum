@@ -1,0 +1,126 @@
+namespace khartoum
+
+// Least-squares slope in indices of the chosen phase. Center the x
+// values and subtract the first observation to preserve small changes.
+priv fn phase_slope(y: Vec<f64>,phase: u64,stride: u64) -> f64 {
+    let n = (y.len()-phase+stride-1)/stride
+    if n<2 { return 0.0 }
+    let count = n.to_f64()
+    let cross: f64 = 0.0
+    for j in 0..n {
+        cross += (j.to_f64()-(count-1.0)*0.5)*(y[j*stride+phase]-y[phase])
+    }
+    12.0*cross/(count*(count*count-1.0))
+}
+
+// On long series compare a stratified sample of pairs at each candidate
+// lag. Vary the offset inside each stratum so a weekly or daily cycle
+// does not always contribute the same phase. Verify finalists in full.
+priv fn cycle_score(r: Vec<f64>,lag: u64,budget: u64) -> f64 {
+    let pairs = r.len()-lag
+    let count = std.num.min(pairs,budget)
+    let same: f64 = 0.0
+    let power: f64 = 0.0
+    for k in 0..count {
+        let i = if count==pairs { k } else { ((k*1024+(k*633)%1024)*pairs)/(1024*count) }
+        let a = r[i]
+        let b = r[i+lag]
+        same += a*b
+        power += a*a+b*b
+    }
+    if power<=0.0 { return 0.0 }
+    (2.0*same/power)*pairs.to_f64()/r.len().to_f64()
+}
+
+// On short histories the largest correlation can be a harmonic of
+// a much shorter cycle. Look for a dominant frequency after applying
+// a cosine taper to the outer tenth of the detrended observations.
+priv fn short_period(r: Vec<f64>) -> u64 {
+    let n = r.len()
+    if n>256 { return 0 }
+    let end = n/10
+    let tapered = r.clone()
+    for i in 0..end {
+        let scale = 0.5-0.5*std.f64.cos(3.141592653589793*(i.to_f64()+0.5)/end.to_f64())
+        tapered[i] *= scale
+        tapered[n-i-1] *= scale
+    }
+    let top: f64 = 0.0
+    let next: f64 = 0.0
+    let best: u64 = 0
+    for k in 1..n/2+1 {
+        let angle = 6.283185307179586*k.to_f64()/n.to_f64()
+        let c = std.f64.cos(angle)
+        let s = std.f64.sin(angle)
+        let real: f64 = 0.0
+        let imag: f64 = 0.0
+        // Horner form of the discrete Fourier transform.
+        for x in tapered {
+            let tmp = real*c-imag*s+x
+            imag = imag*c+real*s
+            real = tmp
+        }
+        let power = real*real+imag*imag
+        if power>top {
+            next = top
+            top = power
+            best = k
+        } else { next = std.f64.max(next,power) }
+    }
+    if best==0 || top*n.to_f64()<next*(2*n-3).to_f64() { return 0 }
+    let period = (n+(best-1)/2)/best
+    if period<2 || period>5 || period>n*2/5 { return 0 }
+    period
+}
+
+priv fn seasonal_period(y: Vec<f64>) -> u64 {
+    let n = y.len()
+    if n<5 { return 0 }
+    let slope = phase_slope(y,0,1)
+    let mean: f64 = 0.0
+    let r: Vec<f64> = Vec.with_capacity(n)
+    let amplitude: f64 = 0.0
+    for i in 0..n {
+        let v = (y[i]-y[0])-slope*i.to_f64()
+        mean += v/n.to_f64()
+        amplitude = std.f64.max(amplitude,std.f64.abs(y[i]))
+        r.push(v)
+    }
+    let peak: f64 = 0.0
+    for i in 0..n {
+        r[i] -= mean
+        peak = std.f64.max(peak,std.f64.abs(r[i]))
+    }
+    if peak<=amplitude*1e-14 { return 0 }
+    for i in 0..n { r[i] /= peak }
+    let short = short_period(r)
+    if n<=10 { return short }
+    let limit = std.num.min(8760u64,n*2/5)
+    let best = short
+    let score: f64 = 0.25
+    let left = cycle_score(r,1,1024)
+    let here = cycle_score(r,2,1024)
+    let finalists: Vec<Observation> = []
+    for lag in 2..limit+1 {
+        let right = cycle_score(r,lag+1,1024)
+        let floor = if lag<=5 { 0.72 } else { 0.45 }
+        if here>score && here>left && here>=right && here*n.to_f64()>floor*(n-lag).to_f64() {
+            finalists.push(Observation { time: lag.to_f64(),value: here })
+        }
+        left = here
+        here = right
+    }
+    finalists.sort_by { a,b =>
+        if a.value>b.value { std.Ordering.Less } else if a.value<b.value { std.Ordering.Greater } else { std.Ordering.Equal }
+    }
+    for i in 0..std.num.min(8u64,finalists.len()) {
+        let lag = finalists[i].time.to_u64()
+        let strength = cycle_score(r,lag,n)
+        if best==short && short>0 && lag%short==0 && lag>short { continue }
+        if strength>score {
+            score = strength
+            best = lag
+        }
+    }
+    best
+}

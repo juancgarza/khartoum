@@ -1,0 +1,85 @@
+namespace khartoum
+
+// A dot on the left of the colon trims leading margins, a dot to the right
+// trims trailing margins. Keep the address of the result for ROW, OFFSET,
+// database criteria and reference intersections, even when it is one cell.
+priv fn has_trim_mark(text: str) -> bool {
+    text.contains(".:") || text.contains(":.")
+}
+
+priv fn trim_mark(text: str) -> u64 {
+    if text.contains(".:.") { return 3 }
+    if text.contains(".:") { return 1 }
+    if text.contains(":.") { return 2 }
+    0
+}
+
+priv fn trim_source_area(sheet: Sheet,text: str,mode: u64) -> Region fails { Fault } {
+    // Strip punctuation only on a syntactically valid A1 rectangle. In
+    // particular a quoted string or structured heading is not an operator.
+    let at: u64=0
+    let tab=reference_tab(sheet,text,mut at)?
+    let mark=if mode==3 { ".:." } else if mode==2 { ":." } else { ".:" }
+    let area=parse_region(text[at..].clone().replace(mark,":"))?
+    area.top+=tab*TAB_ROWS
+    area.bottom+=tab*TAB_ROWS
+    area
+}
+
+priv fn trim_axis(mut sheet: Sheet,args: Vec<str>,pos: u64,depth: u64) -> u64 fails { Fault } {
+    if pos>=args.len() || args[pos].is_empty() { return 3 }
+    let v=scalar(mut sheet,args[pos],depth)?
+    let n=number_in(v,date_input(sheet))?
+    if n<0.0 || n>3.0 || n!=std.f64.floor(n) { fail Fault {code:"#VALUE!"} }
+    n.to_u64()
+}
+
+priv fn trim_operand(mut sheet: Sheet,src: Operand,rows: u64,cols: u64,depth: u64) -> Operand fails { Fault } {
+    if depth>128 { fail Fault {code:"#DEPTH!"} }
+    // An edit outside the *result* can extend it. Watch the full input
+    // rectangle before using the sparse iterator, including an empty tail.
+    if src.range && src.value.matrix==0 { watch_region(mut sheet,src.area) }
+    if rows==0 && cols==0 { return src.clone() }
+    let w=src.area.width()
+    let h=src.area.height()
+    let top=h
+    let left=w
+    let bottom: u64=0
+    let right: u64=0
+    let packed=src.value.matrix!=0
+    let n=if packed { physical_rows(sheet,src)*w } else { scan_size(sheet,src) }
+    let visit=sparse_visit(mut sheet,src,n)?
+    for slot in 0..visit.count {
+        let i=visit_offset(visit,slot)
+        if blank(item(mut sheet,src,i,depth)) { continue }
+        top=std.num.min(top,i/w)
+        left=std.num.min(left,i%w)
+        right=std.num.max(right,i%w+1)
+        bottom=std.num.max(bottom,i/w+1)
+    }
+    if left==w { fail Fault {code:"#REF!"} }
+    // The last physical row can stand for a repeated or linear suffix.
+    if packed && bottom*w==n { bottom=h }
+    if rows%2==0 { top=0 }
+    if cols%2==0 { left=0 }
+    if rows<2 { bottom=h }
+    if cols<2 { right=w }
+    if left==0 && top==0 && right==w && bottom==h { return src.clone() }
+    slice_operand(mut sheet,src,left,top,right-left,bottom-top,depth)?
+}
+
+priv fn trim_area(mut sheet: Sheet,area: Region,mode: u64,depth: u64) -> Region fails { Fault } {
+    trim_operand(mut sheet,Operand {range:true,area},mode,mode,depth)?.area
+}
+
+priv fn trim_input(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Operand fails { Fault } {
+    count_args(args,1,3)?
+    if depth>128 { fail Fault {code:"#DEPTH!"} }
+    if args[0].starts_with("(") && args[0].ends_with(")") && grouped_references(args[0])?.len()>1 {
+        fail Fault {code:"#VALUE!"}
+    }
+    let src=lookup_source(mut sheet,args[0],depth+1)?
+    let rows=trim_axis(mut sheet,args,1,depth)?
+    let cols=trim_axis(mut sheet,args,2,depth)?
+    trim_operand(mut sheet,src,rows,cols,depth)?
+}

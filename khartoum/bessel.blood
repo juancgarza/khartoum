@@ -72,11 +72,13 @@ priv fn bessel_base(x: f64,first_order: bool,modified: bool) -> f64 fails { Faul
 
 priv fn bessel_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
     count_args(args,2,2)?
-    let raw = optional_number(mut sheet,args,0,0.0,depth)?
-    let degree = int_at(mut sheet,args,1,0,depth)?
+    let raw = toolpak_number(mut sheet,args[0],depth)?
+    let requested = toolpak_number(mut sheet,args[1],depth)?
+    if requested<0.0 { fail Fault {code:"#NUM!"} }
+    let degree = as_integer(number(requested))?
     let first = op=="BESSELI" || op=="BESSELJ"
     let modified = op=="BESSELI" || op=="BESSELK"
-    if degree<0 || (!first && raw<=0.0) { fail Fault { code: "#NUM!" } }
+    if !first && raw<=0.0 { fail Fault { code: "#NUM!" } }
     if degree>4096 { fail Fault { code: "#SIZE!" } }
     let x = std.f64.abs(raw)
     if x==0.0 { return if degree==0 { 1.0 } else { 0.0 } }
@@ -119,11 +121,15 @@ priv fn bessel_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f
 
 test "integer Bessel orders and width conversions" {
     let s = Sheet.new()
+    assert s.eval("=BESSELI(1,-0.001)")=="#NUM!"
+    assert s.eval("=BESSELJ(1,-0.001)")=="#NUM!"
+    assert s.eval("=BESSELJ(1,2.9)=BESSELJ(1,2)")=="TRUE"
     assert s.eval("=ROUND(BESSELI(1.5,1),6)")=="0.981666"
     assert s.eval("=ROUND(BESSELJ(1.9,2),6)")=="0.329926"
     assert s.eval("=ROUND(BESSELK(1.5,1),6)")=="0.277388"
     assert s.eval("=ROUND(BESSELY(2.5,1),6)")=="0.145918"
     assert s.eval("=BESSELK(0,1)")=="#NUM!"
+    s.formula_locale = "ja-JP"
     assert s.eval("=ASC(\"Ｂｌｏｏｄ　ガパ\")")=="Blood ｶﾞﾊﾟ"
     assert s.eval("=RIGHTB(\"abc\",2)")=="bc"
     assert s.eval("=FINDB(\"b\",\"abc\")")=="2"

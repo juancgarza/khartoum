@@ -1,0 +1,88 @@
+namespace khartoum
+
+// A cleared error is not evidence that an answer is correct. Independently
+// check all observed numeric outputs against operator-supplied checkpoints.
+// The rank of a candidate in the input list never breaks a tie.
+@derive(std.Json)
+priv struct RecoveryObservation {
+    unavailable: bool=false,
+    cleared: u64=0,
+    introduced: u64=0,
+    different: u64=0,
+    actual: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct RecoveryQuestion {
+    initial: u64,
+    // Number of visible original Excel results required to agree again.
+    saved: u64=0,
+    expected: Vec<str>,
+    tolerance: Vec<str> = [],
+    trials: Vec<RecoveryObservation>,
+}
+
+@derive(std.Json)
+priv struct RecoveryAnswer {
+    status: str,
+    matches: Vec<u64>,
+    passed: Vec<u64>,
+    remaining: Vec<u64>,
+}
+
+priv fn recovery_answer(q: RecoveryQuestion) -> RecoveryAnswer fails { Fault } {
+    let invalid=Fault {code:"Expected results for each tested input."}
+    if (q.initial==0 && q.saved==0) || q.initial>50000 || q.expected.len()==0 || q.expected.len()>8 ||
+        (!q.tolerance.is_empty() && q.tolerance.len()!=q.expected.len()) ||
+        q.trials.len()<2 || q.trials.len()>8 { fail invalid }
+    let goals: Vec<f64>=[]
+    let allowed: Vec<f64>=[]
+    for i in 0..q.expected.len() {
+        goals.push(rounding_number(q.expected[i])?)
+        let amount=if q.tolerance.is_empty() {0.0} else {rounding_number(q.tolerance[i])?}
+        if amount<0.0 { fail invalid }
+        allowed.push(amount)
+    }
+    let answer=RecoveryAnswer {status:"unresolved",matches:[],passed:[],remaining:[]}
+    let incomplete=false
+    for i in 0..q.trials.len() {
+        let trial=q.trials[i]
+        if trial.unavailable {
+            if !trial.actual.is_empty() || trial.cleared!=0 || trial.introduced!=0 || trial.different!=0 { fail invalid }
+            incomplete=true
+            answer.passed.push(0)
+            answer.remaining.push(q.initial)
+            continue
+        }
+        if trial.actual.len()!=goals.len() || trial.cleared>q.initial || trial.introduced>1000000000 || trial.different>q.saved {
+            fail invalid
+        }
+        let pending=q.initial-trial.cleared+trial.introduced
+        let hits: u64=0
+        for j in 0..goals.len() {
+            let raw=trial.actual[j]
+            if raw!="?" && std.f64.abs(rounding_number(raw)?-goals[j])<=allowed[j] { hits+=1 }
+        }
+        answer.passed.push(hits)
+        answer.remaining.push(pending)
+        if pending==0 && trial.different==0 && hits==goals.len() { answer.matches.push(i) }
+    }
+    if answer.matches.len()>1 { answer.status="ambiguous" }
+    else if incomplete { answer.status="incomplete" }
+    else if answer.matches.len()==1 { answer.status="proposed" }
+    answer
+}
+
+@export("check_recovery")
+pub fn check_recovery(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    if input.len()>8192 { return 0 }
+    let text=std.text.from_utf8_slice(input) ?? {return 0}
+    let result=try {
+        let q=std.json.decode<RecoveryQuestion>(text) ?? {fail Fault {code:"Expected tested inputs and checkpoints."}}
+        std.json.encode(recovery_answer(q)?)
+    } catch {Fault {code} => "\x01$code"}
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

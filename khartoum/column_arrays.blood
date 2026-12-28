@@ -1,0 +1,69 @@
+namespace khartoum
+
+// A full column is a million rows even if the worksheet contains only ten
+// records. Keep the logical height. After the last populated row, all input
+// cells are blank, so one final row can stand for the identical suffix of
+// an elementwise expression. A nonblank computed suffix still contributes
+// its full multiplicity to reducers. An actual grid spill is never cropped.
+priv fn stored_rows(sheet: Sheet,src: Operand) -> u64 {
+    // Consumers that assume repeated rows must visit every distinct
+    // value of a progression or return their normal size error.
+    if column_step(sheet,src)!=0.0 { return src.area.height() }
+    physical_rows(sheet,src)
+}
+
+priv fn physical_rows(sheet: Sheet,src: Operand) -> u64 {
+    if !src.range { return 1 }
+    if src.value.matrix>0 {
+        if src.area.height()==1 { return 1 }
+        // A rectangular SEQUENCE has no repeated tail. Only consumers
+        // that understand its stride can skip the generated rows.
+        if src.area.width()>1 && sheet.arrays[src.value.matrix-1].sequence { return src.area.height() }
+        return sheet.arrays[src.value.matrix-1].data.len()/src.area.width()
+    }
+    std.num.min(src.area.height(),populated_rows(sheet,src)+1)
+}
+
+priv fn required_rows(sheet: Sheet,src: Operand,h: u64) -> u64 {
+    let own = src.area.height()
+    if own==1 { return 1 }
+    // When shapes differ, the first missing row must carry #N/A.
+    if own<h { return own+1 }
+    stored_rows(sheet,src)
+}
+
+priv fn prefix_size(w: u64,h: u64,rows: u64) -> u64 fails { Fault } {
+    if h<1024 && h*w<=250000 { return array_size(w,h)? }
+    if w*h>1048576 || h>TAB_ROWS { fail Fault { code: "#SIZE!" } }
+    array_size(w,rows)?
+}
+
+// A single horizontal vector can likewise store one representative of a
+// repeated suffix. Do not shorten a two-dimensional grid across columns.
+// The boundary includes cells reached through earlier spills and edits.
+priv fn required_columns(sheet: Sheet,src: Operand,w: u64) -> u64 {
+    let own = src.area.width()
+    if own==1 { return 1 }
+    if own<w { return own+1 }
+    if src.value.matrix>0 { return std.num.min(own,sheet.arrays[src.value.matrix-1].data.len()) }
+    if !src.range { return own }
+    let end = if sheet.tabs.is_empty() { std.num.max(sheet.cols,sheet.grid.cols) }
+        else { sheet.tab_cols[src.area.top/TAB_ROWS] }
+    if end<=src.area.left { return 1 }
+    std.num.min(own,end-src.area.left+1)
+}
+
+priv fn pair_size(sheet: Sheet,w: u64,h: u64,a: Operand,b: Operand) -> u64 fails { Fault } {
+    if h==1 && w>=1024 { return std.num.max(required_columns(sheet,a,w),required_columns(sheet,b,w)) }
+    let rows = std.num.max(required_rows(sheet,a,h),required_rows(sheet,b,h))
+    prefix_size(w,h,rows)?
+}
+
+priv fn triple_size(sheet: Sheet,w: u64,h: u64,a: Operand,b: Operand,c: Operand) -> u64 fails { Fault } {
+    if h==1 && w>=1024 {
+        let cols = std.num.max(required_columns(sheet,a,w),required_columns(sheet,b,w))
+        return std.num.max(cols,required_columns(sheet,c,w))
+    }
+    let rows = std.num.max(required_rows(sheet,a,h),required_rows(sheet,b,h))
+    prefix_size(w,h,std.num.max(rows,required_rows(sheet,c,h)))?
+}

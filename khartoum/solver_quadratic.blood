@@ -1,0 +1,229 @@
+namespace khartoum
+
+// Convex subproblem for a smooth Solver step. Row i is A[i] p + r[i].
+// Box limits are hard. Other inequalities and equalities can spend slack
+// at a linear penalty. This keeps the first step defined even when the
+// tangent constraints have no common feasible point.
+priv struct SmoothRows {
+    a: Vec<f64> = [],
+    r: Vec<f64> = [],
+    equality: Vec<bool> = [],
+}
+
+priv struct SmoothStep {
+    p: Vec<f64>,
+    multipliers: Vec<f64>,
+}
+
+priv fn smooth_identity(n: u64) -> Vec<f64> {
+    let eye = zeros(n*n)
+    for i in 0..n { eye[i*n+i] = 1.0 }
+    eye
+}
+
+priv fn smooth_inner(a: Vec<f64>,b: Vec<f64>) -> f64 {
+    let out = 0.0
+    for j in 0..a.len() { out += a[j]*b[j] }
+    out
+}
+
+priv fn smooth_size(a: Vec<f64>) -> f64 {
+    let out = 0.0
+    for v in a { out = std.f64.max(out,std.f64.abs(v)) }
+    out
+}
+
+priv fn smooth_product(a: Vec<f64>,i: u64,x: Vec<f64>) -> f64 {
+    let offset = i*x.len()
+    let out = 0.0
+    for j in 0..x.len() { out += a[offset+j]*x[j] }
+    out
+}
+
+// B = L L'. The transformed step z = L' p minimizes a squared distance.
+// Solve triangular systems, avoiding an explicit inverse of the curvature.
+priv fn smooth_cholesky(b: Vec<f64>,n: u64) -> Vec<f64> fails { Fault } {
+    let l = zeros(n*n)
+    for i in 0..n {
+        for j in 0..=i {
+            let v = b[i*n+j]
+            for k in 0..j { v -= l[i*n+k]*l[j*n+k] }
+            if !std.f64.is_finite(v) || (i==j && v<=1e-20) { fail unstable_model() }
+            l[i*n+j] = if i==j { std.f64.sqrt(v) } else { v/l[j*n+j] }
+        }
+    }
+    l
+}
+
+priv fn smooth_forward(l: Vec<f64>,mut a: Vec<f64>,offset: u64,n: u64) {
+    for i in 0..n {
+        let v = a[offset+i]
+        for j in 0..i { v -= l[i*n+j]*a[offset+j] }
+        a[offset+i] = v/l[i*n+i]
+    }
+}
+
+priv fn smooth_backward(l: Vec<f64>,z: Vec<f64>,stride: u64) -> Vec<f64> {
+    let n = z.len()
+    let p = zeros(n)
+    for k in 0..n {
+        let j = n-1-k
+        let value = z[j]
+        for i in j+1..n { value -= l[i*stride+j]*p[i] }
+        p[j] = value/l[j*stride+j]
+    }
+    p
+}
+
+// QR of the transposed working rows. Reorthogonalizing the new column is
+// important for a worksheet with repeated or nearly parallel constraints.
+priv struct SmoothBasis {
+    q: Vec<f64>,
+    r: Vec<f64>,
+    indices: Vec<u64> = [],
+}
+
+priv struct SmoothColumn {
+    vector: Vec<f64>,
+    coefficients: Vec<f64>,
+    squared: f64,
+}
+
+priv fn smooth_project(basis: SmoothBasis,a: Vec<f64>,index: u64,n: u64) -> SmoothColumn {
+    let m = basis.indices.len()
+    let v = zeros(n)
+    for i in 0..n { v[i] = a[index*n+i] }
+    let original = smooth_inner(v,v)
+    let c = zeros(m)
+    for _ in 0..2 {
+        for i in 0..m {
+            let t = smooth_product(basis.q,i,v)
+            c[i] += t
+            for j in 0..n { v[j] -= t*basis.q[i*n+j] }
+        }
+    }
+    let norm = smooth_inner(v,v)
+    if m>=n || norm<=1e-24*std.f64.max(original,1e-20) {
+        norm = 0.0
+        for j in 0..n { v[j] = 0.0 }
+    }
+    SmoothColumn {vector:move v,coefficients:move c,squared:norm}
+}
+
+priv fn smooth_activate(mut basis: SmoothBasis,column: SmoothColumn,index: u64,n: u64) fails { Fault } {
+    let count = basis.indices.len()
+    if count>=n || column.squared<=0.0 { fail unstable_model() }
+    let size = std.f64.sqrt(column.squared)
+    for j in 0..n { basis.q[count*n+j] = column.vector[j]/size }
+    for j in 0..count { basis.r[count*n+j] = column.coefficients[j] }
+    basis.r[count*n+count] = size
+    basis.indices.push(index)
+}
+
+priv fn smooth_release(mut basis: SmoothBasis,where_index: u64,a: Vec<f64>,n: u64) fails { Fault } {
+    let old = basis.indices.clone()
+    while basis.indices.len()>where_index { let _ = basis.indices.pop() ?? { break } }
+    for j in where_index+1..old.len() {
+        let next = smooth_project(basis,a,old[j],n)
+        smooth_activate(mut basis,next,old[j],n)?
+    }
+}
+
+priv fn smooth_room(x: f64,delta: f64,lower: f64,upper: f64) -> f64 {
+    if std.f64.abs(delta)<1e-16 { return 1e40 }
+    let bound = if delta>0.0 { upper } else { lower }
+    std.f64.max(0.0,(bound-x)/delta)
+}
+
+// Solve the bounded dual. Multipliers of hard limits are nonnegative.
+// Slack costs cap inequality multipliers at the penalty and equality
+// multipliers at either sign of it. Each change moves in the null space
+// of current working rows until a multiplier reaches a bound or a new
+// row becomes tight.
+priv fn smooth_qp(hessian: Vec<f64>,gradient: Vec<f64>,rows: SmoothRows,soft: u64,penalty: f64,mut work: LinearWork) -> SmoothStep fails { Fault } {
+    let n = gradient.len()
+    let m = rows.r.len()
+    let l = smooth_cholesky(hessian,n)?
+    let a = rows.a.clone()
+    for i in 0..m { smooth_forward(l,mut a,i*n,n) }
+    let z = gradient.clone()
+    smooth_forward(l,mut z,0,n)
+    for j in 0..n { z[j] = -z[j] }
+    let lower = zeros(m)
+    let upper = zeros(m)
+    let lambda = zeros(m)
+    let active: Vec<bool> = []
+    for i in 0..m {
+        lower[i] = if rows.equality[i] { -penalty } else { 0.0 }
+        upper[i] = if i<soft { penalty } else { 1e30 }
+        active.push(false)
+    }
+    let basis = SmoothBasis {q:zeros(n*n),r:zeros(n*n)}
+    let loops: u64 = 0
+    while true {
+        let target = m
+        let direction: f64 = 1.0
+        let worst: f64 = 2e-11
+        for i in 0..m {
+            if active[i] { continue }
+            let residual = smooth_product(a,i,z)+rows.r[i]
+            if !std.f64.is_finite(residual) { fail unstable_model() }
+            if residual>worst && lambda[i]<upper[i] {
+                target = i
+                direction = 1.0
+                worst = residual
+            } else if -residual>worst && lambda[i]>lower[i] {
+                target = i
+                direction = -1.0
+                worst = -residual
+            }
+        }
+        if target==m { break }
+        while true {
+            loops += 1
+            work.updates += 1
+            if loops>4*m+10*n+128 || work.updates>200000 { fail linear_limit() }
+            let column = smooth_project(basis,a,target,n)
+            let d = smooth_backward(basis.r,column.coefficients,n)
+            let max_dual = smooth_room(lambda[target],direction,lower[target],upper[target])
+            let alpha = max_dual
+            let blocker = m
+            for j in 0..basis.indices.len() {
+                let i = basis.indices[j]
+                d[j] = -direction*d[j]
+                let room = smooth_room(lambda[i],d[j],lower[i],upper[i])
+                if room<alpha {
+                    alpha = room
+                    blocker = j
+                }
+            }
+            let residual = direction*(smooth_product(a,target,z)+rows.r[target])
+            let step = if column.squared==0.0 { 1e40 } else { std.f64.max(0.0,residual/column.squared) }
+            let accept = step<alpha
+            if accept { alpha = step }
+            if !std.f64.is_finite(alpha) || alpha>1e25 { fail unstable_model() }
+            lambda[target] += direction*alpha
+            for j in 0..basis.indices.len() {
+                let i = basis.indices[j]
+                lambda[i] += d[j]*alpha
+            }
+            for j in 0..n { z[j] -= direction*alpha*column.vector[j] }
+            if accept {
+                smooth_activate(mut basis,column,target,n)?
+                active[target] = true
+                break
+            }
+            if blocker==m {
+                lambda[target] = if direction>0.0 { upper[target] } else { lower[target] }
+                break
+            }
+            let id = basis.indices[blocker]
+            lambda[id] = if d[blocker]>0.0 { upper[id] } else { lower[id] }
+            active[id] = false
+            smooth_release(mut basis,blocker,a,n)?
+        }
+    }
+    let p = smooth_backward(l,z,n)
+    for v in p { if !std.f64.is_finite(v) { fail unstable_model() } }
+    SmoothStep {p:move p,multipliers:move lambda}
+}

@@ -1,0 +1,68 @@
+namespace khartoum
+
+test "criteria queries use exact text, number and boolean buckets and invalidate on edit" {
+    let s=Sheet.from_tsv("Å\t3\nå\t5\nTRUE\t7\n'3\t11\n3\t13\nFALSE\t17\n0\t19\n#N/A\t23\nFormula\t29")?
+    s.set("B200","1")?
+    assert s.eval("=COUNTIF(A1:A200,\"Å\")")=="2"
+    assert s.eval("=COUNTIF(A1:A200,TRUE)")=="1"
+    assert s.eval("=COUNTIF(A1:A200,FALSE)")=="1"
+    assert s.eval("=SUMIFS(B1:B200,A1:A200,\"Å\",B1:B200,\">3\")")=="5"
+    assert s.eval("=COUNTIF(A1:A200,\"*\")")=="4"
+    assert s.eval("=COUNTIF(A1:A200,3)")=="2"
+    assert s.eval("=COUNTIF(A1:A200,0)")=="1"
+    assert s.eval("=COUNTIF(A1:A200,NA())")=="1"
+    assert s.eval("=COUNTIF(A1:A200,\"\")")=="191"
+    assert s.eval("=SUMIF(A1:A200,3,B1:B200)")=="24"
+    assert s.criteria.axes.len()==2
+    s.set("A1","3")?
+    assert s.criteria.axes.is_empty()
+    assert s.eval("=SUMIF(A1:A200,3,B1:B200)")=="27"
+    assert s.eval("=SUMIF(A1:A200,\"Å\",B1:B200)")=="5"
+}
+
+test "indexed matches retain source order across nearby numbers and propagate only selected errors" {
+    let s=Sheet.from_tsv("=0.1+0.2\t=NA()\n0.3\t=1/0\n'0.30\t7\n1\t9")?
+    s.set("B140","1")?
+    assert s.eval("=COUNTIF(A1:A140,0.3)")=="3"
+    assert s.eval("=SUMIF(A1:A140,0.3,B1:B140)")=="#N/A"
+    assert s.eval("=SUMIF(A1:A140,1,B1:B140)")=="9"
+    assert s.eval("=SUMIF(A1:A140,0.3001,B1:B140)")=="0"
+    s.set("A1","=0.4")?
+    assert s.eval("=SUMIF(A1:A140,0.3,B1:B140)")=="#DIV/0!"
+}
+
+test "a vector of 6000 different equality checks requires only 6000 matching positions" {
+    let text=""
+    for k in 1..6001 { text.push("$k\t1\n") }
+    let s=Sheet.from_tsv(text)?
+    assert s.eval("=SUM(COUNTIF(A1:A6000,SEQUENCE(6000)))")=="6000"
+    assert s.eval("=SUM(SUMIF(A1:A6000,SEQUENCE(6000),B1:B6000))")=="6000"
+    assert s.criteria.positions==6000
+}
+
+test "read-only queries lazily read literals but still find spill children and forward formulas" {
+    let r=calculate_book("T\tData\n0\t2\n1\t4\nUS0\tSUM(A1:B1)=6\nU1\tB1",0.0)?
+    assert r.contains("\t4\t1\t1\tTRUE\n")
+    assert r.contains("\t1\t1\t1\t4\n")
+    let v=calculate_book("T\tData\n0\t=SEQUENCE(3)\nUS1\tA3=3",0.0)?
+    assert v.contains("\t4\t1\t1\tTRUE\n")
+}
+
+test "indexed summaries agree with full scans on mixed values and combined predicates" {
+    let s=Sheet.new()
+    let entries=["","3","'3","-5","'3.0","TRUE","'TRUE","FALSE","É","é","A","a","0","=0.1+0.2","0.300000000000001","=NA()","=1/0","=\"\"","'0.30","'05","one two","1%","2"]
+    for i in 1..202 {
+        s.set("A$i",entries[i%entries.len()])?
+        s.set("B$i","${i%17}")?
+        s.set("C$i",if i%3==1 { "Y" } else { "N" })?
+    }
+    for term in ["3","\"03\"","-5","\"=a\"","\"é\"","0","0.3","0.300000000000001","\"*\"","TRUE","FALSE","NA()","2","0.01","\"one two\"","\"\"","\">0\""] {
+        for formula in ["COUNTIF(A1:A220,$term)","SUMIF(A1:A220,$term,B1:B220)","COUNTIFS(A:A,$term,C:C,\"Y\")","AVERAGEIFS(B:B,A:A,$term,B:B,\">3\")","MINIFS(B:B,A:A,$term)","MAXIFS(B:B,A:A,$term)"] {
+            s.criteria.busy=true
+            let expected=s.eval(formula)
+            s.criteria.busy=false
+            assert s.eval(formula)==expected
+        }
+    }
+    assert s.criteria.axes.len()>0
+}

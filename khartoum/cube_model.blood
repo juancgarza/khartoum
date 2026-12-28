@@ -1,0 +1,319 @@
+namespace khartoum
+
+// Local, single-fact models. A relationship maps a fact column to
+// a unique key in a lookup table. These strings are metadata, never code.
+priv const CUBE_OPS: str = " CUBEMEMBER CUBEMEMBERPROPERTY CUBESET CUBESETCOUNT CUBERANKEDMEMBER CUBEVALUE CUBEKPIMEMBER "
+priv const CUBE_AGG: str = " SUM AVERAGE MIN MAX COUNT COUNTA COUNTROWS DISTINCTCOUNT PRODUCT STDEV.S STDEV.P VAR.S VAR.P "
+
+priv struct CubeLink { field: str, table: str, key: str, source: str }
+priv struct CubeMeasure { label: str, column: str, op: str, math: MeasurePlan = MeasurePlan {} }
+priv struct CubeModel {
+    table: str = "",
+    links: Vec<CubeLink> = [],
+    measures: Vec<CubeMeasure> = [],
+}
+
+priv fn cube_record(mut sheet: Sheet,tag: str,line: str) fails { Fault } {
+    let invalid = Fault { code: "Invalid workbook model" }
+    let parts: Vec<str> = []
+    for raw in line.split("\t") {
+        if raw.len()>4096 { fail invalid }
+        parts.push(unpack_field(raw.replace("\x01t","\t")))
+    }
+    if tag=="Y" {
+        if parts.len()!=1 || !sheet.model.table.is_empty() || parts[0].is_empty() { fail invalid }
+        sheet.model.table = case_key(parts[0])
+        return
+    }
+    if sheet.model.table.is_empty() || (parts.len()!=3 && !(tag=="YD" && parts.len()==4)) { fail invalid }
+    if parts[0].is_empty() || parts[2].is_empty() { fail invalid }
+    if tag=="YD" {
+        let table = case_key(parts[1])
+        if sheet.model.links.len()>=64 || table.is_empty() || table==sheet.model.table { fail invalid }
+        // A chain may start at the ledger or an earlier lookup. Requiring
+        // its parent to exist rules out cycles and ambiguous filter paths.
+        let source = if parts.len()==4 { case_key(parts[3]) } else { sheet.model.table.clone() }
+        let known = source==sheet.model.table
+        for old in sheet.model.links {
+            if old.table==table { fail invalid }
+            if old.table==source { known = true }
+        }
+        if !known { fail invalid }
+        sheet.model.links.push(CubeLink { field: case_key(parts[0]),table,key: case_key(parts[2]),source })
+    } else {
+        let op = case_key(parts[2])
+        if sheet.model.measures.len()>=256 || (op!="FORMULA" && !matches(CUBE_AGG,op)) || (op!="COUNTROWS" && parts[1].is_empty()) { fail invalid }
+        for old in sheet.model.measures { if case_key(old.label)==case_key(parts[0]) { fail invalid } }
+        if op=="FORMULA" {
+            let math = measure_plan(parts[1])?
+            sheet.model.measures.push(CubeMeasure { label: parts[0].clone(),column: "",op,math })
+        } else { sheet.model.measures.push(CubeMeasure { label: parts[0].clone(),column: case_key(parts[1]),op }) }
+    }
+}
+
+@derive(Copy)
+priv struct CubeContext { fact: u64, model: bool }
+
+// Member zero denotes [All]. IDs are local to the axis and do not depend
+// on the display caption chosen by an individual worksheet formula.
+priv struct CubeLevel { table: u64, rows: Vec<u64> }
+priv struct CubeEdge { source: u64, table: u64, positions: Vec<u64> = [] }
+priv struct CubeAxis {
+    levels: Vec<CubeLevel> = [], unknown: u64 = 0,
+    table: u64, field: u64, fact: u64,
+    name: str, ids: Map<str,u64>, labels: Vec<Value> = [],
+    source: Vec<u64> = [], rows: Vec<u64> = [], domain: Vec<u64> = [],
+    first: Vec<u64> = [], next: Vec<u64> = [],
+}
+
+priv struct CubeMember {
+    axis: u64 = 0, id: u64 = 0,
+    op: str = "", label: str = "",
+}
+priv struct CubeTuple { items: Vec<CubeMember> = [] }
+priv struct CubeSelection {
+    context: CubeContext,
+    tuples: Vec<CubeTuple> = [],
+    many: bool = false,
+}
+priv struct MeasureTotal { metric: u64, input: u64, value: Value }
+priv struct CubeCache {
+    totals: Vec<MeasureTotal> = [], edges: Vec<CubeEdge> = [],
+    used: bool = false, slots: u64 = 0,
+    axes: Vec<CubeAxis> = [],
+    selections: Vec<CubeSelection> = [],
+}
+
+priv fn cube_table(sheet: Sheet,name: str) -> u64 fails { Fault } {
+    for i in 0..sheet.tables.len() {
+        if sheet.tables[i].name==name { return i }
+    }
+    fail Fault { code: "#N/A" }
+}
+
+priv fn cube_connection(sheet: Sheet,input: str) -> CubeContext fails { Fault } {
+    let name = case_key(input)
+    let main = name=="THISWORKBOOKDATAMODEL"
+    if main {
+        if sheet.model.table.is_empty() {
+            if sheet.tables.len()!=1 { fail Fault { code: "#NAME?" } }
+            return CubeContext { fact: 0,model: false }
+        }
+        name = sheet.model.table.clone()
+    }
+    if (try cube_table(sheet,name)) is .Ok(fact) {
+        return CubeContext { fact,model: sheet.model.table==name }
+    }
+    fail Fault { code: "#NAME?" }
+}
+
+priv fn cube_column(table: SheetTable,field: str) -> u64 fails { Fault } {
+    let key = case_key(field)
+    for i in 0..table.columns.len() { if table.columns[i]==key { return i } }
+    fail Fault { code: "#N/A" }
+}
+
+priv fn cube_start(table: SheetTable) -> u64 {
+    if table.header { table.area.top+1 } else { table.area.top }
+}
+
+priv fn cube_length(table: SheetTable) -> u64 {
+    table.area.bottom+(if table.totals { 0 } else { 1 })-cube_start(table)
+}
+
+priv fn cube_cell(mut sheet: Sheet,table: u64,row: u64,col: u64,depth: u64) -> Value fails { Fault } {
+    let id = (cube_start(sheet.tables[table])+row)*16384+sheet.tables[table].area.left+col
+    let v = evaluate(mut sheet,id,depth+1)
+    if !v.error.is_empty() { fail Fault { code: v.error } }
+    v.matrix = 0
+    v
+}
+
+priv fn cube_id(v: Value) -> str {
+    if blank(v) { return "" }
+    case_key(display(v))
+}
+
+priv fn cube_escape(label: str) -> str {
+    let escaped = label.replace("]","]]")
+    "[$escaped]"
+}
+
+priv fn cube_intern(mut axis: CubeAxis,v: Value,row: u64) -> u64 fails { Fault } {
+    let key = cube_id(v)
+    if axis.ids.lookup(key) is .Some(id) {
+        if axis.source[id-1]!=row { axis.source[id-1] = BAND_BASE }
+        return id
+    }
+    if axis.labels.len()>=250000 { fail Fault { code: "#SIZE!" } }
+    axis.labels.push(v.clone())
+    axis.source.push(row)
+    let id = axis.labels.len()
+    axis.ids.insert(move key,id)
+    id
+}
+
+// Resolve the dimension once for this calculation. Multiple measures and
+// rankings then reuse compact per-fact member IDs. Unknown foreign keys
+// form a blank member, so the grand total still includes those records.
+priv fn cube_axis(mut sheet: Sheet,ctx: CubeContext,table: u64,field: u64,depth: u64) -> u64 fails { Fault } {
+    for i in 0..sheet.cube.axes.len() {
+        let axis = sheet.cube.axes[i]
+        if axis.table==table && axis.field==field && axis.fact==ctx.fact { return i+1 }
+    }
+    let n = cube_length(sheet.tables[ctx.fact])
+    let m = cube_length(sheet.tables[table])
+    sheet.cube.slots += n+m
+    if sheet.cube.slots>4000000 || sheet.cube.axes.len()>=256 { fail Fault { code: "#SIZE!" } }
+    let name = "${cube_escape(sheet.tables[table].label)}.${cube_escape(sheet.tables[table].labels[field])}"
+    let axis = CubeAxis { table,field,fact: ctx.fact,name,ids: Map.new() }
+    watch_region(mut sheet,sheet.tables[table].area)
+    if table==ctx.fact {
+        for row in 0..n {
+            let v = cube_cell(mut sheet,table,row,field,depth)?
+            let id = cube_intern(mut axis,v,row)?
+            axis.rows.push(id)
+        }
+    } else {
+        if !ctx.model { fail Fault { code: "#N/A" } }
+        for row in 0..m {
+            let v = cube_cell(mut sheet,table,row,field,depth)?
+            let id = cube_intern(mut axis,v,row)?
+            axis.domain.push(id)
+        }
+        let target = table
+        while target!=ctx.fact {
+            let edge = cube_edge(mut sheet,target,depth)?
+            let source = sheet.cube.edges[edge].source
+            let rows: Vec<u64> = []
+            let k = axis.levels.len()
+            for pos in sheet.cube.edges[edge].positions {
+                let id = if pos==BAND_BASE { 0 } else if k==0 { axis.domain[pos] } else { axis.levels[k-1].rows[pos] }
+                if id==0 {
+                    if axis.unknown==0 {
+                        axis.unknown = cube_intern(mut axis,Value {},BAND_BASE)?
+                        axis.domain.push(axis.unknown)
+                    }
+                    id = axis.unknown
+                }
+                rows.push(id)
+            }
+            if source==ctx.fact { axis.rows = move rows }
+            else {
+                sheet.cube.slots += rows.len()
+                if sheet.cube.slots>4000000 { fail Fault { code: "#SIZE!" } }
+                axis.levels.push(CubeLevel { table: source,rows })
+            }
+            target = source
+        }
+    }
+    // Reverse insertion gives a chain of matching source rows in input
+    // order. A MAP of CUBEVALUE over every member visits each row once.
+    for _ in axis.labels { axis.first.push(0) }
+    for _ in 0..n { axis.next.push(0) }
+    for j in 0..n {
+        let row = n-1-j
+        let label = axis.rows[row]-1
+        axis.next[row] = axis.first[label]
+        axis.first[label] = row+1
+    }
+    sheet.cube.axes.push(move axis)
+    sheet.cube.axes.len()
+}
+
+priv fn cube_measure(sheet: Sheet,ctx: CubeContext,name: str) -> CubeMember fails { Fault } {
+    let field = case_key(name)
+    if ctx.model {
+        for j in 0..sheet.model.measures.len() {
+            let m = sheet.model.measures[j]
+            if case_key(m.label)==field {
+                let col = if m.op=="FORMULA" { j } else if m.op=="COUNTROWS" { 0 } else { cube_column(sheet.tables[ctx.fact],m.column)? }
+                return CubeMember { op: m.op.clone(),label: m.label.clone(),id: col }
+            }
+        }
+    }
+    if field=="COUNTROWS" || field=="ROWS" || field=="COUNT OF ${sheet.tables[ctx.fact].name}" {
+        return CubeMember { op: "COUNTROWS",label: name.clone() }
+    }
+    let op = "SUM"
+    for prefix in ["SUM","AVERAGE","MAX","MIN","PRODUCT","COUNT","DISTINCT COUNT","DISTINCTCOUNT","COUNTA","STDEV.S","STDEV.P","VAR.S","VAR.P"] {
+        let start = "$prefix OF "
+        if field.starts_with(start) {
+            op = if prefix=="DISTINCT COUNT" { "DISTINCTCOUNT" } else if prefix=="COUNT" { "COUNTA" } else { prefix.clone() }
+            field = field[start.len()..].clone()
+            break
+        }
+    }
+    let id = cube_column(sheet.tables[ctx.fact],field)?
+    CubeMember { op,label: name.clone(),id }
+}
+
+priv fn cube_default(sheet: Sheet,ctx: CubeContext) -> CubeMember fails { Fault } {
+    if ctx.model && !sheet.model.measures.is_empty() { return cube_measure(sheet,ctx,sheet.model.measures[0].label)? }
+    CubeMember { op: "COUNTROWS",label: "Rows" }
+}
+
+priv fn cube_label(sheet: Sheet,member: CubeMember) -> str {
+    if member.axis==0 { return member.label.clone() }
+    if member.id==0 { return "All" }
+    let value = sheet.cube.axes[member.axis-1].labels[member.id-1]
+    if blank(value) { return "(blank)" }
+    display(value)
+}
+
+priv fn cube_unique(sheet: Sheet,member: CubeMember) -> str {
+    if member.axis==0 { return "[Measures].${cube_escape(member.label)}" }
+    let axis = sheet.cube.axes[member.axis-1]
+    if member.id==0 { return "${axis.name}.[All]" }
+    "${axis.name}.&${cube_escape(display(axis.labels[member.id-1]))}"
+}
+
+// Return true when a filter on 'lookup' propagates to 'source'. Links
+// have already been checked and are ordered from the ledger outwards.
+priv fn cube_reaches(sheet: Sheet,source: u64,lookup: u64) -> bool {
+    if source==lookup { return true }
+    let table = sheet.tables[lookup].name.clone()
+    let n = sheet.model.links.len()
+    for i in 0..n {
+        let link = sheet.model.links[n-1-i]
+        if link.table!=table { continue }
+        if link.source==sheet.tables[source].name { return true }
+        table = link.source.clone()
+    }
+    false
+}
+
+// Resolve each pair of keys once, even when many columns travel through
+// the same tables. Positions are real row offsets, independent of labels.
+priv fn cube_edge(mut sheet: Sheet,table: u64,depth: u64) -> u64 fails { Fault } {
+    for i in 0..sheet.cube.edges.len() {
+        if sheet.cube.edges[i].table==table { return i }
+    }
+    let k = sheet.model.links.len()
+    for j in 0..sheet.model.links.len() {
+        if sheet.model.links[j].table==sheet.tables[table].name { k = j }
+    }
+    if k==sheet.model.links.len() { fail Fault { code: "#N/A" } }
+    let source = cube_table(sheet,sheet.model.links[k].source)?
+    let foreign = cube_column(sheet.tables[source],sheet.model.links[k].field)?
+    let local = cube_column(sheet.tables[table],sheet.model.links[k].key)?
+    let edge = CubeEdge { source,table }
+    let n = cube_length(sheet.tables[source])
+    sheet.cube.slots += n
+    if sheet.cube.slots>4000000 { fail Fault { code: "#SIZE!" } }
+    watch_region(mut sheet,sheet.tables[table].area)
+    watch_region(mut sheet,sheet.tables[source].area)
+    let index: Map<str,u64> = Map.new()
+    for row in 0..cube_length(sheet.tables[table]) {
+        let key = group_token(cube_cell(mut sheet,table,row,local,depth)?)
+        if index.contains(key) { fail Fault { code: "#VALUE!" } }
+        index.insert(move key,row)
+    }
+    for row in 0..n {
+        let key = group_token(cube_cell(mut sheet,source,row,foreign,depth)?)
+        let pos = index.get(key) ?? BAND_BASE
+        edge.positions.push(pos)
+    }
+    sheet.cube.edges.push(move edge)
+    sheet.cube.edges.len()-1
+}

@@ -1,0 +1,15 @@
+#tabs button.grouped{background:var(--pale);color:var(--strong);border-top:3px solid var(--accent);padding-bottom:3px}
+#tabs .grouped.on{background:var(--accent);color:var(--on-accent)}
+footer #groupedSheets{white-space:nowrap;background:var(--accent);color:var(--on-accent);font:600 12px var(--sans);padding:5px 9px;flex:none}
+.sheet-group-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));max-height:42dvh;overflow:auto;gap:8px;padding:8px 6px;border-block:1px solid var(--line)}
+.sheet-group-list .check{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:500px){
+  footer #groupedSheets{font-size:11px;padding:5px}
+  footer:has(#groupedSheets:not([hidden])) :is(#stats,#zoom){display:none}
+  .sheet-group-list{grid-template-columns:minmax(0,1fr)}
+}
+.custom-views select[size]{height:auto;min-height:140px;padding:4px;appearance:auto}
+.custom-views option{padding:7px 9px;font:14px var(--sans);border-radius:3px}
+.custom-views option:checked{background:var(--accent) linear-gradient(0deg,var(--accent),var(--accent));color:var(--on-accent)}
+.view-detail{display:grid;gap:6px;border-left:3px solid var(--accent);padding:6px 12px;overflow-wrap:anywhere}
+.custom-views .row{flex-wrap:wrap}

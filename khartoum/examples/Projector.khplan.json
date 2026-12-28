@@ -1,0 +1,46 @@
+{
+  "format": "khartoum.proposal/v1",
+  "workbook": "Projector",
+  "edits": [
+    {
+      "address": "Plan!G5",
+      "from": 100,
+      "to": 250
+    }
+  ],
+  "watch": [
+    {
+      "address": "Plan!D8",
+      "from": {
+        "type": "number",
+        "value": 47938
+      },
+      "to": {
+        "type": "number",
+        "value": 47603
+      }
+    },
+    {
+      "address": "Plan!F8",
+      "from": {
+        "type": "number",
+        "value": 1029.569720649014
+      },
+      "to": {
+        "type": "number",
+        "value": 1997.3456130232412
+      }
+    },
+    {
+      "address": "Plan!H8",
+      "from": {
+        "type": "number",
+        "value": 10
+      },
+      "to": {
+        "type": "number",
+        "value": 21
+      }
+    }
+  ]
+}

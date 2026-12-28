@@ -1,0 +1,53 @@
+namespace khartoum
+
+test "forecast time axis supports dates, sorting, aggregation and calendar gaps" {
+    let s = Sheet.new()
+    assert s.eval("=FORECAST.ETS(6,{30;10;20;40;50},{3;1;2;4;5},0)")=="60"
+    assert s.eval("=FORECAST.ETS(5,{10;7;13;30;40},{1;2;2;3;4},0,1,7)")=="50"
+    assert s.eval("=FORECAST.ETS(5,{10;23;17;30;40},{1;2;2;3;4},0,1,5)")=="50"
+    assert s.eval("=FORECAST.ETS(5,{10;30;40},{1;3;4},0)")=="50"
+    assert s.eval("=FORECAST.ETS(5,{10;30;40},{1;3;4},0,0)=50")=="FALSE"
+    assert s.eval("=FORECAST.ETS.STAT({10;20;30;40},{1;8;15;22},8)")=="7"
+    assert s.eval("=FORECAST.ETS(DATE(2024,5,1),{10;20;30;40},DATE(2024,SEQUENCE(4),1),0)")=="50"
+    assert s.eval("=ROUND(FORECAST.ETS(DATE(2024,5,31),{10;20;30;40},{45322;45351;45382;45412},0),6)")=="50.322581"
+    assert s.eval("=FORECAST.ETS(5,{10;20;30},{1;2;4},0,1,2)")=="1"
+}
+
+test "smoothing constants, seasonal periods, error statistics and interval widths" {
+    let s = Sheet.new()
+    assert s.eval("=FORECAST.ETS.SEASONALITY({1;2;3;4;5;6;7;8;9},SEQUENCE(9))")=="0"
+    assert s.eval("=FORECAST.ETS.SEASONALITY({1;2;6;4;1;2;6;4;1;2;6;4},SEQUENCE(12))")=="4"
+    assert s.eval("=ROUND(FORECAST.ETS(13,{1;2;6;4;1;2;6;4;1;2;6;4},SEQUENCE(12)),5)")=="1"
+    assert s.eval("=FORECAST.ETS.CONFINT(13,SEQUENCE(12),SEQUENCE(12))")=="0"
+    assert s.eval("=ROUND(FORECAST.ETS(5,{2;7;-1;4},SEQUENCE(4),2),8)")=="1.59268835"
+    assert s.eval("=ROUND(FORECAST.ETS(7,{10;12;15;14;18;21},SEQUENCE(6),0),7)")=="22.4290067"
+    assert s.eval("=ROUND(FORECAST.ETS.STAT({10;12;15;14;18;21},SEQUENCE(6),7,0),8)")=="1.01322428"
+    assert s.eval("=ROUND(FORECAST.ETS.CONFINT(7,{10;12;15;14;18;21},SEQUENCE(6),0.95,0),5)")=="1.98588"
+    assert s.eval("=SUM(FORECAST.ETS({5;6;7},{10;20;30;40},SEQUENCE(4),0))")=="180"
+    assert s.eval("=INDEX(FORECAST.ETS.STAT({4;5;6;7},SEQUENCE(4),{1;2;3;4;5;6;7;8}),8)")=="1"
+}
+
+test "invalid forecast arguments and edits are independent of the last fit" {
+    let s = Sheet.from_tsv("1\t2\n2\t4\n3\t6\n4\t8")?
+    assert s.eval("=FORECAST.ETS(5,B1:B4,A1:A4)")=="10"
+    s.set("B4","12")?
+    assert s.eval("=FORECAST.ETS(5,B1:B4,A1:A4)=10")=="FALSE"
+    assert s.eval("=FORECAST.ETS(5,B1:B4,A1:A3)")=="#N/A"
+    assert s.eval("=FORECAST.ETS(1,B1:B4,A1:A4)")=="#NUM!"
+    assert s.eval("=FORECAST.ETS(6,B1:B4,A1:A4,8761)")=="#NUM!"
+    assert s.eval("=FORECAST.ETS(6,B1:B4,A1:A4,0,2)")=="#NUM!"
+    assert s.eval("=FORECAST.ETS(6,B1:B4,A1:A4,0,1,8)")=="#NUM!"
+    assert s.eval("=FORECAST.ETS(6,B1:B4,{1;1;1;1})")=="#NUM!"
+    assert s.eval("=FORECAST.ETS(50,B1:B4,{1;2;4;43})")=="#NUM!"
+    assert s.eval("=FORECAST.ETS.CONFINT(6,B1:B4,A1:A4,1)")=="#NUM!"
+    assert s.eval("=FORECAST.ETS.STAT(B1:B4,A1:A4,9)")=="#NUM!"
+}
+
+test "several forecast options spill and invalid points stay isolated" {
+    let s = Sheet.new()
+    assert s.eval("=INDEX(FORECAST.ETS.STAT(3*SEQUENCE(24),SEQUENCE(24),7,{0;1;4}),3)")=="0"
+    assert s.eval("=INDEX(FORECAST.ETS.CONFINT(7,{10;12;15;14;18;21},SEQUENCE(6),{0.8;0.9;0.95},0),3)>1.98")=="TRUE"
+    assert s.eval("=INDEX(FORECAST.ETS({1;5},SEQUENCE(4),SEQUENCE(4),{0,1}),2,2)")=="5"
+    assert s.eval("=INDEX(FORECAST.ETS({1;5},SEQUENCE(4),SEQUENCE(4),{0,1}),1,1)")=="#NUM!"
+    assert s.eval("=FORECAST.ETS.SEASONALITY({1;6;1;6;1;6;1;6;1;6;1;6},SEQUENCE(12))")=="2"
+}

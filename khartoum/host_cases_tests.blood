@@ -1,0 +1,126 @@
+namespace khartoum
+
+test "worksheet comparison respects types, empty references and decimal precision" {
+    let s = Sheet.new()
+    assert s.eval("=FALSE=0")=="FALSE"
+    assert s.eval("=TRUE>\"TRUE\"")=="TRUE"
+    assert s.eval("=FALSE>\"z\"")=="TRUE"
+    assert s.eval("=AND(A1=0,A1=FALSE,A1=\"\")")=="TRUE"
+    assert s.eval("=0.1+0.2=0.3")=="TRUE"
+    assert s.eval("=1.1-1=0.1")=="TRUE"
+    assert s.eval("=1e-25=0")=="FALSE"
+    assert s.eval("=1.000000001=1")=="FALSE"
+    assert s.eval("=NOT(\"2\")")=="#VALUE!"
+    assert s.eval("=AND(1,\"1\")")=="TRUE"
+    assert s.eval("=AND(\"text\")")=="#VALUE!"
+    assert s.eval("=OR(\"text\",FALSE)")=="FALSE"
+    assert s.eval("=XOR(\"TRUE\",\"\",FALSE)")=="TRUE"
+    // Referred text and direct numeric strings are both ignored. The
+    // presence of an actual logical or numeric input makes the difference.
+    let legacy = calculate_book("T\tOld\nZX0\t0\t0\n0\t=AND(1,\"1\")\n1\t'0.000001\n2\t'2.99999\nZX3\t0\t0\n3\t=AND(B1,C1,\"1\")\n",0.0)?
+    assert legacy.contains("0\t4\t1\t1\tTRUE")
+    assert legacy.contains("3\t16\t1\t1\t#VALUE!")
+    assert s.eval("=NOT(\"TRUE\")")=="FALSE"
+}
+
+test "error tags and empty samples are operation specific" {
+    let s = Sheet.new()
+    assert s.eval("=ERROR.TYPE(#SPILL!)")=="9"
+    assert s.eval("=ERROR.TYPE(#BLOCKED!)")=="11"
+    assert s.eval("=ERROR.TYPE(FILTER({2;4},{0;0}))")=="14"
+    assert s.eval("=COUNT(1,\"x\",#N/A,1/0)")=="1"
+    assert s.eval("=COUNTA(1,\"x\",#REF!,1/0)")=="4"
+    assert s.eval("=DEVSQ(B1:B2)")=="#NUM!"
+    assert s.eval("=AVEDEV(B1:B2)")=="#NUM!"
+    assert s.eval("=GEOMEAN(B1:B2)")=="#NUM!"
+    assert s.eval("=HARMEAN(B1:B2)")=="#N/A"
+    assert s.eval("=SUMX2PY2({1;2},A1:A2)")=="#DIV/0!"
+    assert s.eval("=TRIMRANGE(A1:A5)")=="#REF!"
+    assert s.eval("=LINEST(A1:A2,B1:B5)")=="#REF!"
+    assert s.eval("=INDEX(LINEST({3;5;7;9},{1;2;3;4},TRUE,TRUE),4,1)")=="#NUM!"
+}
+
+test "legacy approximate lookup stops at a boundary and keeps the final duplicate" {
+    let s = Sheet.new()
+    assert s.eval("=MATCH(2,{1,2,2,3},2)")=="3"
+    assert s.eval("=MATCH(2,{1,2,2,3},0)")=="2"
+    assert s.eval("=MATCH(2,{1,2,3},-1)")=="#N/A"
+    assert s.eval("=MATCH(5,{10;7;3},-1)")=="2"
+    assert s.eval("=VLOOKUP(2,{1,10;2,21;2,22;3,30},2,TRUE)")=="22"
+    assert s.eval("=XMATCH(2,{3,2,2,1},1)")=="2"
+}
+
+test "classic FLOOR, depreciation limits and complex results" {
+    let s = Sheet.new()
+    assert s.eval("=FLOOR(-2.99999,-1.1)")=="-2.2"
+    assert s.eval("=FLOOR(2.5,-1)")=="#NUM!"
+    assert s.eval("=FLOOR(1,0)")=="#DIV/0!"
+    assert s.eval("=FLOOR(0.3,0.1)")=="0.3"
+    assert s.eval("=FLOOR.MATH(-1.23,1)")=="-2"
+    assert s.eval("=VDB(500,1000,5,1,2)")=="0"
+    assert s.eval("=ARABIC(\"  \")")=="0"
+    assert s.eval("=IMPOWER(COMPLEX(3,4),3)")=="-117+44i"
+    assert s.eval("=IMPOWER(\"i\",-1)")=="-i"
+    assert s.eval("=COMPLEX(1/3,-0.00000004)")=="0.333333333333333-0.00000004i"
+}
+
+test "encounter order breaks a tie and the reference form of AGGREGATE expects a range" {
+    let s = Sheet.new()
+    s.set("A1","3")?
+    s.set("A2","1")?
+    s.set("A3","1")?
+    s.set("A4","3")?
+    assert s.eval("=MODE(A1:A4)")=="3"
+    assert s.eval("=MODE.SNGL(A1:A4)")=="3"
+    assert s.eval("=MODE(\"1\",1,2,3)")=="#N/A"
+    assert s.eval("=MODE(TRUE,1)")=="#N/A"
+    assert s.eval("=MODE(\"1\",1,#DIV/0!,2,3)")=="#DIV/0!"
+    assert s.eval("=MODE.SNGL(\"ignore\",2,2)")=="2"
+    assert s.eval("=INDEX(MODE.MULT(A1:A4),2)")=="1"
+    assert s.eval("=AGGREGATE(13,6,A1:A4)")=="3"
+    assert s.eval("=AGGREGATE(9,6,{1,2,3,4})")=="#VALUE!"
+    assert s.eval("=AGGREGATE(14,6,{1,2,3},1)")=="3"
+    assert s.eval("=SUMXMY2({#REF!;3},{#NAME?;2})")=="#REF!"
+}
+
+test "criteria catch error kinds and invalid holiday strings fail" {
+    let s = Sheet.new()
+    s.set("A1","=1/0")?
+    s.set("A2","#N/A")?
+    s.set("A3","Music")?
+    s.set("B1","2")?
+    s.set("B2","7")?
+    assert s.eval("=COUNTIF(A1:A3,1/0)")=="1"
+    assert s.eval("=SUMIF(A1:A3,#N/A,B1)")=="7"
+    assert s.eval("=COUNTIF(A1:A3,A2)")=="1"
+    assert s.eval("=NETWORKDAYS(46023,46025,A3:A4)")=="#VALUE!"
+    assert s.eval("=NETWORKDAYS(46023,46025,D3:D4)")=="2"
+    assert s.eval("=YEARFRAC(2,44419,1)>121.5")=="TRUE"
+}
+
+test "concatenation, coercion to text and classic offset arguments" {
+    let s = Sheet.new()
+    assert group_grid(mut s,"CONCATENATE({1;2},{\"A\",\"B\"})")?=="1A|1B\n2A|2B"
+    assert s.eval("=CONCAT({1;2},{\"A\",\"B\"})")=="12AB"
+    assert s.eval("=SEARCH(1,0.00001)")=="7"
+    assert s.eval("=(0.1+0.2)&\"!\"")=="0.3!"
+    let r = calculate_book("T\tData\n0\t1\n1\t2\n2\t3\n16385\t4\n16386\t5\nZX16387\t0\t0\n16387\t=CONCATENATE(A1:A2,B1:B2)\nZX16388\t0\t0\n16388\t=OFFSET(A1,B1:B2-3,C1:C2-3)",0.0)?
+    assert r.contains("16387\t2\t1\t1\t4\n")
+    assert r.contains("16388\t1\t1\t1\t5\n")
+}
+
+test "T reads the first referenced cell in both modes and SUMPRODUCT ignores text entries" {
+    let r = calculate_book("T\tData\n0\t1\n1\tHi\nZX16385\t0\t0\n16385\t=T(A1:B1)\nZX32769\t0\t0\n32769\t=T(B1:B2)\n5\t=T(A1:B1)",0.0)?
+    assert r.contains("16385\t2\t1\t1\t\n")
+    assert r.contains("32769\t2\t1\t1\tHi\n")
+    assert r.contains("5\t2\t1\t1\t\n")
+    assert !r.contains("6\t2\t0\t0\tHi\n")
+    let s = Sheet.new()
+    s.set("A1","'4")?
+    assert s.eval("=SUMPRODUCT(A1:A1,2)")=="0"
+    assert s.eval("=SUMPRODUCT(A1:A2,{3;4})")=="0"
+    s.set("B1","2")?
+    assert s.eval("=SUMPRODUCT(A1:A1,B1:B1)")=="0"
+    assert s.eval("=TEXT(0,\"0;-0;zero\")")=="z1900ro"
+    assert s.eval(r#"=TEXT(0,"0;-0;""zero""")"#)=="zero"
+}

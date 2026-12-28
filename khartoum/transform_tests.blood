@@ -1,0 +1,183 @@
+namespace khartoum
+
+priv fn frame_text(inputs: Vec<DataFrame>,steps: Vec<DataStep>) -> str fails { Fault } {
+    let plan = DataPlan { inputs: inputs.clone(), steps: steps.clone(),day_first: false }
+    let copy = std.json.decode<DataPlan>(std.json.encode(plan)) ?? { fail Fault { code: "Invalid plan" } }
+    let frame = run_data_plan(copy,46000.0)?
+    let text = std.text.join(frame.columns,"|")
+    for i in 0..frame.cells.len() {
+        text.push(if i%frame.columns.len()==0 { "\n" } else { "|" })
+        text.push(frame.cells[i].clone())
+    }
+    text
+}
+
+test "query steps clean values and handle errors without inferring types of text identifiers" {
+    let frame = DataFrame { columns:["Key","Name","Qty"],cells:["s010","s  ali ","s4.5","","sALICE","sbad","s990","sBOB","s3.5"] }
+    let steps: Vec<DataStep> = [
+        DataStep {op:"text",mode:"trim",fields:["Name"]},
+        DataStep {op:"text",mode:"proper",fields:["Name"]},
+        DataStep {op:"fill",mode:"down",fields:["Key"]},
+        DataStep {op:"type",mode:"integer",fields:["Qty"]},
+        DataStep {op:"errors",fields:["Qty"],args:["n3"]},
+        DataStep {op:"filter",fields:["Name"],mode:"begins",args:["sa"],ignore_case:true},
+        DataStep {op:"index",count:10,delta:2,labels:["Order"]},
+        DataStep {op:"if",mode:"gt",fields:["Qty"],args:["n3","shigh","cKey"],labels:["Flag"]}
+    ]
+    assert frame_text([frame.clone()],steps)?=="Key|Name|Qty|Order|Flag\ns010|sAli|n4|n10|shigh\ns010|sAlice|n3|n12|s010"
+    steps.push(DataStep {op:"formula",labels:["Total"],args:["=[@Qty]*[@Order]"]})
+    steps.push(DataStep {op:"keep",fields:["Total","Key"]})
+    assert frame_text([frame.clone()],steps)?=="Total|Key\nn40|s010\nn36|s010"
+    steps.push(DataStep {op:"drop",fields:["Name"]})
+    assert !(try frame_text([frame.clone()],steps)).is_ok()
+}
+
+test "indexed joins preserve repeats, unmatched rows and typed keys" {
+    let a = DataFrame { columns:["Key","Name"],cells:["s1","sA","n2","sB","n2","sC"] }
+    let b = DataFrame { columns:["Key","City"],cells:["n2","sD","n1","sE","n2","sF"] }
+    let link = DataStep {op:"join",mode:"full",fields:["Key"],args:["Right.","Key"],source:1}
+    assert frame_text([a.clone(),b.clone()],[link.clone()])?=="Key|Name|Right.Key|Right.City\ns1|sA||\nn2|sB|n2|sD\nn2|sB|n2|sF\nn2|sC|n2|sD\nn2|sC|n2|sF\n||n1|sE"
+    link.mode = "leftAnti"
+    assert frame_text([a.clone(),b.clone()],[link.clone()])?=="Key|Name\ns1|sA"
+    link.mode = "rightAnti"
+    assert frame_text([a.clone(),b.clone()],[link.clone()])?=="Key|City\nn1|sE"
+    link.mode = "rightSemi"
+    assert frame_text([a.clone(),b.clone()],[link.clone()])?=="Key|City\nn2|sD\nn2|sF"
+    assert frame_text([a.clone(),b.clone()],[DataStep {op:"append",source:1}])?=="Key|Name|City\ns1|sA|\nn2|sB|\nn2|sC|\nn2||sD\nn1||sE\nn2||sF"
+}
+
+test "pivot, unpivot, grouping and stable sorting use the same typed snapshot" {
+    let f = DataFrame {columns:["Team","Jan","Feb"],cells:["sWest","n3","n2","sEast","n1","","sWest","n1","n2"]}
+    let long = DataStep {op:"unpivot",mode:"others",fields:["Team"],labels:["Month","Units"]}
+    let wide = DataStep {op:"pivot",fields:["Month","Units"],mode:"sum"}
+    assert frame_text([f.clone()],[long.clone(),wide.clone()])?=="Team|Jan|Feb\nsWest|n4|n4\nsEast|n1|"
+    wide.mode="single"
+    assert !(try frame_text([f.clone()],[long.clone(),wide.clone()])).is_ok()
+    let groups = DataStep {op:"group",fields:["Team"],args:["rows","","sum","Units","unique","Month","median","Units"],labels:["N","Total","Months","Median"]}
+    let sorted = DataStep {op:"sort",fields:["Total"],mode:"asc"}
+    assert frame_text([f.clone()],[long,groups,sorted])?=="Team|N|Total|Months|Median\nsEast|n1|n1|n1|n1\nsWest|n4|n8|n2|n2"
+    let distinct = DataStep {op:"distinct",mode:"last",fields:["Team"]}
+    assert frame_text([f.clone()],[distinct])?=="Team|Jan|Feb\nsEast|n1|\nsWest|n1|n2"
+}
+
+test "split and combine retain Unicode and do not execute imported values" {
+    let input = DataFrame { columns:["Name"],cells:["sCafé | Río | 1","s¡Hola! | =2+3"] }
+    let split = DataStep {op:"split",mode:"first",fields:["Name"],labels:["First","Last"],args:[" | "]}
+    let combined = DataStep {op:"combine",fields:["Last","First"],args:[", "],labels:["Sorted"]}
+    assert frame_text([input.clone()],[split.clone(),combined])?=="Sorted\nsRío | 1, Café\ns=2+3, ¡Hola!"
+    let transposed = DataStep {op:"transpose"}
+    let first = DataStep {op:"promote"}
+    assert frame_text([input.clone()],[split.clone(),transposed,first])?=="Café|¡Hola!\nsRío | 1|s=2+3"
+    let protected = DataStep {op:"formula",args:["=WEBSERVICE(\"https://example.test/\")"],labels:["Reply"]}
+    assert !(try frame_text([input.clone()],[protected])).is_ok()
+}
+
+test "adjacent grouping and explicit ordered pivot headings match Power Query" {
+    let frame = DataFrame {columns:["Key","Kind","Value"],cells:["sA","sP","n9","sA","sQ","n1","sB","sP","n2","sA","sP","n3"]}
+    let local = DataStep {op:"group",mode:"local",fields:["Key"],labels:["Sum"],args:["sum","Value"]}
+    assert frame_text([frame.clone()],[local])?=="Key|Sum\nsA|n10\nsB|n2\nsA|n3"
+    let pivot = DataStep {op:"pivot",mode:"sum",fields:["Kind","Value"],labels:["Q","Z","P"]}
+    assert frame_text([frame.clone()],[pivot])?=="Key|Q|Z|P\nsA|n1||n12\nsB|||n2"
+    let bad = DataFrame {columns:["Value"],cells:["e=1+1"]}
+    assert !(try frame_text([bad],[])).is_ok()
+}
+
+test "query columns support in-place formulas, time, dates and a self join" {
+    let frame = DataFrame {columns:["Day","Qty","Time"],cells:["d45000","n5","s18:00","d45001","n8","s06:00"]}
+    let steps: Vec<DataStep> = [
+        DataStep {op:"formula",mode:"update",labels:["Qty"],args:["=[@Qty]*2"]},
+        DataStep {op:"type",mode:"time",fields:["Time"]},
+        DataStep {op:"formula",mode:"date",labels:["Prev"],args:["=[@Day]-1"]},
+        DataStep {op:"join",mode:"left",source:0,fields:["Prev"],labels:["Qty"],args:["Old.","Day"]}
+    ]
+    assert frame_text([frame],steps)?=="Day|Qty|Time|Prev|Old.Qty\nd45000|n10|t0.75|d44999|\nd45001|n16|t0.25|d45000|n10"
+    let empty = DataFrame {columns:["Value"]}
+    let count = DataStep {op:"group",mode:"scalar",args:["rows",""],labels:["Count"]}
+    assert frame_text([empty],[count])?=="Count\nn0"
+}
+
+test "query rank modes use tie groups and imported M arithmetic propagates null" {
+    let frame = DataFrame {columns:["Qty","Price"],cells:["n8","n2","n3","n2","n8","n2","n2",""]}
+    let step = DataStep {op:"rank",mode:"competition",fields:["Qty","Price"],args:["desc","asc"],labels:["Position"]}
+    assert frame_text([frame.clone()],[step.clone()])?=="Qty|Price|Position\nn8|n2|n1\nn8|n2|n1\nn3|n2|n3\nn2||n4"
+    step.mode = "dense"
+    let value = DataStep {op:"formula",fields:["Price","Qty"],args:["=[@Qty]/[@Price]"],labels:["Value"]}
+    assert frame_text([frame.clone()],[step.clone(),value])?=="Qty|Price|Position|Value\nn8|n2|n1|n4\nn8|n2|n1|n4\nn3|n2|n2|n1.5\nn2||n3|"
+    step.mode = "ordinal"
+    assert frame_text([frame.clone()],[step.clone()])?=="Qty|Price|Position\nn8|n2|n1\nn8|n2|n2\nn3|n2|n3\nn2||n4"
+}
+
+test "flat joins share aligned inner keys while nested measures retain repeated and unmatched rows" {
+    let a = DataFrame { columns:["Venue","Month"],cells:["sA","n1","sB","n1","sA","n1","sB","n2"] }
+    let b = DataFrame { columns:["Month","Venue","Fee"],cells:["n1","sA","n4","n1","sA","n6","n1","sB","","n2","sC","n7"] }
+    let join = DataStep {op:"joinFlat",mode:"inner",fields:["Venue","Month"],args:["","Venue","Month"],source:1}
+    assert frame_text([a.clone(),b.clone()],[join.clone()])?=="Venue|Month|Fee\nsA|n1|n4\nsA|n1|n6\nsB|n1|\nsA|n1|n4\nsA|n1|n6"
+    join.op = "joinSummary"
+    join.mode = "left"
+    join.labels = ["Rows","Fees","Total","Mean"]
+    join.args = ["","Venue","Month","rows","","count","Fee","sum","Fee","average","Fee"]
+    assert frame_text([a.clone(),b.clone()],[join.clone()])?=="Venue|Month|Rows|Fees|Total|Mean\nsA|n1|n2|n2|n10|n5\nsB|n1|n1|n0||\nsA|n1|n2|n2|n10|n5\nsB|n2|n0|n0||"
+    join.mode = "inner"
+    assert frame_text([a.clone(),b.clone()],[join.clone()])?=="Venue|Month|Rows|Fees|Total|Mean\nsA|n1|n2|n2|n10|n5\nsB|n1|n1|n0||\nsA|n1|n2|n2|n10|n5"
+    join.args = ["","Venue","Month"]
+    assert !(try frame_text([a,b],[join])).is_ok()
+}
+
+test "query filters re-read a typed value from a selected row and reject missing positions" {
+    let a = DataFrame { columns:["Team","Units"],cells:["sA","n3","sB","n1","sC","n2"] }
+    let b = DataFrame { columns:["Minimum"],cells:["n0","n2"] }
+    let rule = DataStep { op:"parameter",mode:"ge",fields:["Units"],args:["Minimum"],count:1,source:1 }
+    assert frame_text([a.clone(),b.clone()],[rule.clone()])?=="Team|Units\nsA|n3\nsC|n2"
+    b.cells[1] = "n3"
+    assert frame_text([a.clone(),b.clone()],[rule.clone()])?=="Team|Units\nsA|n3"
+    rule.count = 2
+    assert !(try frame_text([a.clone(),b.clone()],[rule.clone()])).is_ok()
+    rule.count = -1
+    assert !(try frame_text([a,b],[rule])).is_ok()
+}
+
+test "calendar queries step through civil days and keep missing values, date tags and duplicates" {
+    let header = DataFrame { columns:["When"] }
+    let series = DataStep { op:"sequence",mode:"dates",count:3,args:["59","1"] }
+    let steps: Vec<DataStep> = [
+        series.clone(),
+        DataStep {op:"duplicate",fields:["When"],labels:["Year"]},
+        DataStep {op:"date",mode:"Year",fields:["Year"]},
+        DataStep {op:"date",mode:"DayOfWeekName",fields:["When"],labels:["Name"]},
+        DataStep {op:"date",mode:"MonthName",fields:["When"],labels:["Month"]},
+        DataStep {op:"date",mode:"DayOfYear",fields:["When"],labels:["Day"]}
+    ]
+    assert frame_text([header.clone()],steps)?=="When|Year|Name|Month|Day\nd59|n1900|sWednesday|sFebruary|n59\nd61|n1900|sThursday|sMarch|n60\nd62|n1900|sFriday|sMarch|n61"
+    series.args = ["61","-1"]
+    assert frame_text([header.clone()],[series.clone()])?=="When\nd61\nd59\nd58"
+    series.args = ["60","1"]
+    assert !(try frame_text([header.clone()],[series.clone()])).is_ok()
+    series.args = ["2958465","1"]
+    assert !(try frame_text([header.clone()],[series.clone()])).is_ok()
+    series.args = ["0.5","-0.25"]
+    series.mode = "numbers"
+    assert frame_text([header.clone()],[series.clone()])?=="When\nn0.5\nn0.25\nn0"
+    series.count = 50001
+    assert !(try frame_text([header],[series])).is_ok()
+}
+
+test "query calendar calculations handle week boundaries, leap years and month-end shifts" {
+    assert data_date_value("d45351","AddYears",1)?=="d45716"
+    assert data_date_value("d45322","AddMonths",1)?=="d45351"
+    assert data_date_value("d45351","DayOfWeek",1)?=="n3"
+    assert data_date_value("d45351","DayOfWeek",0)?=="n4"
+    assert data_date_value("d45351","StartOfWeek",1)?=="d45348"
+    assert data_date_value("d45351","EndOfWeek",1)?=="d45354"
+    assert data_date_value("d45351","DaysInMonth",0)?=="n29"
+    assert data_date_value("d45351","EndOfQuarter",0)?=="d45382"
+    assert data_date_value("d45351","StartOfQuarter",0)?=="d45292"
+    assert data_date_value("d45657","StartOfQuarter",0)?=="d45566"
+    assert data_date_value("d41644","WeekOfYear",0)?=="n2"
+    assert data_date_value("d41644","WeekOfYear",1)?=="n1"
+    assert data_date_value("d36891","WeekOfYear",0)?=="n54"
+    assert data_date_value("d2958465","EndOfYear",0)?=="d2958465"
+    assert data_date_value("d1","AddDays",-1)?=="e#NUM!"
+    assert data_date_value("sMay","Year",0)?=="e#VALUE!"
+    assert data_date_value("","Day",0)?==""
+    assert data_date_value("e#REF!","Month",0)?=="e#REF!"
+}

@@ -31,7 +31,7 @@ function workbook(){
     configureServer(server){
       // The classic scripts share one global scope. Reload on changes to
       // those inputs while React components use Vite's normal fast refresh.
-      const outside=["../engine.wasm","../automate.khm","../../vault/vault.wasm"].map(f=>resolve(root,f));
+      const outside=["../engine.wasm","../automate.khm","../ticket-sales.khm","../../vault/vault.wasm"].map(f=>resolve(root,f));
       server.watcher.add(outside);
       server.watcher.on("change",file=>{
         const path=relative(root,file);

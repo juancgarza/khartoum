@@ -1,0 +1,133 @@
+namespace khartoum
+
+// Small, explicit XPath predicate grammar. Unsupported expressions are
+// rejected rather than run as worksheet formulas or treated as true.
+priv struct XmlTest {
+    subject: str = ".",
+    operation: str = "",
+    expected: str = "",
+    number: bool = false,
+    length: bool = false,
+    negate: bool = false,
+}
+
+priv fn xml_quoted(s: str) -> str fails { Fault } {
+    if s.len()<2 || (s.byte(0)!=34 && s.byte(0)!=39) || s.byte(s.len()-1)!=s.byte(0) { fail xml_error() }
+    let value = s[1..s.len()-1].clone()
+    if value.contains(s[0..1]) { fail xml_error() }
+    value
+}
+
+priv fn xml_subject(key: str) -> str fails { Fault } {
+    let name = if key.starts_with("./") { key[2..].clone() } else { key.clone() }
+    if name=="." || name=="text()" || name=="name()" || name=="local-name()" || name=="position()" { return name }
+    let at: u64 = if name.starts_with("@") { 1 } else { 0 }
+    let _ = xml_name(name,mut at)?
+    if at!=name.len() { fail xml_error() }
+    name
+}
+
+priv fn xml_position(s: str,last: u64) -> f64 fails { Fault } {
+    if s=="last()" { return last.to_f64() }
+    if s.starts_with("last()") && s.len()>7 {
+        let rest = s[6..].trim()
+        if !rest.starts_with("-") && !rest.starts_with("+") { fail xml_error() }
+        let n = std.num.parse_u64(rest[1..].trim()) ?? { fail xml_error() }
+        return last.to_f64()+if rest.starts_with("-") { -n.to_f64() } else { n.to_f64() }
+    }
+    std.num.parse_f64(s) ?? { fail xml_error() }
+}
+
+priv fn xml_condition(input: str) -> XmlTest fails { Fault } {
+    let rule = XmlTest {}
+    let s = input.trim()
+    if s.starts_with("not(") && s.ends_with(")") {
+        rule.negate = true
+        s = s[4..s.len()-1].clone().trim()
+    }
+    if s.is_empty() { fail xml_error() }
+    if digit(s.byte(0)) || s.starts_with("last()") {
+        let _ = xml_position(s,1)?
+        rule.subject = "position()"
+        rule.operation = "="
+        rule.number = true
+        rule.expected = s
+        return rule
+    }
+    for name in ["contains","starts-with"] {
+        if s.starts_with("$name(") && s.ends_with(")") {
+            let sep = s.find(",") ?? { fail xml_error() }
+            rule.subject = xml_subject(s[name.len()+1..sep].trim())?
+            rule.expected = xml_quoted(s[sep+1..s.len()-1].trim())?
+            rule.operation = name.clone()
+            return rule
+        }
+    }
+    let pos: u64 = 0
+    while pos<s.len() {
+        let c = s.byte(pos)
+        if c==33 || (c>=60 && c<=62) { break }
+        pos += 1
+    }
+    let key = s[..pos].trim()
+    if key.starts_with("string-length(") && key.ends_with(")") {
+        let part = key[14..key.len()-1].trim()
+        key = if part.is_empty() { "." } else { part }
+        rule.length = true
+    }
+    if key.starts_with("number(") && key.ends_with(")") {
+        key = key[7..key.len()-1].clone().trim()
+        rule.number = true
+    }
+    rule.subject = xml_subject(key)?
+    if pos==s.len() { return rule }
+    let end = pos+1
+    if end<s.len() && s.byte(end)==61 { end += 1 }
+    let sign = s[pos..end].clone()
+    if !matches(" = != < > <= >= ",sign) { fail xml_error() }
+    rule.operation = sign
+    let rhs = s[end..].trim()
+    if rhs.is_empty() { fail xml_error() }
+    if rhs.starts_with("'") || rhs.starts_with("\"") {
+        rule.expected = xml_quoted(rhs)?
+    } else {
+        let _ = xml_position(rhs,1)?
+        rule.number = true
+        rule.expected = rhs
+    }
+    rule
+}
+
+priv fn xml_test_text(rule: XmlTest,text: str,last: u64) -> bool fails { Fault } {
+    let op = rule.operation.clone()
+    if op.is_empty() { return true }
+    if op=="contains" { return text.contains(rule.expected) }
+    if op=="starts-with" { return text.starts_with(rule.expected) }
+    if !rule.number && !rule.length && (op=="=" || op=="!=") {
+        return (text==rule.expected)==(op=="=")
+    }
+    let lhs = if rule.length { chars_count(text).to_f64() } else { std.num.parse_f64(text.trim()) ?? { return op=="!=" } }
+    let rhs = xml_position(rule.expected,last)?
+    if op=="=" { return lhs==rhs }
+    if op=="!=" { return lhs!=rhs }
+    if op=="<" { return lhs<rhs }
+    if op==">" { return lhs>rhs }
+    if op=="<=" { return lhs<=rhs }
+    lhs>=rhs
+}
+
+priv fn xml_test(nodes: Vec<XmlNode>,id: u64,rule: XmlTest,index: u64,last: u64) -> bool fails { Fault } {
+    if rule.subject=="position()" { return xml_test_text(rule,"$index",last)? }
+    if rule.subject=="." { return xml_test_text(rule,nodes[id].text,last)? }
+    if rule.subject=="name()" || rule.subject=="local-name()" {
+        let name = nodes[id].name.clone()
+        if name.starts_with("@") { name = name[1..].clone() }
+        if rule.subject=="local-name()" && (try name.find(":")) is .Ok(p) { name = name[p+1..].clone() }
+        return xml_test_text(rule,name,last)?
+    }
+    let key = if rule.subject=="text()" { "#text" } else { rule.subject.clone() }
+    for child in nodes[id].children {
+        if nodes[child].name==key && xml_test_text(rule,nodes[child].text,last)? { return true }
+    }
+    false
+}

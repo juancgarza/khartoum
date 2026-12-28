@@ -1,6 +1,6 @@
 "use strict";
-const sourceNames={sheets:"Workbook sheets",local:"Embedded SQLite",server:"Vault SQL",catalog:"Vault catalog",objects:"Bucket files"};
-const vaultOrigin=location.protocol==="http:"&&["localhost","127.0.0.1"].includes(location.hostname)&&location.pathname==="/_vault/app";
+const sourceNames={transform:"Get & Transform",sheets:"Workbook sheets",local:"Embedded SQLite",server:"Vault SQL",catalog:"Vault catalog",objects:"Bucket files"};
+const vaultOrigin=typeof location!=="undefined"&&location.protocol==="http:"&&["localhost","127.0.0.1"].includes(location.hostname)&&location.pathname==="/_vault/app";
 const sqlName=name=>'"'+String(name).replaceAll('"','""')+'"';
 const fastSelect=name=>'SELECT *\nFROM '+sqlName(name)+'\nLIMIT 500';
 const readableSize=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB';
@@ -18,7 +18,7 @@ async function vaultAPI(route,payload,signal){
   return data;
 }
 function tableRange(s=current(),selection=false){
-  if(selection&&s===current()&&(a.x!==b.x||a.y!==b.y))return rect();
+  if(selection&&s===current()&&(activeBlock()||a.x!==b.x||a.y!==b.y))return rect();
   const {x,y}=usedBounds(s);
   return [0,0,x,y];
 }
@@ -31,12 +31,12 @@ function columnLabels(raw){
     names.add(name.toLowerCase());return name;
   });
 }
-function sheetTable(s,range,hasHeader=true){
+function sheetTable(s,range,hasHeader=true,headings){
   safeArea(...range);
   const [l,t,r,d]=range,i=book.sheets.indexOf(s),width=r-l+1;
   if(width>256||d-t+Number(!hasHeader)>50000)throw Error("Use up to 256 columns and 50,000 data rows.");
   const read=(x,y)=>i===book.index?valueAt(x,y):model.getFormattedCellValue(i,y+1,x+1);
-  const columns=columnLabels(seq(width).map(x=>hasHeader?read(l+x,t):col(l+x)));
+  const columns=columnLabels(headings||seq(width).map(x=>hasHeader?read(l+x,t):col(l+x)));
   const types=seq(width).map(()=>null),rows=[];
   for(let y=t+Number(hasHeader);y<=d;y++){
     const row=[];
@@ -57,14 +57,48 @@ function sheetTable(s,range,hasHeader=true){
 function queryableSheets(){
   return book.sheets.filter(s=>!s.hidden&&!s.query&&!/^sqlite_/i.test(s.name)&&Object.keys(s.rows).length>0);
 }
-function queryTables(){
-  let cells=0;
+// Sheet names keep priority so adding an Excel table cannot redirect an
+// existing query. The same aliases are used by the SQL browser and joins.
+function workbookSources(reserved=[]){
+  const sheets=queryableSheets();
+  const names=new Set([...reserved,...sheets.map(s=>s.name.toLowerCase())]);
+  const sources=sheets.map(s=>({s,name:s.name,range:tableRange(s)}));
+  for(const s of sheets)for(const t of s.tables||[]){
+    const [l,top,r,end]=tableBody(t);
+    if(r-l>=256||end-top>=50000)continue;
+    let base=t.name.replace(/^sqlite_/i,'t_');
+    // Vault accepts up to 160 UTF-8 bytes per SQL identifier.
+    if(utf8.encode(base).length>148)base=Array.from(base).slice(0,36).join('');
+    let name=base;
+    for(let n=1;names.has(name.toLowerCase());n++)name=base+'_table'+(n===1?'':n);
+    names.add(name.toLowerCase());
+    sources.push({s,t,name,range:[l,top,r,end]});
+  }
+  return sources;
+}
+function sqlWorkbookSchema(reserved){
+  return workbookSources(reserved).map(({s,t,name,range})=>[name,'table',
+    (t?t.name+' · '+s.name+'!':s.name+' · ')+selectionAddress(t?t.range:range)]);
+}
+function queryTables(reserved){
+  let cells=0,namedCells=0;
   const tables=[];
-  for(const s of queryableSheets()){
-    const [,,x,y]=tableRange(s);
-    cells+=(x+1)*(y+1);
-    if(cells>blockLimit||x>=256||y>50000)throw Error("The visible sheets exceed 250,000 cells, 256 columns or 50,000 rows. Import a smaller range into Embedded SQLite.");
-    tables.push(sheetTable(s,[0,0,x,y]));
+  for(const {s,t,name,range} of workbookSources(reserved)){
+    const [l,top,r,d]=range;
+    if(t){
+      // A second projection of the same cells. Headers come from metadata
+      // even when hidden. The totals row must never be aggregated again.
+      namedCells+=(r-l+1)*(d-top+1);
+      if(namedCells>blockLimit)throw Error("The named tables exceed 250,000 cells. Import a smaller range into Embedded SQLite.");
+      const headings=t.columns.map(c=>c.name);
+      const data=top<=d?sheetTable(s,range,false,headings):
+        {columns:columnLabels(headings),types:headings.map(()=>'TEXT'),mode:'create',rows:[]};
+      tables.push({...data,table:name});
+    }else{
+      cells+=(r+1)*(d+1);
+      if(cells>blockLimit||r>=256||d>50000)throw Error("The visible sheets exceed 250,000 cells, 256 columns or 50,000 rows. Import a smaller range into Embedded SQLite.");
+      tables.push(sheetTable(s,range));
+    }
   }
   if(!tables.length)throw Error("Enter column headings and data on a sheet, or use an embedded database.");
   return tables;
@@ -105,9 +139,24 @@ const sqlHeading={bg:"#53212b",color:"white",bold:true};
 function queryRows(data){
   if(!data.columns?.length)throw Error("Run a query that returns columns first.");
   safeArea(0,0,data.columns.length-1,data.rows.length);
+  if(data.typed){
+    const offset=excelOffset();
+    const value=v=>v[0]==='d'?String(+v.slice(1)-offset):transformRaw(v);
+    return [data.columns.map(sqlCell),...data.typed.map(row=>row.map(value))];
+  }
   return [data.columns.map(sqlCell),...data.rows.map(row=>row.map(sqlCell))];
 }
+function queryDateStyles(s,data,left=0,top=1){
+  if(!data.typed)return;
+  for(const [y,row] of data.typed.entries())for(const [x,v] of row.entries()){
+    if(v[0]!=='d'&&v[0]!=='t')continue;
+    // Preserve explicit worksheet formats on refresh.
+    const style=sheetCellStyle(s,left+x,top+y);
+    if(!decimalFormat(style))s.styles[ref(left+x,top+y)]={...style,numFmt:transformTimeMask(v)};
+  }
+}
 function queryStyle(s,data){
+  queryDateStyles(s,data);
   s.widths??={};
   for(let x=0;x<data.columns.length;x++){
     s.styles[ref(x,0)]??={...sqlHeading};
@@ -115,6 +164,10 @@ function queryStyle(s,data){
   }
 }
 function validQuery(link){
+  if(link?.source==='transform'){
+    if(!Number.isInteger(link.width)||!Number.isInteger(link.height)||link.width>256||link.height>50001)throw Error('Invalid query result size.');
+    validTransform(link.plan);safeArea(0,0,link.width-1,link.height-1);return;
+  }
   if(!link||typeof link.sql!=="string"||link.sql.length>131072||
     !Object.hasOwn(sourceNames,link.source)||!readSQL(link.sql)||
     !Number.isInteger(link.width)||!Number.isInteger(link.height))throw Error("Invalid worksheet query.");
@@ -122,6 +175,10 @@ function validQuery(link){
   if(link.source==="objects")objectSource(link.dataset);
 }
 function linkFor(query,data){
+  if(query.source==='transform'){
+    const link={source:query.source,plan:structuredClone(query.plan),width:data.columns.length,height:data.rows.length+1,at:Date.now()};
+    validQuery(link);return link;
+  }
   const link={source:query.source,sql:query.sql,width:data.columns.length,height:data.rows.length+1,at:Date.now()};
   if(link.source==="objects")link.dataset=objectSource(query.dataset);
   validQuery(link);return link;
@@ -141,6 +198,10 @@ function addQuerySheet(data,query,name,plot=null){
 function updateQuerySheet(s,data,query=s.query){
   const next=queryRows(data),link=s.query;
   const width=data.columns.length,height=next.length;
+  const resultArea=[0,0,width-1,height-1];
+  if([...(s.tables||[]),...(s.whatIf||[])].some(item=>overlap(item.range,resultArea)))
+    throw Error('Make room for the query outside tables and what-if data tables.');
+  if(sheetPivots(s).some(view=>overlap(view.range,[0,0,width-1,height-1])))throw Error('Move the PivotTable before refreshing the query.');
   for(const [x,y] of [...(s.merges||[]),...getExtent(s).spills]){
     if(x<width&&y<height)throw Error("Remove the merge or spilled formula at "+s.name+"!"+ref(x,y)+" before refreshing.");
   }
@@ -148,14 +209,15 @@ function updateQuerySheet(s,data,query=s.query){
   // the previous result rectangle or cover a neighboring formula.
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
     if(y<link.height&&x<link.width)continue;
-    if(s.rows[y]?.[x])throw Error(s.name+" needs space at "+ref(x,y)+". Move that cell before refreshing.");
+    const addr=ref(x,y);
+    if(s.rows[y]?.[x]||s.notes?.[addr]||s.threads?.[addr]||s.links?.[addr]||s.pictures?.[addr])throw Error(s.name+" needs space at "+ref(x,y)+". Move that cell before refreshing.");
   }
   for(let y=0;y<link.height;y++)for(let x=0;x<link.width;x++){
     if(x>=width||y>=height)put(s,x,y,"");
     if(!y&&x>=width)delete s.styles[ref(x,y)];
   }
   for(let y=0;y<height;y++)for(let x=0;x<width;x++)put(s,x,y,next[y][x]);
-  s.query=linkFor(query,data);queryStyle(s,data);
+  s.query=linkFor(query,data);resizeFeedBindings(s,link,s.query);queryStyle(s,data);
   for(const p of s.plots||[])if(p.fromQuery){
     if(height<2||height>4097||p.fields?.some(k=>k>=width))throw Error("The refreshed data no longer fits the linked chart. Edit the chart first.");
     // Follow the result when the chart is still at its automatic anchor.
@@ -167,36 +229,4 @@ function updateQuerySheet(s,data,query=s.query){
     p.d=height-1;p.r=width-1;validatePlot(p);
   }
   clearBounds(s);
-}
-let refreshingQueries=false;
-async function refreshQueries(sheets=[current()],credentials=null){
-  if(refreshingQueries)return;
-  refreshingQueries=true;
-  const initial=book,revision=storageState.latest,selected=sheets.filter(s=>s.query);
-  try{
-    if(!selected.length)throw Error("This sheet has no linked query.");
-    const updates=[];
-    for(const s of selected){
-      const link=s.query;
-      validQuery(link);
-      const result=await databaseCall(link.source,"query",sqlRequest(link.sql),undefined,{dataset:link.dataset,credentials});
-      if(result.truncated)throw Error("Query exceeded 50,000 rows. Use a LIMIT before refreshing.");
-      if(book!==initial||storageState.latest!==revision||!book.sheets.includes(s)||link!==s.query)throw Error("The workbook changed while refreshing. Try again.");
-      updates.push([s,result]);
-    }
-    change(()=>{for(const [s,result] of updates)updateQuerySheet(s,result)});
-    notice("Refreshed "+selected.length+" linked "+(selected.length===1?"sheet":"sheets"));
-  }catch(e){notice(e.message||String(e));throw e}
-  finally{refreshingQueries=false}
-}
-function refreshLinks(all=false){
-  const sheets=all?book.sheets:[current()];
-  refreshQueries(sheets).catch(e=>{
-    if(e.code!=="S3Auth")return;
-    const session={credentials:null};
-    s3Login(session,async()=>{
-      try{await refreshQueries(sheets,session.credentials)}
-      finally{session.credentials=null}
-    });
-  });
 }

@@ -1,0 +1,196 @@
+namespace khartoum
+
+// The scalar returned to a cell is the caption. The selection behind it
+// is immutable and can be passed by reference, through LET or via a spill.
+priv fn cube_keep(mut sheet: Sheet,move selection: CubeSelection,caption: str) -> Value fails { Fault } {
+    let n = selection.tuples.len()
+    sheet.cube.slots += if n==0 { 1 } else { n*selection.tuples[0].items.len() }
+    if sheet.cube.slots>4000000 || sheet.cube.selections.len()>=250000 { fail Fault { code: "#SIZE!" } }
+    sheet.cube.selections.push(move selection)
+    Value { text: caption.clone(),string: true,cube: sheet.cube.selections.len() }
+}
+
+priv fn cube_read(mut sheet: Sheet,ctx: CubeContext,v: Value,literal: bool,depth: u64) -> CubeSelection fails { Fault } {
+    if v.cube>0 && v.cube<=sheet.cube.selections.len() {
+        let selection = sheet.cube.selections[v.cube-1]
+        if selection.context.fact!=ctx.fact { fail Fault { code: "#N/A" } }
+        return selection.clone()
+    }
+    if literal && chars_count(v.text)>255 { fail Fault { code: "#VALUE!" } }
+    mdx_selection(mut sheet,ctx,v.text.trim(),depth,0)?
+}
+
+priv fn cube_argument(mut sheet: Sheet,ctx: CubeContext,arg: str,list: bool,depth: u64) -> CubeSelection fails { Fault } {
+    let src = operand(mut sheet,arg,depth)?
+    if src.area.size()==1 {
+        let v = fetch(mut sheet,src,0,depth)?
+        return cube_read(mut sheet,ctx,v,arg.starts_with("\""),depth)?
+    }
+    if src.area.size()>250000 { fail Fault { code: "#SIZE!" } }
+    let result = CubeSelection { context: ctx,many: list }
+    let tuple = CubeTuple {}
+    for i in 0..src.area.size() {
+        let v = fetch(mut sheet,src,i,depth)?
+        let part = cube_read(mut sheet,ctx,v,false,depth)?
+        if !list {
+            if part.many { fail Fault { code: "#VALUE!" } }
+            for m in part.tuples[0].items { cube_add(mut tuple,m)? }
+        } else { for t in part.tuples { cube_append(mut result,t)? } }
+    }
+    if !list { cube_append(mut result,tuple)? }
+    result
+}
+
+priv fn cube_property(mut sheet: Sheet,selection: CubeSelection,raw: str,depth: u64) -> Value fails { Fault } {
+    let bad = Fault { code: "#N/A" }
+    if selection.many || selection.tuples[0].items.len()!=1 { fail bad }
+    let member = selection.tuples[0].items[0]
+    let name = case_key(raw)
+    if matches(" MEMBER_CAPTION MEMBER_NAME CAPTION NAME ",name) { return string_value(cube_label(sheet,member)) }
+    if name=="MEMBER_UNIQUE_NAME" || name=="UNIQUENAME" { return string_value(cube_unique(sheet,member)) }
+    if name=="MEMBER_TYPE" { return number(if member.axis==0 { 3.0 } else if member.id==0 { 2.0 } else { 1.0 }) }
+    if member.axis==0 {
+        if matches(" DIMENSION_UNIQUE_NAME HIERARCHY_UNIQUE_NAME LEVEL_UNIQUE_NAME ",name) { return string_value("[Measures]") }
+        fail bad
+    }
+    let axis = sheet.cube.axes[member.axis-1]
+    if name=="DIMENSION_UNIQUE_NAME" { return string_value(cube_escape(sheet.tables[axis.table].label)) }
+    if name=="HIERARCHY_UNIQUE_NAME" { return string_value(axis.name) }
+    if name=="LEVEL_NUMBER" { return number(if member.id==0 { 0.0 } else { 1.0 }) }
+    if name=="CHILDREN_CARDINALITY" { return number(if member.id==0 { axis.labels.len().to_f64() } else { 0.0 }) }
+    if name=="LEVEL_UNIQUE_NAME" {
+        let level = if member.id==0 { "All" } else { sheet.tables[axis.table].labels[axis.field].clone() }
+        return string_value("${axis.name}.${cube_escape(level)}")
+    }
+    if name=="PARENT_UNIQUE_NAME" { return string_value(if member.id==0 { "" } else { "${axis.name}.[All]" }) }
+    if member.id==0 { fail bad }
+    if matches(" KEY0 MEMBER_KEY MEMBER_VALUE KEY ",name) {
+        let key = axis.labels[member.id-1]
+        if blank(key) { return string_value("") }
+        return key.clone()
+    }
+    let col = cube_column(sheet.tables[axis.table],name)?
+    let row = axis.source[member.id-1]
+    if row==BAND_BASE { fail bad }
+    let table = axis.table
+    cube_cell(mut sheet,table,row,col,depth)?
+}
+
+priv fn cube_rank(mut sheet: Sheet,ctx: CubeContext,slot: u64,rank: Value,label: str,custom: bool) -> Value fails { Fault } {
+    let pos = as_integer(rank)?
+    if pos<1 || pos.to_u64()>sheet.cube.selections[slot-1].tuples.len() { fail Fault { code: "#N/A" } }
+    let tuple = sheet.cube.selections[slot-1].tuples[pos.to_u64()-1].clone()
+    let caption = if custom { label.clone() } else { cube_label(sheet,tuple.items[tuple.items.len()-1]) }
+    let out = CubeSelection { context: ctx,tuples: [tuple] }
+    cube_keep(mut sheet,move out,caption)?
+}
+
+priv fn cube_ranks(mut sheet: Sheet,ctx: CubeContext,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let src = operand(mut sheet,args[1],depth)?
+    let slot: u64 = 0
+    if src.area.size()==1 {
+        let v = fetch(mut sheet,src,0,depth)?
+        if v.cube>0 {
+            if sheet.cube.selections[v.cube-1].context.fact!=ctx.fact { fail Fault { code: "#N/A" } }
+            slot = v.cube
+        } else {
+            let set = cube_read(mut sheet,ctx,v,args[1].starts_with("\""),depth)?
+            slot = cube_keep(mut sheet,move set,"")?.cube
+        }
+    } else {
+        let set = cube_argument(mut sheet,ctx,args[1],true,depth)?
+        slot = cube_keep(mut sheet,move set,"")?.cube
+    }
+    let ranks = operand(mut sheet,args[2],depth)?
+    let custom = args.len()>3
+    let label = if custom { text_at(mut sheet,args,3,depth)? } else { "" }
+    if ranks.area.size()==1 {
+        let rank = fetch(mut sheet,ranks,0,depth)?
+        return cube_rank(mut sheet,ctx,slot,rank,label,custom)?
+    }
+    let n = array_size(ranks.area.width(),ranks.area.height())?
+    let values: Vec<Value> = []
+    for j in 0..n {
+        let rank = item(mut sheet,ranks,j,depth)
+        let v = try { cube_rank(mut sheet,ctx,slot,rank,label,custom)? } catch { Fault { code } => Value { error: code } }
+        values.push(v)
+    }
+    matrix(mut sheet,ranks.area.width(),values)?
+}
+
+priv fn cube_kpi(mut sheet: Sheet,ctx: CubeContext,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let base = text_at(mut sheet,args,1,depth)?
+    let names = ["KPIVALUE","KPIGOAL","KPISTATUS","KPITREND","KPIWEIGHT","KPICURRENTTIMEMEMBER"]
+    let suffix = [""," Goal"," Status"," Trend"," Weight"," Current Time Member"]
+    let property: i64 = 0
+    for i in 0..names.len() {
+        if case_key(args[2])==names[i] { property = (i+1).to_i64() }
+    }
+    if property==0 {
+        let v = scalar(mut sheet,args[2],depth)?
+        if v.string {
+            for i in 0..names.len() { if case_key(v.text)==names[i] { property = (i+1).to_i64() } }
+        }
+        if property==0 { property = as_integer(v) ?? 0 }
+    }
+    if property<1 || property>6 { fail Fault { code: "#N/A" } }
+    let name = "$base${suffix[property.to_u64()-1]}"
+    let member = cube_measure(sheet,ctx,name)?
+    let caption = if args.len()>3 { text_at(mut sheet,args,3,depth)? } else { member.label.clone() }
+    let selection = cube_single(ctx,member)
+    cube_keep(mut sheet,move selection,caption)?
+}
+
+priv fn cube_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    sheet.needs_full = true
+    sheet.cube.used = true
+    if op=="CUBESETCOUNT" {
+        count_args(args,1,1)?
+        let set = scalar(mut sheet,args[0],depth)?.cube
+        if set==0 || !sheet.cube.selections[set-1].many { fail Fault { code: "#N/A" } }
+        return number(sheet.cube.selections[set-1].tuples.len().to_f64())
+    }
+    count_args(args,1,255)?
+    let connection = text_at(mut sheet,args,0,depth)?
+    let ctx = cube_connection(sheet,connection)?
+    watch_region(mut sheet,sheet.tables[ctx.fact].area)
+    if op=="CUBEVALUE" {
+        let plan = CubePlan {}
+        for j in 1..args.len() {
+            if args[j].is_empty() { continue }
+            let selection = cube_argument(mut sheet,ctx,args[j],false,depth)?
+            cube_filter(mut plan,selection)?
+        }
+        let values = cube_scan(mut sheet,ctx,plan,[],depth)?
+        return values[0].clone()
+    }
+    if op=="CUBERANKEDMEMBER" || op=="CUBEKPIMEMBER" {
+        count_args(args,3,4)?
+        if op=="CUBEKPIMEMBER" { return cube_kpi(mut sheet,ctx,args,depth)? }
+        return cube_ranks(mut sheet,ctx,args,depth)?
+    }
+    if op=="CUBESET" {
+        count_args(args,2,5)?
+        let set = cube_argument(mut sheet,ctx,args[1],true,depth)?
+        set.many = true
+        let caption = if args.len()>2 { text_at(mut sheet,args,2,depth)? } else { "" }
+        let order = int_at(mut sheet,args,3,0,depth)?
+        let plan = CubePlan {}
+        if order==1 || order==2 {
+            if args.len()!=5 || args[4].is_empty() { fail Fault { code: "#VALUE!" } }
+            cube_filter(mut plan,cube_argument(mut sheet,ctx,args[4],false,depth)?)?
+        }
+        cube_sort(mut sheet,mut set,order,plan,depth)?
+        return cube_keep(mut sheet,move set,caption)?
+    }
+    count_args(args,if op=="CUBEMEMBERPROPERTY" { 3 } else { 2 },3)?
+    let set = cube_argument(mut sheet,ctx,args[1],false,depth)?
+    if set.many { fail Fault { code: "#N/A" } }
+    if op=="CUBEMEMBERPROPERTY" {
+        let property = text_at(mut sheet,args,2,depth)?
+        return cube_property(mut sheet,set,property,depth)?
+    }
+    let last = set.tuples[0].items.len()-1
+    let caption = if args.len()==3 { text_at(mut sheet,args,2,depth)? } else { cube_label(sheet,set.tuples[0].items[last]) }
+    cube_keep(mut sheet,move set,caption)?
+}

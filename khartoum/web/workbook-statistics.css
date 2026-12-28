@@ -1,0 +1,31 @@
+.panel.statistics-panel,.panel.performance-panel{width:min(562px,96vw)}
+.statistics-name{font:600 14px var(--sans);overflow-wrap:anywhere}
+.statistics-scroll,.cleanup-list{max-height:min(440px,48dvh);border:1px solid var(--line);overflow:auto;overscroll-behavior:contain}
+.statistics-table{border-collapse:separate;border-spacing:0;width:100%;font:13px var(--sans)}
+.statistics-table th,.statistics-table td{white-space:nowrap;font-size:13px;font-weight:400;border-bottom:1px solid var(--line);padding:7px 10px;text-align:left}
+.statistics-table thead th{position:sticky;top:0;color:var(--muted);font:600 12px var(--sans);background:var(--panel)}
+.statistics-table td,.statistics-table th:not(:first-child){text-align:right}
+.statistics-table td{font:13px var(--mono);font-variant-numeric:tabular-nums}
+.statistics-table button,.cleanup-item button{font:13px var(--mono);color:var(--accent);padding:0;min-height:20px;height:auto}
+.statistics-table tr:last-child>*{border-bottom:none}
+.statistics-panel .row:last-child,.performance-panel .row:last-child{flex-wrap:wrap}
+.statistics-panel .row:last-child button{padding:6px 9px}
+.cleanup-total{font:600 15px var(--sans)}
+.panel .cleanup-warning{font-size:13px;line-height:1.55;color:var(--ink)}
+.cleanup-scope{flex-wrap:wrap}
+.cleanup-scope button{font-size:12px;background:var(--panel);border:1px solid var(--edge)}
+.cleanup-list{max-height:min(320px,34dvh)}
+.cleanup-item{display:grid;grid-template-columns:1fr auto;gap:4px 12px;border-bottom:1px solid var(--line);padding:9px 12px;align-items:center}
+.cleanup-item:last-child{border-bottom:none}
+.cleanup-item .check{line-height:1.4;white-space:normal;overflow-wrap:anywhere;color:var(--ink);font-size:14px}
+.cleanup-item .check input{flex:none}
+.cleanup-item .check:has(input:disabled){color:var(--muted)}
+.cleanup-item button{grid-column:1/-1;justify-self:start;overflow-wrap:anywhere;white-space:normal;padding-left:22px;text-align:left;font-size:12px}
+.cleanup-names{overflow-wrap:anywhere}
+@media(max-width:560px){
+  .panel.statistics-panel,.panel.performance-panel{padding:14px}
+  .statistics-table th,.statistics-table td,.statistics-table thead th{font-size:11px;padding:7px 5px;white-space:normal}
+  .cleanup-item{grid-template-columns:1fr}
+  .cleanup-item small{padding-left:22px}
+  .statistics-panel .row:last-child button{padding:4px 6px;font-size:12px}
+}

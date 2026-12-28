@@ -1,0 +1,26 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "audit_formulas",
+      "args": {
+        "range": "Shows!D9:G20"
+      }
+    },
+    {
+      "tool": "check_cells",
+      "args": {
+        "checks": [
+          {
+            "address": "Shows!F5",
+            "expected": 0
+          },
+          {
+            "address": "Shows!J20",
+            "expected": "BALANCED"
+          }
+        ]
+      }
+    }
+  ]
+}

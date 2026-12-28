@@ -1,0 +1,127 @@
+namespace khartoum
+
+test "VLOOKUP and HLOOKUP broadcast keys, requested fields and match options" {
+    let s = Sheet.from_tsv("1\t200\tA\n3\t240\tB\n5\t275\tC")?
+    assert group_grid(mut s,"VLOOKUP({3;9;1},A1:C3,{3,2,1},0)")?=="B|240|3\n#N/A|#N/A|#N/A\nA|200|1"
+    assert group_grid(mut s,"HLOOKUP({3,9,1},TRANSPOSE(A1:C3),{3;2},FALSE)")?=="B|#N/A|A\n240|#N/A|200"
+    assert group_grid(mut s,"VLOOKUP(1,A1:C3,{0,1.9,4,#N/A,2},0)")?=="#VALUE!|1|#REF!|#N/A|200"
+    assert group_grid(mut s,"VLOOKUP(4,A1:C3,{3,2},{TRUE;FALSE})")?=="B|240\n#N/A|#N/A"
+    assert group_grid(mut s,"VLOOKUP({3,5},A1:C3,{2,3,1},FALSE)")?=="240|C|#N/A"
+    assert s.eval("=SUM(VLOOKUP({5;3},A1:C3,{1,2},0))")=="523"
+}
+
+test "binary lookups retain exact and nearest terms in either order" {
+    let s = Sheet.new()
+    assert group_grid(mut s,"XMATCH({0,1,4,8,9,10},{1,5,9},-1,2)")?=="#N/A|1|1|2|3|3"
+    assert group_grid(mut s,"XMATCH({0,1,4,8,9,10},{9;5;1},1,-2)")?=="3|3|2|1|1|#N/A"
+    assert group_grid(mut s,"XLOOKUP({1;3;5;9},{9;5;1},{30;20;10},0,0,-2)")?=="10\n0\n20\n30"
+    assert s.eval("=XLOOKUP(\"f\",{\"a\",\"d\",\"z\"},{12,34,56},0,1,2)")=="56"
+    assert s.eval("=SUM(XLOOKUP(5,{2;5;7},{3,4;9,8;1,1},0,0,2))")=="17"
+    // More than 32 million pairs if this accidentally performs linear scans.
+    assert s.eval("=SUM(XMATCH(SEQUENCE(6000),SEQUENCE(6000),0,2))")=="18003000"
+}
+
+test "regular expression lookups search text in either direction with local errors" {
+    let s = Sheet.from_tsv("Ab-23\t120\nAB-56\t310\n123\t70\nAB-09\t450")?
+    assert s.eval("=XMATCH(\"AB-[0-9]+\",A1:A4,3)")=="2"
+    assert s.eval("=XLOOKUP(\"^AB-\",A1:A4,B1:B4,0,3,-1)")=="450"
+    assert s.eval("=XMATCH(\"(?i)^ab-\",A1:A4,3)")=="1"
+    assert s.eval("=XLOOKUP(\"^[0-9]+\",A1:A4,B1:B4,999,3)")=="999"
+    assert s.eval("=XMATCH(\"AB-\",A1:A4,3,2)")=="#VALUE!"
+    assert s.eval("=XLOOKUP(\"[\",A1:A4,B1:B4,99,3)")=="#VALUE!"
+    assert s.eval("=XMATCH(123,A1:A4,3)")=="#N/A"
+    assert group_grid(mut s,"XMATCH({\"23\",\"[\",\"09\",\"XYZ\"},A1:A4,3)")?=="1|#VALUE!|4|#N/A"
+    assert group_grid(mut s,"XLOOKUP(\"^(Ab|AB)-[0-9]{2}\",A1:A4,A1:B4,0,3)")?=="Ab-23|120"
+}
+
+test "indexed exact lookups keep original positions, search direction and decimal equality" {
+    let s = Sheet.new()
+    assert s.eval("=SUM(XMATCH(SEQUENCE(6000),SEQUENCE(6000)))")=="18003000"
+    assert s.eval("=SUM(VLOOKUP(SEQUENCE(6000),HSTACK(SEQUENCE(6000),SEQUENCE(6000)),2,0))")=="18003000"
+    assert s.eval("=SUM(MATCH(SEQUENCE(6000),SEQUENCE(6000,1,6000,-1),0))")=="18003000"
+    assert s.eval("=SUM(XLOOKUP(SEQUENCE(6000),SEQUENCE(6000,1,6000,-1),SEQUENCE(6000)))")=="18003000"
+    assert s.eval("=SUM(HLOOKUP(SEQUENCE(300),VSTACK(SEQUENCE(1,300),SEQUENCE(1,300)),2,0))")=="45150"
+    assert s.eval("=SUM(XMATCH(SEQUENCE(300),VSTACK(SEQUENCE(300),SEQUENCE(300)),0,-1))")=="135150"
+    assert s.eval("=SUM(XMATCH(SEQUENCE(300),VSTACK(SEQUENCE(300),SEQUENCE(300))))")=="45150"
+    assert s.eval("=SUM(XMATCH(\"a\"&SEQUENCE(300),\"A\"&SEQUENCE(300)))")=="45150"
+    assert s.eval("=SUM(XMATCH(SEQUENCE(300)*0+0.3,VSTACK(0.1+0.2,SEQUENCE(300))))")=="300"
+    assert s.eval("=SUM(XMATCH(SEQUENCE(300)*0+0.3,VSTACK(0.1+0.2,0.3,SEQUENCE(300)),0,-1))")=="600"
+    assert s.eval("=SUM(XMATCH(IF(SEQUENCE(300),\"b*\"),\"B\"&SEQUENCE(300),2))")=="300"
+}
+
+test "classic lookups keep worksheet field references separate from return arrays" {
+    let s = Sheet.from_tsv("1\t200\tA\t2\t3\n3\t240\tB\t1\t2\n5\t275\tC\tbad\t=NA()")?
+    assert group_grid(mut s,"VLOOKUP({1;3},A1:C3,D1:E1,0)")?=="200\n240"
+    assert group_grid(mut s,"VLOOKUP({1;3},A1:C3,{2,3},0)")?=="200|A\n240|B"
+    assert group_grid(mut s,"VLOOKUP(3,A1:C3,D1:D2,0)")?=="240\n3"
+    assert s.eval("=VLOOKUP(3,A1:C3,D1:E2,0)")=="#REF!"
+    assert s.eval("=VLOOKUP(3,A1:C3,D3,0)")=="#REF!"
+    assert s.eval("=VLOOKUP(7,A1:C3,1/0,0)")=="#DIV/0!"
+    assert s.eval("=HLOOKUP(9,{4,5,6,7,8,1,2,3},1)")=="3"
+    assert s.eval("=VLOOKUP(3,{1,9;2,10;#N/A,11;3,12;3,13;4,14},2)")=="13"
+    assert s.eval("=VLOOKUP(7,A1:C3,4,0)")=="#N/A"
+    assert s.eval("=VLOOKUP(4,A1:C3,2,)")=="#N/A"
+    assert s.eval("=VLOOKUP(4,A1:C3,2)")=="240"
+    assert s.eval("=MATCH(1,A1:B3,0)")=="#N/A"
+    assert s.eval("=MATCH(3,{5,3,3,3,1},-1)")=="2"
+    assert s.eval("=MATCH(3,3,0)")=="#N/A"
+    assert group_grid(mut s,"XLOOKUP(1,A1,A1:A3)")?=="1\n3\n5"
+}
+
+test "a worksheet XLOOKUP supplies an address to other reference expressions" {
+    let s = Sheet.from_tsv("Jan\t10\t1\tFeb\nFeb\t21\t2\tApr\nMar\t32\t3\nApr\t43\t4\n\t54")?
+    let span = "XLOOKUP(D1,A1:A4,B1:B4):XLOOKUP(D2,A1:A4,B1:B4)"
+    s.set("F1","=SUM($span)")?
+    assert s.get("F1")?=="96"
+    s.set("D2","Mar")?
+    assert s.get("F1")?=="53"
+    s.set("B2","100")?
+    assert s.get("F1")?=="132"
+    assert s.eval("=ROW(XLOOKUP(D1,A1:A4,B1:C4))")=="2"
+    assert s.eval("=COLUMNS(XLOOKUP(D1,A1:A4,B1:C4))")=="2"
+    assert s.eval("=ISREF(XLOOKUP(D1,A1:A4,B1:C4))")=="TRUE"
+    assert s.eval("=ISREF(XLOOKUP(D1,A1:A4,{1;2;3;4}))")=="FALSE"
+    assert s.eval("=SUM(B1:XLOOKUP(D1,A1:A4,B1:B4))")=="110"
+    assert s.eval("=SUM(XLOOKUP(D1,A1:A4,B1:B4):B4)")=="175"
+    assert s.eval("=OFFSET(XLOOKUP(D1,A1:A4,B1:B4),1,1)")=="3"
+    assert s.eval("=XLOOKUP(,A:A,B:B,,1,2)")=="54"
+    assert s.eval("=XLOOKUP(42,A1:A4,B1:B4,999,3)")=="999"
+    assert group_grid(mut s,"XLOOKUP(D1:D2,A1:A4,B1:C4)")?=="100\n32"
+}
+
+test "MATCH distinguishes literal, worksheet and failed match_type arguments" {
+    let s=Sheet.from_tsv("K001\t0\t=1/0\nK002\nK003")?
+    assert s.eval(r#"=MATCH("K002",A1:A3,A1)"#)=="#REF!"
+    assert s.eval(r#"=MATCH("K002",A1:A3,"K001")"#)=="#VALUE!"
+    assert s.eval(r#"=MATCH("K002",A1:A3,B1)"#)=="2"
+    assert s.eval(r#"=MATCH("K002",A1:A3,C1)"#)=="#DIV/0!"
+    assert s.eval(r#"=MATCH("K002",A1:A3,)"#)=="2"
+}
+
+test "approximate MATCH bisects ordered ranges and preserves physical positions across gaps" {
+    let s = Sheet.from_tsv("1\t7\n\t7\n2\t\n#N/A\t5\n2\t5\n4\t2\n5\t1")?
+    assert group_grid(mut s,"MATCH({0,1,2,3,5,6},A:A)")?=="#N/A|1|5|5|7|7"
+    assert group_grid(mut s,"MATCH({8,7,6,5,4,2,0},B:B,-1)")?=="#N/A|1|2|4|5|6|7"
+    assert s.eval("=MATCH(2,A:A,0)")=="3"
+    assert s.eval("=MATCH(2,{1,2,2,2,3},1)")=="4"
+    assert s.eval("=MATCH(2,{3,2,2,2,1},-1)")=="2"
+    assert s.eval("=MATCH(0.1+0.2,{0.1,0.2,0.3,0.3,0.4},1)")=="4"
+    assert s.eval(r#"=MATCH("c",{"A",3,#N/A,"b",TRUE,"C","c","D"},1)"#)=="7"
+    assert s.eval("=MATCH(TRUE,{0,FALSE,FALSE,1,TRUE},1)")=="5"
+    assert s.eval("=MATCH(0,{FALSE,TRUE},1)")=="#N/A"
+    s.set("C1","=MATCH(7,A:A,1)")?
+    assert s.get("C1")?=="7"
+    s.set("A10","7")?
+    assert s.get("C1")?=="10"
+    s.set("A10","9")?
+    assert s.get("C1")?=="7"
+}
+
+test "approximate MATCH spills pay for the positions probed, not the query by range product" {
+    let s = Sheet.new()
+    assert s.eval("=SUM(MATCH(SEQUENCE(6000),SEQUENCE(6000)))")=="18003000"
+    assert s.eval("=SUM(MATCH(SEQUENCE(6000),SEQUENCE(6000,1,6000,-1),-1))")=="18003000"
+    s.set("A1","1")?
+    s.set("A65536","2")?
+    assert s.eval("=SUM(MATCH(SEQUENCE(1000,1,1,0),A:A))")=="1000"
+}

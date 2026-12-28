@@ -1,0 +1,153 @@
+namespace khartoum
+
+priv fn data_order(a: str,b: str,ignore_case: bool) -> i64 {
+    if a==b { return 0 }
+    if a.is_empty() { return -1 }
+    if b.is_empty() { return 1 }
+    let x = data_value(a)
+    let y = data_value(b)
+    if x.numeric && y.numeric { return compare(x,y) }
+    if ignore_case && x.string && y.string { return compare(x,y) }
+    if a<b { -1 } else { 1 }
+}
+
+priv fn data_match(raw: str,step: DataStep) -> bool fails { Fault } {
+    let op = step.mode.clone()
+    if op=="empty" { return raw.is_empty() }
+    if op=="present" { return !raw.is_empty() }
+    if op=="error" { return raw.starts_with("e") }
+    if op=="valid" { return !raw.starts_with("e") }
+    data_args(step,1,1,0)?
+    let v = step.args[0].clone()
+    if matches(" eq ne lt le gt ge ",op) {
+        let order = data_order(raw,v,step.ignore_case)
+        if op=="eq" { return order==0 }
+        if op=="ne" { return order!=0 }
+        if raw.is_empty() || v.is_empty() { return false }
+        if op=="lt" { return order<0 }
+        if op=="le" { return order<=0 }
+        if op=="gt" { return order>0 }
+        return order>=0
+    }
+    if raw.is_empty() { return false }
+    let text = data_text(raw)
+    let needle = data_text(v)
+    if step.ignore_case {
+        text = case_key(text)
+        needle = case_key(needle)
+    }
+    if op=="contains" { return text.contains(needle) }
+    if op=="excludes" { return !text.contains(needle) }
+    if op=="begins" { return text.starts_with(needle) }
+    if op=="ends" { return text.ends_with(needle) }
+    fail Fault { code: "Choose a filter condition." }
+}
+
+priv struct DataSortItem { pos: u64, text: str, sign: i64, fold: bool }
+
+priv fn data_sort(frame: DataFrame,fields: Vec<u64>,step: DataStep) -> Vec<u64> fails { Fault } {
+    data_args(step,1,0,0)?
+    let order: Vec<u64> = []
+    for row in 0..frame_rows(frame) { order.push(row) }
+    // Stable least-significant pass first. The saved list is most important
+    // key first, matching the order in the editor.
+    for k in 0..fields.len() {
+        let j = fields.len()-k-1
+        let descending = if j<step.args.len() { step.args[j]=="desc" } else { step.mode=="desc" }
+        let sign: i64 = if descending { -1 } else { 1 }
+        let keys: Vec<DataSortItem> = []
+        for i in 0..order.len() {
+            let text = frame.cells[order[i]*frame.columns.len()+fields[j]].clone()
+            keys.push(DataSortItem { pos: i, text: move text,sign,fold:step.ignore_case })
+        }
+        keys.sort_by { a,b =>
+            let diff = data_order(a.text,b.text,a.fold)*a.sign
+            if diff<0 || (diff==0 && a.pos<b.pos) { std.Ordering.Less }
+            else if diff>0 || (diff==0 && a.pos>b.pos) { std.Ordering.Greater }
+            else { std.Ordering.Equal }
+        }
+        let next: Vec<u64> = []
+        for item in keys { next.push(order[item.pos]) }
+        order = move next
+    }
+    order
+}
+
+priv fn data_rows(frame: DataFrame,cols: Vec<u64>,step: DataStep) -> DataFrame fails { Fault } {
+    let w = frame.columns.len()
+    let n = frame_rows(frame)
+    let op = step.op.clone()
+    let mode = step.mode.clone()
+    let keys = cols.clone()
+    if op=="filter" { data_args(step,1,0,0)? }
+    if cols.is_empty() {
+        for j in 0..w { keys.push(j) }
+    }
+    if op=="slice" && (step.count<0 || !matches(" top bottom skip drop ",mode)) { fail Fault { code: "Choose a nonnegative row count." } }
+    let count = if step.count<0 { 0 } else { std.num.min(n,step.count.to_u64()) }
+    let order: Vec<u64> = []
+    if op=="sort" { order = data_sort(frame,cols,step)? }
+    let seen: Set<str> = Set.new()
+    let unique: Set<u64> = Set.new()
+    if op=="distinct" {
+        for pos in 0..n {
+            let i = if mode=="last" { n-1-pos } else { pos }
+            let key = data_key(frame,i*w,keys,step.ignore_case)
+            if seen.contains(key) { continue }
+            let _ = seen.insert(move key)
+            let _ = unique.insert(i)
+        }
+    }
+    let out = DataFrame { columns: frame.columns.clone() }
+    for pos in 0..n {
+        let i = if op=="reverse" { n-pos-1 } else if op=="sort" { order[pos] } else { pos }
+        if op=="distinct" && !unique.contains(i) { continue }
+        if op=="slice" {
+            if mode=="top" && i>=count || mode=="bottom" && i<n-count || mode=="skip" && i<count || mode=="drop" && i>=n-count { continue }
+        }
+        if op=="filter" && !data_match(frame.cells[i*w+cols[0]],step)? { continue }
+        if op=="removeErrors" || op=="removeEmpty" {
+            let skip = op=="removeEmpty"
+            for j in keys {
+                let value = frame.cells[i*w+j].clone()
+                if op=="removeEmpty" && !value.is_empty() && value!="s" { skip = false }
+                if op=="removeErrors" && value.starts_with("e") { skip = true }
+            }
+            if skip { continue }
+        }
+        for j in 0..w { out.cells.push(frame.cells[i*w+j].clone()) }
+    }
+    out
+}
+
+priv fn data_rank(frame: DataFrame,fields: Vec<u64>,step: DataStep) -> DataFrame fails { Fault } {
+    data_args(step,1,0,1)?
+    let w = frame.columns.len()
+    let n = frame_rows(frame)
+    frame_budget(w+1,n)?
+    let order = data_sort(frame,fields,step)?
+    let rank: u64 = 0
+    let dense: u64 = 0
+    let out = DataFrame {columns:frame.columns.clone()}
+    out.columns.push(step.labels[0].clone())
+    for i in 0..n {
+        let pos = order[i]*w
+        let changed = i==0
+        if i>0 {
+            for field in fields {
+                if data_order(frame.cells[pos+field],frame.cells[order[i-1]*w+field],step.ignore_case)!=0 {
+                    changed = true
+                    break
+                }
+            }
+        }
+        if changed {
+            rank = i+1
+            dense += 1
+        }
+        let value = if step.mode=="ordinal" { i+1 } else if step.mode=="dense" { dense } else { rank }
+        for j in 0..w { out.cells.push(frame.cells[pos+j].clone()) }
+        out.cells.push("n$value")
+    }
+    out
+}

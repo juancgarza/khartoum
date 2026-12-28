@@ -1,0 +1,87 @@
+namespace khartoum
+
+test "entities retain typed fields and show a label without becoming text" {
+    let s = Sheet.new()
+    s.set("A1","=ENTITY(\"Pad\",\"Qty\",4,\"Unit cost\",18)")?
+    assert s.get("A1")?=="Pad"
+    assert s.eval("=A1.[Unit cost]*A1.qty")=="72"
+    assert s.eval("=FIELDVALUE(A1,\"unit COST\")")=="18"
+    assert s.eval("=A1.Missing")=="#FIELD!"
+    assert s.eval("=IFERROR(A1.Missing,\"none\")")=="none"
+    assert s.eval("=TYPE(A1)")=="128"
+    assert s.eval("=ISTEXT(A1)")=="FALSE"
+    assert s.eval("=A1&\"\"")=="#VALUE!"
+    assert s.eval("=VALUETOTEXT(A1)")=="Pad"
+    assert s.eval("=LET(item,A1,item.Qty)")=="4"
+    assert s.eval("=ENTITY(\"Harness\",\"Detail\",A1).Detail.Qty")=="4"
+    assert s.eval("=STDEV.S({1,2,3})")=="1"
+}
+
+test "dot methods return immutable records and arrays" {
+    let s = Sheet.new()
+    s.set("A1","=ENTITY(\"Lot\",\"Units\",2,\"Batch\",\"Field\",\"Active\",TRUE)")?
+    assert group_grid(mut s,"A1.GetFieldNames()")?=="Active\nBatch\nUnits"
+    assert group_grid(mut s,"A1.GetFields(\"Units\",\"Batch\")")?=="Units|2\nBatch|Field"
+    assert group_grid(mut s,"A1.GetFieldValues({\"Units\",\"Batch\"})")?=="2|Field"
+    assert group_grid(mut s,"A1.HasField({\"Units\";\"Cost\"})")?=="TRUE\nFALSE"
+    assert s.eval("=A1.RemoveFields(\"units\").HasField(\"Units\")")=="FALSE"
+    assert s.eval("=A1.SetFields(\"units\",5,\"Price\",9).UNITS")=="5"
+    assert s.eval("=A1.Units")=="2"
+    assert s.eval("=A1.SetEntityText(\"New\").SetIcon(5)")=="New"
+    assert s.eval("=A1.SetEntityText(\"New\").Active")=="TRUE"
+    assert s.eval("=A1.Units.SetNumberFormat(\"0.00\")*2")=="4"
+    assert s.eval("=42.SetFields(\"Rate\",0.25).Rate")=="0.25"
+    assert s.eval("=42.SetFields(\"Rate\",0.25)+1")=="43"
+    assert s.eval("=FORMATNUMBER(1/3,\"0.00\")*3")=="1"
+    assert s.eval("=ISNUMBER(FORMATNUMBER(7,\"0%\"))")=="TRUE"
+}
+
+test "field arrays, nested errors, duplicates and input validation" {
+    let s = Sheet.from_tsv("Cost\tBatch\n4\tLot")?
+    assert s.eval("=ENTITY(\"Record\",A1:B1,A2:B2).batch")=="Lot"
+    assert group_grid(mut s,"ENTITY(\"Record\",\"Fields\",A2:B2).Fields")?=="4|Lot"
+    assert group_grid(mut s,"SEQUENCE(3).SetFields(\"X\",SEQUENCE(3)*2).X")?=="2\n4\n6"
+    assert s.eval("=ENTITY(\"Two\",\"X\",1,\"x\",2).X")=="2"
+    assert s.eval("=ENTITY(\"Err\",\"Tax\",1/0,\"Total\",8).Tax")=="#DIV/0!"
+    assert s.eval("=ENTITY(\"Err\",\"Tax\",1/0,\"Total\",8).Total")=="8"
+    assert s.eval("=ENTITY(\"Err\",\"\",6)")=="#VALUE!"
+    assert s.eval("=ENTITY(\"Err\",A1:B1,7)")=="#VALUE!"
+    assert s.eval("=ENTITY(\"Err\",\"Cost\")")=="#VALUE!"
+    assert s.eval("=FIELDVALUE(42,\"Unknown\")")=="#FIELD!"
+    assert s.eval("=A2.SetEntityText(\"No\")")=="#VALUE!"
+}
+
+test "table entities skip headings and totals, recompute and retain formats in presentation" {
+    let s = Sheet.from_tsv("Item\tUnit price\tQty\nFeed\t3\t10\nHay\t4\t5\nTotal\t\t15")?
+    s.add_table("Stock","A1:C4",true)?
+    assert group_grid(mut s,"Stock[#Entities]")?=="Feed\nHay"
+    assert s.eval("=SUM(Stock[#Entities].Qty)")=="15"
+    assert s.eval("=SUMPRODUCT(Stock[#Entities].[Unit price],Stock[#Entities].Qty)")=="50"
+    s.set("E1","=INDEX(Stock[#Entities],2).Qty")?
+    assert s.get("E1")?=="5"
+    s.set("C3","7")?
+    assert s.get("E1")?=="7"
+    let r = calculate_book("T\tData\nS1\t0.00\n0\t=ENTITY(\"Feed\",\"Price\",B1).SetIcon(21)\n1\t3.55\n2\t=A1.Price\n3\t=A1.Price*2",0.0)?
+    assert r.contains("0\t2\t1\t1\tFeed\n0\t22\t")
+    assert r.contains("\"icon\":21")
+    assert r.contains("\"name\":\"Price\"")
+    assert r.contains("\"format\":\"0.00\"")
+    assert r.contains("2\t1\t1\t1\t3.55\n2\t22\t")
+    assert r.contains("3\t1\t1\t1\t7.1\n")
+}
+
+test "field enumeration distinguishes ordinary scalars, emptied entities and missing names" {
+    let s = Sheet.new()
+    s.set("A1","=ENTITY(\"Hay\",\"Price\",4)")?
+    assert s.eval("=A1.GetFields(\"Price\",\"Tax\")")=="#FIELD!"
+    assert s.eval("=A1.GetFieldValues(\"Price\",\"Bad\")")=="#FIELD!"
+    assert s.eval("=A1.RemoveFields(\"Price\").GetFieldNames()")=="#FIELD!"
+    assert s.eval("=A1.RemoveFields(\"Price\").HasField(\"Price\")")=="FALSE"
+    assert s.eval("=(2).GetFieldNames()")=="#VALUE!"
+    assert s.eval("=(2).HasField(\"a\")")=="#VALUE!"
+    assert s.eval("=(3).RemoveFields(\"Price\")")=="3"
+    assert group_grid(mut s,"A1.GetFields(\"price\")")?=="Price|4"
+    let r = calculate_book("T\tS\n0\t=ENTITY(\"Hay\",\"Price\",4)\n1\t=A1\n2\t=B1.Price",0.0)?
+    assert r.contains("1\t22\t1\t0\t\n")
+    assert r.contains("2\t1\t1\t1\t4\n")
+}

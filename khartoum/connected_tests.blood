@@ -1,0 +1,78 @@
+namespace khartoum
+
+test "service functions only emit unbound keys and never calculate the contents of a reply" {
+    let s = Sheet.new()
+    assert s.eval("=WEBSERVICE(\"https://example.test/a?z=9\")")=="#BLOCKED!"
+    assert s.eval("=IFERROR(WEBSERVICE(\"https://example.test/a?z=9\"),123)")=="123"
+    assert s.eval("=WEBSERVICE(\"ftp://invalid/\")")=="#VALUE!"
+    assert s.eval("=WEBSERVICE(\"https://example.test/\"&REPT(\"a\",2030))")=="#VALUE!"
+    assert s.eval("=IF(FALSE,WEBSERVICE(\"https://example.test/x\"),42)")=="42"
+    assert s.eval("=TRANSLATE(\"\",\"es\",\"en\")")=="#VALUE!"
+    assert s.eval("=TRANSLATE(\"a\",\"es\",\"fr?\")")=="#VALUE!"
+    assert s.eval("=TRANSLATE(\"Hello\",\"EN\",\"en\")")=="Hello"
+    assert s.requests.len()==1
+    let rows = "T\tBook\nZL\tes\nZ\t{\"request\":[\"WEBSERVICE\",\"https://example.test/\"],\"text\":\"=4+5\"}\nZ\t{\"request\":[\"TRANSLATE\",\"Benvenuti\",\"it\",\"es\"],\"text\":\"Bienvenidos\"}\nZ-\t{\"request\":[\"DETECTLANGUAGE\",\"abc\"],\"text\":\"\"}\n0\t=WEBSERVICE(\"https://example.test/\")\n1\t=TRANSLATE(\"Benvenuti\",\"IT\")\n2\t=DETECTLANGUAGE(\"łódź\")\n3\t=DETECTLANGUAGE(\"abc\")"
+    let r = calculate_book(rows,0.0)?
+    assert r.contains("0\t2\t1\t1\t=4+5\n")
+    assert r.contains("1\t2\t1\t1\tBienvenidos\n")
+    assert r.contains("2\t16\t1\t1\t#BLOCKED!\n")
+    assert r.contains("3\t16\t1\t1\t#CONNECT!\n")
+    assert r.contains("0\t30\t0\t0\t[\"DETECTLANGUAGE\",\"łódź\"]")
+}
+
+test "local topics use typed latest values with exact topic lists and a live worksheet dependency" {
+    let s = Sheet.new()
+    s.set("A1","Topic")?
+    s.set("B1","Topic2")?
+    s.set("C1","Value")?
+    s.set("A2","Race")?
+    s.set("A3","Race")?
+    s.set("A4","Race")?
+    s.set("B2","Lane")?
+    s.set("B4","Lane")?
+    s.set("C2","1")?
+    s.set("C3","Started")?
+    s.set("C4","7")?
+    s.add_table("RealTime","A1:C4",false)?
+    s.set("E1","=RTD(\"Khartoum\",,\"Race\",\"Lane\")*3")?
+    assert s.get("E1")?=="21"
+    s.set("C4","12")?
+    assert s.get("E1")?=="36"
+    assert s.eval("=RTD(\"Khartoum\",\"\",\"Race\")")=="Started"
+    assert s.eval("=RTD(\"Unknown\",,\"Race\")")=="#N/A"
+    assert s.eval("=RTD(\"Khartoum\",\"Office\",\"Race\")")=="#N/A"
+}
+
+test "the phrasebook resolves exact source text and preserves per-item results in spills" {
+    let rows = "T\tBook\nN1024\tKH_Phrasebook\tBook!A1:D3\n0\tSource\n1\tTarget\n2\tText\n3\tTranslation\n16384\tes\n16385\ten\n16386\tHola\n16387\tHello\n32768\tde\n32769\ten\n32770\tStadt\n32771\tCity\n4\t=TRANSLATE(C2:C3,,\"EN\")\n5\t=DETECTLANGUAGE(C2:C3)\n6\t=TRANSLATE(\"hola\",\"es\",\"en\")"
+    let r = calculate_book(rows,0.0)?
+    assert r.contains("4\t2\t1\t2\tHello\n")
+    assert r.contains("16388\t2\t0\t0\tCity\n")
+    assert r.contains("5\t2\t1\t2\tes\n")
+    assert r.contains("16389\t2\t0\t0\tde\n")
+    assert r.contains("6\t16\t1\t1\t#BLOCKED!\n")
+}
+
+test "local STOCKHISTORY groups unsorted trades into daily, Monday weeks and calendar months" {
+    let s = Sheet.new()
+    for row in ["Symbol,Date,Close,Open,High,Low,Volume","RACE,2024-01-05,13,11,16,8,25","RACE,2024-01-02,12,10,14,9,50","RACE,2024-01-09,14,17,18,7,20","RACE,2024-02-01,11,16,20,4,6","TRAP,2024-01-05,333,999,999,999,999"] {
+        let i = s.rows+1
+        let cells = row.split(",")
+        for j in 0..cells.len() {
+            let c = column(j)
+            s.set("$c$i",cells[j])?
+        }
+    }
+    s.add_table("PriceHistory","A1:G6",false)?
+    assert s.eval("=INDEX(STOCKHISTORY(\"race\",DATE(2024,1,2)),2,2)")=="12"
+    assert s.eval("=INDEX(STOCKHISTORY(\"RACE\",B2,B4,1,0,0,1,2,3,4,5),1,1)=B3")=="TRUE"
+    assert s.eval("=INDEX(STOCKHISTORY(\"RACE\",B2,B4,1,0,0,1,2,3,4,5),1,3)")=="10"
+    assert s.eval("=INDEX(STOCKHISTORY(\"RACE\",B2,B4,1,0,0,1,2,3,4,5),1,6)")=="75"
+    assert s.eval("=INDEX(STOCKHISTORY(\"RACE\",B2,B5,2,2,0,3,4,1),3,1)=DATE(2024,1,1)")=="TRUE"
+    assert s.eval("=INDEX(STOCKHISTORY(\"RACE\",B2,B5,2,2,0,3,4,1),3,3)")=="7"
+    assert s.eval("=INDEX(STOCKHISTORY(\"RACE\",B2,B5,2,2,0,3,4,1),3,2)")=="18"
+    assert s.eval("=SUM(STOCKHISTORY(ENTITY(\"Horse\",\"Ticker\",\"Race\"),B2,B5,2,0,1))")=="25"
+    assert s.eval("=STOCKHISTORY(\"Race\",B2,,1,0,6)")=="#VALUE!"
+    assert s.eval("=STOCKHISTORY(\"Race\",B5,B2)")=="#VALUE!"
+    assert s.eval("=STOCKHISTORY(\"Absent\",B2)")=="#VALUE!"
+}

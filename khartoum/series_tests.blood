@@ -1,0 +1,47 @@
+namespace khartoum
+
+test "series fills include exact stop values, negative steps and growth factors" {
+    let lines: Vec<SeriesLine> = [
+        SeriesLine { mode:"linear",seeds:[1.0],step:-2.0,stop:"-7",count:16 },
+        SeriesLine { mode:"linear",seeds:[0.0],step:0.1,stop:"0.3",count:10 },
+        SeriesLine { mode:"growth",seeds:[128.0],step:0.5,stop:"7",count:10 },
+    ]
+    let parsed = std.json.decode<Vec<SeriesLine>>(std.json.encode(lines)) ?? { fail Fault {code:"series"} }
+    let all = series_batch(parsed)?
+    assert all[0].values.len()==5 && all[0].values[4]== -7.0
+    assert all[1].values.len()==4 && all[1].values[3]==0.3
+    assert all[2].values.len()==5 && all[2].values[4]==8.0
+    assert (try series_line(SeriesLine {mode:"growth",seeds:[1.0],step:1.0,stop:"10",count:10})) is .Err(_)
+    assert (try series_line(SeriesLine {mode:"linear",seeds:[5.0],step:-1.0,stop:"10",count:10})) is .Err(_)
+}
+
+test "trend series use a best fitting line and support backward extension" {
+    let result = series_line(SeriesLine {mode:"fit",seeds:[3.0,5.0,8.0],from:-1,count:6})?
+    assert std.f64.abs(result.values[0]-1.0/3.0)<1e-12
+    assert std.f64.abs(result.values[4]-31.0/3.0)<1e-12
+    let growth = series_line(SeriesLine {mode:"logFit",seeds:[3.0,6.0,12.0],from:3,count:2})?
+    assert std.f64.abs(growth.values[1]-48.0)<1e-9
+    assert (try series_line(SeriesLine {mode:"logFit",seeds:[3.0,0.0],count:2})) is .Err(_)
+}
+
+test "month and year series clamp each date to the original anchor, including serial 60" {
+    let early = series_line(SeriesLine {mode:"month",seeds:[31.5],count:3})?
+    assert early.values[1]==60.5 && early.values[2]==91.5
+    let april = date_serial(2024,4,30)?.to_f64()
+    let june = series_line(SeriesLine {mode:"calendar",seeds:[april,april+31.0],count:4})?
+    assert june.values[2]==date_serial(2024,6,30)?.to_f64()
+    assert june.values[3]==date_serial(2024,7,31)?.to_f64()
+    let leap = date_serial(2024,2,29)?.to_f64()
+    let years = series_line(SeriesLine {mode:"year",seeds:[leap],count:5})?
+    assert years.values[1]==date_serial(2025,2,28)?.to_f64()
+    assert years.values[4]==date_serial(2028,2,29)?.to_f64()
+}
+
+test "weekdays skip weekends from either side, with long jumps and fractional times" {
+    let friday = date_serial(2026,12,25)?.to_f64()+0.25
+    let next = series_line(SeriesLine {mode:"weekday",seeds:[friday],count:7})?
+    assert next.values[1]==friday+3.0 && next.values[5]==friday+7.0 && next.values[6]==friday+10.0
+    let back = series_line(SeriesLine {mode:"weekday",seeds:[friday+2.0],step:-1.0,count:7})?
+    assert back.values[1]==friday && back.values[6]==friday-7.0
+    assert (try series_line(SeriesLine {mode:"month",seeds:[1.0],step:0.5,count:3})) is .Err(_)
+}

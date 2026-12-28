@@ -165,7 +165,7 @@ function sqlStudio(host){
       if(innerWidth<640)return 'SELECT "Category", "Jan", "Feb",\n       "Mar", "H1 total"\nFROM "Expenses"\nWHERE "Category" NOT IN (\n  \'Total expenses\', \'Budget\',\n  \'Remaining\')\nORDER BY "H1 total" DESC';
       return 'SELECT "Category", "Jan", "Feb", "Mar", "H1 total"\nFROM "Expenses"\nWHERE "Category" NOT IN (\'Total expenses\', \'Budget\', \'Remaining\')\nORDER BY "H1 total" DESC';
     }
-    if(name==="stable_sales")return 'SELECT region, COUNT(*) AS orders, SUM(units) AS units,\n       ROUND(SUM(units * price), 2) AS revenue\nFROM stable_sales\nGROUP BY region ORDER BY revenue DESC';
+    if(source!=="sheets"&&name==="stable_sales")return 'SELECT region, COUNT(*) AS orders, SUM(units) AS units,\n       ROUND(SUM(units * price), 2) AS revenue\nFROM stable_sales\nGROUP BY region ORDER BY revenue DESC';
     if(source==="catalog"&&name==="kv")return "SELECT key, kind, length(value) AS bytes, expires_ms\nFROM kv ORDER BY key LIMIT 500";
     if(source==="catalog"&&name==="streams")return "SELECT key, entry_id, field, value\nFROM streams ORDER BY sort_id DESC, ordinal LIMIT 500";
     if(source==="catalog"&&name==="stream_work")return "SELECT key, group_name, entry_id, owner, deliveries, missing\nFROM stream_work ORDER BY sort_id DESC LIMIT 500";
@@ -182,11 +182,11 @@ function sqlStudio(host){
   }
   async function schema(){
     if(source==="sheets"){
-      schemas=queryableSheets().map(s=>[s.name,"table",s.name+" · "+selectionAddress(tableRange(s))]);
-      info.textContent="First row as headers · calculated values";
+      schemas=sqlWorkbookSchema();
+      info.textContent=schemas.length>queryableSheets().length?"Sheets and tables · calculated values":"First row as headers · calculated values";
     }else if(source==="objects"){
       schemas=[[dataset.select?"S3Object":"files","table",datasetLabel(dataset)]];
-      if(dataset.sheets)for(const s of queryableSheets())schemas.push([s.name,"table",s.name+" · "+selectionAddress(tableRange(s))]);
+      if(dataset.sheets)schemas.push(...sqlWorkbookSchema(['files']));
       info.textContent=datasetLabel(dataset);
     }else if(source==="catalog"){
       schemas=["objects","tags","versions","buckets","events","notifications","streams","stream_work","kv","members","uploads","parts","bucket_tags","object_tags","upload_tags","checksums","staged_checksums","stream_entries","stream_fields","stream_groups","stream_consumers","stream_pending","stream_stats"].map(t=>[t,["objects","tags","streams","stream_work"].includes(t)?"view":"table","Browse "+t]);

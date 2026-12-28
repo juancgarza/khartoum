@@ -1,0 +1,121 @@
+namespace khartoum
+
+// An equality test on a worksheet range often repeats for each order,
+// subtotal or highlighted row. Index the first test only. It is the one
+// predicate a scan must visit at every position, even with short-circuit
+// evaluation. Other tests and the value column remain lazy.
+priv struct CriteriaBucket { rows: Vec<u64> = [] }
+priv struct CriteriaIndex {
+    first: u64, width: u64, length: u64, numeric: bool,
+    labels: Map<str,u64>, numbers: Vec<NumericKey> = [],
+    buckets: Vec<CriteriaBucket> = [],
+}
+priv struct CriteriaCache {
+    axes: Vec<CriteriaIndex> = [], sorted: Vec<SortedSample> = [], busy: bool = false,
+    positions: u64 = 0, bytes: u64 = 0,
+}
+priv struct CriteriaMatches {
+    indexed: bool = false, count: u64 = 0, rows: Vec<u64> = [],
+}
+
+priv fn build_criteria_index(mut sheet: Sheet,src: Operand,limit: u64,numeric: bool,rules: DateInput,depth: u64) -> bool {
+    if sheet.criteria.axes.len()>=16 || sheet.criteria.positions+limit>500000 ||
+        sheet.criteria.bytes>=16777216 { return false }
+    sheet.criteria.positions += limit
+    sheet.criteria.busy = true
+    defer { sheet.criteria.busy = false }
+    let index=CriteriaIndex {first:src.area.key(0),width:src.area.width(),length:limit,numeric,labels:Map.new()}
+    let numbers: Vec<NumericKey> = []
+    for pos in 0..limit {
+        let v=item(mut sheet,src,pos,depth)
+        if v.entity || !sheet.chain.suspended.is_empty() || v.error=="#CYCLE!" || v.error=="#DEPTH!" { return false }
+        if !v.error.is_empty() || blank(v) { continue }
+        if numeric {
+            if v.numeric { numbers.push(NumericKey {value:v.number,position:pos}) }
+            else if v.string {
+                if (try text_number(v.text,rules)) is .Ok(n) { numbers.push(NumericKey {value:n,position:pos}) }
+            }
+        } else if v.string || v.logical {
+            let key=group_token(v)
+            let id=index.labels.get(key) ?? index.buckets.len()
+            if id==index.buckets.len() {
+                sheet.criteria.bytes += key.len()
+                if sheet.criteria.bytes>16777216 { return false }
+                index.labels.insert(move key,id)
+                index.buckets.push(CriteriaBucket {})
+            }
+            index.buckets[id].rows.push(pos)
+        }
+    }
+    // Order by the stored double and then the original position. Collapse
+    // only identical numbers. Worksheet equality is tested at lookup time.
+    if numeric {
+        numbers.sort_by { a,b =>
+            if a.value<b.value || (a.value==b.value && a.position<b.position) { std.Ordering.Less }
+            else if a.position==b.position { std.Ordering.Equal } else { std.Ordering.Greater }
+        }
+        for item in numbers {
+            let n=index.numbers.len()
+            if n==0 || index.numbers[n-1].value!=item.value {
+                index.numbers.push(NumericKey {value:item.value,position:n})
+                index.buckets.push(CriteriaBucket {})
+            }
+            index.buckets[index.buckets.len()-1].rows.push(item.position)
+        }
+    }
+    sheet.criteria.axes.push(move index)
+    true
+}
+
+priv fn criteria_bucket(index: CriteriaIndex,key: Value,count_only: bool) -> CriteriaMatches {
+    let out=CriteriaMatches {indexed:true}
+    if !index.numeric {
+        let id=index.labels.get(group_token(key)) ?? { return out }
+        out.count=index.buckets[id].rows.len()
+        if !count_only { out.rows=index.buckets[id].rows.clone() }
+        return out
+    }
+    // same_number rejects any pair further apart than 1e-14 relative.
+    // Include a guard digit on both sides, including powers of ten.
+    let delta=std.f64.abs(key.number)*2e-14
+    let lo: u64 = 0
+    let hi=index.numbers.len()
+    while lo<hi {
+        let mid=lo+(hi-lo)/2
+        if index.numbers[mid].value<key.number-delta { lo=mid+1 } else { hi=mid }
+    }
+    let groups: u64 = 0
+    while lo<index.numbers.len() && index.numbers[lo].value<=key.number+delta {
+        if same_number(index.numbers[lo].value,key.number) {
+            out.count += index.buckets[lo].rows.len()
+            groups += 1
+            if !count_only {
+                for pos in index.buckets[lo].rows { out.rows.push(pos) }
+            }
+        }
+        lo += 1
+    }
+    // Keep SUMIFS and errors in worksheet order even when multiple
+    // nearby binary numbers compare equal at spreadsheet precision.
+    if !count_only && groups>1 { out.rows.sort() }
+    out
+}
+
+priv fn criterion_matches(mut sheet: Sheet,src: Operand,rule: Criterion,limit: u64,count_only: bool,rules: DateInput,depth: u64) -> CriteriaMatches {
+    if limit<128 || limit>250000 || !src.range || src.value.matrix>0 ||
+        sheet.criteria.busy || sheet.trial || sheet.iteration.limit!=0 ||
+        rule.op!="=" || rule.pattern || !rule.label.is_empty() || rule.key.entity ||
+        !rule.key.error.is_empty() || (rule.key.string && rule.key.text.is_empty()) {
+        return CriteriaMatches {}
+    }
+    let first=src.area.key(0)
+    let width=src.area.width()
+    let numeric=rule.key.numeric
+    for idx in sheet.criteria.axes {
+        if idx.first==first && idx.width==width && idx.length==limit && idx.numeric==numeric {
+            return criteria_bucket(idx,rule.key,count_only)
+        }
+    }
+    if !build_criteria_index(mut sheet,src,limit,numeric,rules,depth) { return CriteriaMatches {} }
+    criteria_bucket(sheet.criteria.axes[sheet.criteria.axes.len()-1],rule.key,count_only)
+}

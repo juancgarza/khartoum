@@ -1,27 +1,59 @@
 namespace khartoum
 
-// A single sign convention is used throughout. Deposits and payments have
-// opposite signs. The zero-rate limit is one payment per period.
-priv fn annuity(rate: f64, n: f64, due: f64) -> f64 {
-    if rate == 0.0 { return n }
-    let factor = if std.f64.abs(n*rate) < 0.000001 {
-        n * (1.0 + (n-1.0)*rate/2.0 + (n-1.0)*(n-2.0)*rate*rate/6.0)
-    } else {
-        (std.f64.pow(1.0+rate,n)-1.0)/rate
+// Keep the significant digits of small rates when taking logarithms and
+// subtracting nearly equal accumulated balances.
+priv fn rate_log(x: f64) -> f64 {
+    if std.f64.abs(x)>=0.0001 { return std.f64.ln(1.0+x) }
+    x*(1.0-x*(0.5-x*(1.0/3.0-x*(0.25-x*0.2))))
+}
+
+priv fn rate_increment(x: f64) -> f64 {
+    if std.f64.abs(x)>=0.001 { return std.f64.exp(x)-1.0 }
+    x*(1.0+x*(0.5+x*(1.0/6.0+x*(1.0/24.0+x/120.0))))
+}
+
+priv fn growth_factor(rate: f64,n: f64) -> f64 {
+    if std.f64.abs(rate)<0.0001 { return std.f64.exp(n*rate_log(rate)) }
+    std.f64.pow(1.0+rate,n)
+}
+
+// Future value of one payment per period, with a sign change for a
+// negative horizon. The negative horizon yields the present value factor.
+priv fn annuity(rate: f64,n: f64,due: f64) -> f64 {
+    if rate==0.0 { return n }
+    let change = if std.f64.abs(rate)<0.0001 || std.f64.abs(n*rate)<0.0001 && rate > -1.0 {
+        rate_increment(n*rate_log(rate))
+    } else { growth_factor(rate,n)-1.0 }
+    change/rate*(1.0+rate*due)
+}
+
+priv fn payment(rate: f64,n: f64,pv: f64,fv: f64,due: f64) -> f64 fails { Fault } {
+    if rate <= -1.0 || n==0.0 { fail Fault {code:"#NUM!"} }
+    // Work from the discounted end when large powers would overflow.
+    if rate*n>0.0 {
+        return (pv+fv*growth_factor(rate,-n))/annuity(rate,-n,due)
     }
-    factor*(1.0+rate*due)
+    -(pv*growth_factor(rate,n)+fv)/annuity(rate,n,due)
 }
 
-priv fn payment(rate: f64, n: f64, pv: f64, fv: f64, due: f64) -> f64 fails { Fault } {
-    let factor = annuity(rate,n,due)
-    if factor == 0.0 { fail Fault { code: "#DIV/0!" } }
-    -(pv*std.f64.pow(1.0+rate,n)+fv)/factor
-}
-
-priv fn interest(rate: f64, period: f64, pv: f64, pmt: f64, due: f64) -> f64 {
-    if due == 1.0 && period == 1.0 { return 0.0 }
-    let balance = pv*std.f64.pow(1.0+rate,period-1.0)+pmt*annuity(rate,period-1.0,due)
-    -balance*rate/(1.0+rate*due)
+// The principal portions form a geometric series. Sum them directly so
+// a loan lasting many periods does not require a loop or the difference
+// between two nearly equal payments. The first advance payment is special.
+priv fn principal_paid(rate: f64,n: f64,pv: f64,fv: f64,due: f64,pmt: f64,start: f64,last: f64) -> f64 {
+    let first = start
+    let total: f64 = 0.0
+    if first==1.0 && due==1.0 {
+        total = pmt
+        first += 1.0
+    }
+    if last<first { return total }
+    let periods = last-first+1.0
+    let ratio = if rate>0.0 {
+        growth_factor(rate,last-n-due)*annuity(rate,-periods,0.0)/annuity(rate,-n,0.0)
+    } else {
+        growth_factor(rate,first-1.0-due)*annuity(rate,periods,0.0)/annuity(rate,n,0.0)
+    }
+    total-(pv+fv)*ratio
 }
 
 priv struct CashFlow {
@@ -37,11 +69,18 @@ priv struct CashFlow {
 
 priv fn flow_value(flow: CashFlow, rate: f64) -> f64 {
     if flow.amounts.is_empty() {
-        return flow.pv*std.f64.pow(1.0+rate,flow.n) + flow.pmt*annuity(rate,flow.n,flow.due) + flow.fv
+        // RATE iterates the future balance. Dividing through by the
+        // growth factor changes the Newton steps and can find a different
+        // solution, or accept cases where Excel requires another guess.
+        return flow.pv*growth_factor(rate,flow.n)+flow.pmt*annuity(rate,flow.n,flow.due)+flow.fv
     }
     let sum: f64 = 0.0
+    let correction: f64 = 0.0
     for i in 0..flow.amounts.len() {
-        sum += flow.amounts[i]/std.f64.pow(1.0+rate,flow.periods[i])
+        let value = flow.amounts[i]/growth_factor(rate,flow.periods[i])-correction
+        let next = sum+value
+        correction = (next-sum)-value
+        sum = next
     }
     sum
 }
@@ -63,121 +102,146 @@ priv fn solve_rate(flow: CashFlow, guess: f64) -> f64 fails { Fault } {
         if std.f64.abs(next-x) < 1e-11 && std.f64.abs(value) <= flow.scale*1e-9 { return next }
         x = next
     }
-    fail Fault { code: "#NUM!" }
-}
-
-priv fn cashflows(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> f64 fails { Fault } {
-    let dated = op.starts_with("X")
-    let solve = op.ends_with("IRR")
-    let base: u64 = if solve { 0 } else { 1 }
-    let minimum = base + (if dated { 2 } else { 1 })
-    count_args(args,minimum,if solve { minimum+1 } else if dated { minimum } else { 255 })?
-    let rate = if solve { optional_number(mut sheet,args,minimum,0.1,depth)? } else { as_number(scalar(mut sheet,args[0],depth)?)? }
-    if dated && rate <= -1.0 { fail Fault { code: "#NUM!" } }
-    if rate == -1.0 && !solve { fail Fault { code: "#DIV/0!" } }
-    let flow = CashFlow { amounts: [], periods: [] }
-    let times = Operand {}
-    if dated { times = operand(mut sheet,args[base+1],depth)? }
-    let first: i64 = 0
-    let positive = false
-    let negative = false
-    let end = if op == "NPV" { args.len() } else { base+1 }
-    for j in base..end {
-        let src = operand(mut sheet,args[j],depth)?
-        if dated && times.area.size() != src.area.size() { fail Fault { code: "#NUM!" } }
-        for i in 0..src.area.size() {
-            let v = fetch(mut sheet,src,i,depth)?
-            if !v.numeric && !dated { continue }
-            if flow.amounts.len() >= 1048576 { fail Fault { code: "#SIZE!" } }
-            let amount = as_number(v)?
-            if amount > 0.0 { positive = true }
-            if amount < 0.0 { negative = true }
-            let period = (flow.amounts.len()+base).to_f64()
-            if dated {
-                let date = as_integer(fetch(mut sheet,times,i,depth)?)?
-                if i == 0 { first = date }
-                if date < first || date < 0 || date > 2958465 { fail Fault { code: "#NUM!" } }
-                period = (date-first).to_f64()/365.0
+    // A long series can be nearly flat at the initial guess. A sign
+    // change between zero and that guess provides a bounded fallback.
+    if !flow.amounts.is_empty() && guess!=0.0 {
+        let lo = std.num.min(0.0,guess)
+        let hi = std.num.max(0.0,guess)
+        let left = flow_value(flow,lo)
+        let right = flow_value(flow,hi)
+        if left==0.0 { return lo }
+        if right==0.0 { return hi }
+        if std.f64.is_finite(left) && std.f64.is_finite(right) && (left<0.0)!=(right<0.0) {
+            for _ in 0..64 {
+                let mid = (lo+hi)/2.0
+                let v = flow_value(flow,mid)
+                if !std.f64.is_finite(v) { break }
+                if v==0.0 || hi-lo<1e-12 && std.f64.abs(v)<=flow.scale*1e-9 { return mid }
+                if (left<0.0)==(v<0.0) { lo = mid } else { hi = mid }
             }
-            flow.amounts.push(amount)
-            flow.periods.push(period)
-            flow.scale += std.f64.abs(amount)
         }
     }
-    if solve {
-        if !negative || !positive { fail Fault { code: "#NUM!" } }
-        return solve_rate(flow,rate)?
-    }
-    flow_value(flow,rate)
+    fail Fault {code:"#NUM!"}
 }
 
-priv fn finance(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> f64 fails { Fault } {
-    if matches(" NPV XNPV IRR XIRR ", op) { return cashflows(mut sheet,op,args,depth)? }
-    let two = op == "EFFECT" || op == "NOMINAL"
-    let interest_part = op == "IPMT" || op == "PPMT"
-    let cumulative = op == "CUMIPMT" || op == "CUMPRINC"
-    let min: u64 = if two { 2 } else if cumulative { 6 } else if interest_part || op == "SYD" || op == "ISPMT" { 4 } else { 3 }
-    let max: u64 = if two || matches(" SYD SLN ISPMT RRI PDURATION ",op) { min } else if interest_part || cumulative || op == "RATE" { 6 } else { 5 }
-    count_args(args,min,max)?
-    let a = optional_number(mut sheet,args,0,0.0,depth)?
-    let b = optional_number(mut sheet,args,1,0.0,depth)?
+priv fn financial_number(op: str,values: Vec<Value>,rules: DateInput) -> f64 fails { Fault } {
+    let two = op=="EFFECT" || op=="NOMINAL"
+    let interest_part = op=="IPMT" || op=="PPMT"
+    let cumulative = op=="CUMIPMT" || op=="CUMPRINC"
+    if matches(" DB DDB VDB ",op) { return decline(op,values,rules)? }
+    let a = number_in(values[0],rules)?
+    let b = number_in(values[1],rules)?
     if two {
         let periods = std.f64.trunc(b)
         if a <= 0.0 || periods < 1.0 { fail Fault { code: "#NUM!" } }
-        if op == "EFFECT" { return std.f64.pow(1.0+a/periods,periods)-1.0 }
-        return periods*(std.f64.pow(1.0+a,1.0/periods)-1.0)
+        if op=="EFFECT" { return rate_increment(periods*rate_log(a/periods)) }
+        return periods*rate_increment(rate_log(a)/periods)
     }
-    let c = optional_number(mut sheet,args,2,0.0,depth)?
-    let d = optional_number(mut sheet,args,3,0.0,depth)?
-    let e = optional_number(mut sheet,args,4,0.0,depth)?
-    let f = optional_number(mut sheet,args,5,if op == "RATE" { 0.1 } else { 0.0 },depth)?
-    if op == "SLN" {
-        if c == 0.0 { fail Fault { code: "#DIV/0!" } }
+    let c = number_in(values[2],rules)?
+    let d = optional_numeric(values,3,0.0,rules)?
+    let e = optional_numeric(values,4,0.0,rules)?
+    let f = optional_numeric(values,5,if op=="RATE" { 0.1 } else { 0.0 },rules)?
+    if op=="SLN" {
+        if c==0.0 { fail Fault {code:"#DIV/0!"} }
         return (a-b)/c
     }
-    if op == "SYD" {
-        if c <= 0.0 || d <= 0.0 || d > c { fail Fault { code: "#NUM!" } }
+    if op=="SYD" {
+        if b<0.0 || c<=0.0 || d<=0.0 || d>c { fail Fault {code:"#NUM!"} }
         return 2.0*(a-b)*(c-d+1.0)/(c*(c+1.0))
     }
-    if op == "ISPMT" {
-        if c == 0.0 { fail Fault { code: "#DIV/0!" } }
+    if op=="ISPMT" {
+        if c==0.0 { fail Fault {code:"#DIV/0!"} }
         return -d*a*(c-b)/c
     }
-    if op == "RRI" || op == "PDURATION" {
-        if a <= 0.0 || b <= 0.0 || c <= 0.0 { fail Fault { code: "#NUM!" } }
-        if op == "RRI" { return std.f64.pow(c/b,1.0/a)-1.0 }
-        return std.f64.ln(c/b)/std.f64.ln(1.0+a)
+    if op=="RRI" {
+        if a<=0.0 { fail Fault {code:"#NUM!"} }
+        if b==c { return 0.0 }
+        if b==0.0 || c/b<0.0 { fail Fault {code:"#NUM!"} }
+        if c==0.0 { return -1.0 }
+        return rate_increment(std.f64.ln(c/b)/a)
     }
-    let due = if interest_part || cumulative { f } else { e }
-    if due != 0.0 && due != 1.0 { fail Fault { code: "#NUM!" } }
-    if op == "RATE" {
-        if a <= 0.0 { fail Fault { code: "#NUM!" } }
-        let flow = CashFlow { amounts: [], periods: [], n: a, pmt: b, pv: c, fv: d, due, scale: std.f64.abs(c)+std.f64.abs(b*a)+std.f64.abs(d) }
+    if op=="PDURATION" {
+        if a<=0.0 || b<=0.0 || c<=0.0 { fail Fault {code:"#NUM!"} }
+        return std.f64.ln(c/b)/rate_log(a)
+    }
+    let timing = if interest_part || cumulative { f } else { e }
+    let due = if timing==0.0 { 0.0 } else { 1.0 }
+    if op=="RATE" {
+        if a<=0.0 { fail Fault {code:"#NUM!"} }
+        if f <= -1.0 { fail Fault {code:"#VALUE!"} }
+        let flow = CashFlow { amounts: [], periods: [], n:a,pmt:b,pv:c,fv:d,due,scale:std.f64.abs(c)+std.f64.abs(b*a)+std.f64.abs(d) }
         return solve_rate(flow,f)?
     }
-    if op == "PMT" { return payment(a,b,c,d,due)? }
-    if op == "PV" { return -(c*annuity(a,b,due)+d)/std.f64.pow(1.0+a,b) }
-    if op == "FV" { return -d*std.f64.pow(1.0+a,b)-c*annuity(a,b,due) }
-    if op == "NPER" {
-        if a == 0.0 {
-            if b == 0.0 { fail Fault { code: "#DIV/0!" } }
+    if op=="PMT" { return payment(a,b,c,d,due)? }
+    if op=="PV" || op=="FV" {
+        if a == -1.0 {
+            if b==0.0 { fail Fault {code:"#NUM!"} }
+            if op=="PV" && b>0.0 || op=="FV" && b<0.0 { fail Fault {code:"#DIV/0!"} }
+        }
+        if op=="PV" {
+            if a*b>0.0 { return c*annuity(a,-b,due)-d*growth_factor(a,-b) }
+            return -(c*annuity(a,b,due)+d)/growth_factor(a,b)
+        }
+        return -d*growth_factor(a,b)-c*annuity(a,b,due)
+    }
+    if op=="NPER" {
+        if a==0.0 {
+            if b==0.0 { fail Fault {code:"#DIV/0!"} }
             return -(c+d)/b
         }
         let mult = b*(1.0+a*due)
-        return std.f64.ln((mult-d*a)/(mult+c*a))/std.f64.ln(1.0+a)
+        let balance = mult+c*a
+        if a <= -1.0 || balance==0.0 || (mult-d*a)/balance<=0.0 { fail Fault {code:"#NUM!"} }
+        let change = -a*(c+d)/balance
+        let periods = if std.f64.abs(change)<0.0001 { rate_log(change) } else { std.f64.ln((mult-d*a)/balance) }
+        return periods/rate_log(a)
     }
     if cumulative {
-        if a <= 0.0 || b <= 0.0 || c <= 0.0 || d < 1.0 || e < d || e > b || e > 1048576.0 { fail Fault { code: "#NUM!" } }
+        if a<=0.0 || b<=0.0 || c<=0.0 || d<1.0 || e<d || e>b || timing!=due { fail Fault {code:"#NUM!"} }
+        let first = std.f64.ceil(d)
+        let last = std.f64.floor(e)
+        if first>last { return 0.0 }
         let pmt = payment(a,b,c,0.0,due)?
-        let total: f64 = 0.0
-        for i in d.to_u64()..=e.to_u64() {
-            let ipmt = interest(a,i.to_f64(),c,pmt,due)
-            total += if op == "CUMIPMT" { ipmt } else { pmt-ipmt }
-        }
-        return total
+        let principal = principal_paid(a,b,c,0.0,due,pmt,first,last)
+        if op=="CUMPRINC" { return principal }
+        return pmt*(last-first+1.0)-principal
     }
-    if b < 1.0 || b > c { fail Fault { code: "#NUM!" } }
+    if b<1.0 || std.f64.trunc(b)>c { fail Fault {code:"#NUM!"} }
     let pmt = payment(a,c,d,e,due)?
-    let ipmt = interest(a,b,d,pmt,due)
-    if op == "IPMT" { ipmt } else { pmt-ipmt }
+    let principal = principal_paid(a,c,d,e,due,pmt,b,b)
+    if op=="IPMT" { pmt-principal } else { principal }
+}
+
+priv fn finance(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    if matches(" NPV XNPV IRR XIRR MIRR ",op) { return cashflows(mut sheet,op,args,depth)? }
+    let two = op=="EFFECT" || op=="NOMINAL"
+    let interest_part = op=="IPMT" || op=="PPMT"
+    let cumulative = op=="CUMIPMT" || op=="CUMPRINC"
+    let min: u64 = if two { 2 } else if cumulative { 6 } else if op=="VDB" { 5 }
+        else if interest_part || matches(" SYD ISPMT DB DDB ",op) { 4 } else { 3 }
+    let max: u64 = if two || matches(" SYD SLN ISPMT RRI PDURATION ",op) { min } else if op=="VDB" { 7 }
+        else if interest_part || cumulative || op=="RATE" { 6 } else { 5 }
+    count_args(args,min,max)?
+    let rules = date_input(sheet)
+    if two || cumulative {
+        let values: Vec<Value> = []
+        for arg in args { values.push(toolpak_value(mut sheet,arg,depth)?) }
+        return checked_number(financial_number(op,values,rules)?)?
+    }
+    let inputs = Inputs {}
+    for i in 0..args.len() {
+        let src = if args[i].is_empty() { Operand {value:number(0.0)} } else { element_operand(mut sheet,args[i],depth)? }
+        add_input(mut inputs,src)
+    }
+    let size = element_count(sheet,inputs)?
+    if inputs.width*inputs.height==1 {
+        return checked_number(financial_number(op,input_values(mut sheet,inputs,0,depth)?,rules)?)?
+    }
+    let data: Vec<Value> = Vec.with_capacity(size)
+    for i in 0..size {
+        let v = try { checked_number(financial_number(op,input_values(mut sheet,inputs,i,depth)?,rules)?)? }
+            catch { Fault {code} => Value {error:code} }
+        data.push(v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
 }

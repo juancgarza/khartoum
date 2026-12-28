@@ -1,0 +1,169 @@
+namespace khartoum
+
+// Dots also belong to built-ins such as STDEV.S and to defined names.
+// Prefer a complete known name. Otherwise split after an address or binding.
+priv fn operand_name(sheet: Sheet,s: str,mut at: u64) -> str {
+    let start = at
+    let name = word(s,mut at)
+    if !name.contains(".") || is_table_name(sheet,name) || bound_name(sheet,name)>0 || !named(sheet,name).is_empty() { return name }
+    let pos = at
+    while pos>start {
+        pos -= 1
+        if s.byte(pos)!=46 { continue }
+        let head = case_key(s[start..pos]).replace("$$","")
+        if (try address(head)).is_ok() || head=="TRUE" || head=="FALSE" || bound_name(sheet,head)>0 || !named(sheet,head).is_empty() {
+            at = pos
+            return head
+        }
+    }
+    name
+}
+
+priv fn record_item(mut sheet: Sheet,value: Value,op: str,param: Value,omit: bool) -> Value fails { Fault } {
+    if !param.error.is_empty() { fail Fault { code: param.error.clone() } }
+    if !value.error.is_empty() { fail Fault { code: value.error.clone() } }
+    if op=="FIELDVALUE" || op=="HASFIELD" { return record_field(sheet,value,display(param),op=="HASFIELD")? }
+    if op=="SETENTITYTEXT" {
+        if !value.entity { fail Fault { code: "#VALUE!" } }
+        let result = value.clone()
+        result.text = display(param)
+        return result
+    }
+    let details = record_details(sheet,value)
+    if op=="SETICON" {
+        let id = if omit { 0 } else { as_integer(param)? }
+        details.icon = if omit { 0 } else if id<1 || id>550 { 1 } else { id.to_u64() }
+    } else {
+        if !value.numeric { return value.clone() }
+        details.format = display(param)
+        if details.format.len()>1024 { fail Fault { code: "#VALUE!" } }
+        details.formatted = !omit
+    }
+    with_record(mut sheet,value,details)?
+}
+
+priv fn record_each(mut sheet: Sheet,value: Value,op: str,param: Value,omit: bool,depth: u64) -> Value fails { Fault } {
+    if value.matrix==0 && param.matrix==0 { return record_item(mut sheet,value,op,param,omit)? }
+    let lhs = as_operand(sheet,value)
+    let rhs = as_operand(sheet,param)
+    let w = std.num.max(lhs.area.width(),rhs.area.width())
+    let h = std.num.max(lhs.area.height(),rhs.area.height())
+    let n = array_size(w,h)?
+    let data: Vec<Value> = []
+    for i in 0..n {
+        let a = broadcast(mut sheet,lhs,i%w,i/w,depth)
+        let b = broadcast(mut sheet,rhs,i%w,i/w,depth)
+        let v = try { record_item(mut sheet,a,op,b,omit)? } catch { Fault { code } => Value { error: code } }
+        data.push(if v.matrix==0 { v } else { Value { error: "#CALC!" } })
+    }
+    matrix(mut sheet,w,data)?
+}
+
+priv fn field_names(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Vec<str> fails { Fault } {
+    let names: Vec<str> = []
+    for arg in args {
+        let src = operand(mut sheet,arg,depth)?
+        if names.len()+src.area.size()>250000 { fail Fault { code: "#SIZE!" } }
+        for i in 0..src.area.size() { names.push(display(fetch(mut sheet,src,i,depth)?)) }
+    }
+    names
+}
+
+priv fn fields_array(mut sheet: Sheet,value: Value,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    if op=="GETFIELDNAMES" { count_args(args,0,0)? }
+    if value.matrix==0 && (value.record==0 || sheet.records[value.record-1].fields.is_empty()) {
+        fail Fault { code: if value.entity { "#FIELD!" } else { "#VALUE!" } }
+    }
+    if op=="GETFIELDVALUES" && args.len()==1 {
+        let param = scalar(mut sheet,args[0],depth)?
+        let v = record_each(mut sheet,value,"FIELDVALUE",param,false,depth)?
+        if v.matrix==0 { v.singleton = true }
+        return v
+    }
+    if value.matrix!=0 { fail Fault { code: "#VALUE!" } }
+    let names = field_names(mut sheet,args,depth)?
+    if names.is_empty() && value.record!=0 {
+        for field in sheet.records[value.record-1].fields { names.push(field.name.clone()) }
+    }
+    if names.is_empty() { fail Fault { code: "#FIELD!" } }
+    let w: u64 = if op=="GETFIELDS" { 2 } else { 1 }
+    let _ = array_size(w,names.len())?
+    let data: Vec<Value> = []
+    for name in names {
+        let slot = field_index(sheet,value,name)
+        if slot==0 { fail Fault { code: "#FIELD!" } }
+        if op!="GETFIELDVALUES" { data.push(string_value(sheet.records[value.record-1].fields[slot-1].name)) }
+        if op!="GETFIELDNAMES" {
+            let v = try { record_field(sheet,value,name,false)? } catch { Fault { code } => Value { error: code } }
+            if v.matrix!=0 { v = Value { error: "#CALC!" } }
+            data.push(v)
+        }
+    }
+    matrix(mut sheet,w,data)?
+}
+
+priv fn change_fields(mut sheet: Sheet,value: Value,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,1,252)?
+    let keep: Set<str> = Set.new()
+    let patch: Vec<CellField> = []
+    if op=="REMOVEFIELDS" {
+        for name in field_names(mut sheet,args,depth)? { let _ = keep.insert(case_key(name)) }
+    } else {
+        patch = fields_from_pairs(mut sheet,args,0,depth)?
+        for field in patch { let _ = keep.insert(field.key.clone()) }
+    }
+    let source = as_operand(sheet,value)
+    let n = array_size(source.area.width(),source.area.height())?
+    if patch.len()*n>2000000 { fail Fault { code: "#SIZE!" } }
+    let data: Vec<Value> = []
+    for i in 0..n {
+        let src = item(mut sheet,source,i,depth)
+        if !src.error.is_empty() { data.push(src)
+            continue }
+        let details = record_details(sheet,src)
+        let updated: Vec<CellField> = []
+        for field in details.fields {
+            if !keep.contains(field.key) { updated.push(field.clone()) }
+        }
+        for field in patch {
+            let v = field.value.clone()
+            if n>1 && v.matrix!=0 {
+                let values = as_operand(sheet,v)
+                v = broadcast(mut sheet,values,i%source.area.width(),i/source.area.width(),depth)
+            }
+            updated.push(CellField { name: field.name.clone(),key: field.key.clone(),value: v })
+        }
+        sorted_fields(mut updated)
+        details.table = ""
+        details.fields = updated
+        data.push(with_record(mut sheet,src,details)?)
+    }
+    if n==1 { return data[0].clone() }
+    matrix(mut sheet,source.area.width(),data)?
+}
+
+priv fn dot_expression(mut sheet: Sheet,value: Value,s: str,mut at: u64,depth: u64) -> Value fails { Fault } {
+    if depth>128 { fail Fault { code: "#DEPTH!" } }
+    if at<s.len() && s.byte(at)==91 {
+        let end = bracket_end(s,at)?
+        let name = unescape_label(s[at+1..end-1])
+        at = end
+        return record_each(mut sheet,value,"FIELDVALUE",string_value(name),false,depth)?
+    }
+    let first = at
+    while at<s.len() {
+        let c = s.byte(at)
+        if !letter(c) && !digit(c) && c!=95 && c<128 { break }
+        at += 1
+    }
+    if at==first { fail Fault { code: "#PARSE!" } }
+    let name = case_key(s[first..at])
+    if !take(s,mut at,40) { return record_each(mut sheet,value,"FIELDVALUE",string_value(name),false,depth)? }
+    let args = arguments(s,mut at)?
+    if matches(" GETFIELDS GETFIELDNAMES GETFIELDVALUES ",name) { return fields_array(mut sheet,value,name,args,depth)? }
+    if name=="SETFIELDS" || name=="REMOVEFIELDS" { return change_fields(mut sheet,value,name,args,depth)? }
+    if !matches(" SETICON SETNUMBERFORMAT HASFIELD SETENTITYTEXT ",name) { fail Fault { code: "#NAME?" } }
+    count_args(args,if name=="SETICON" || name=="SETNUMBERFORMAT" { 0 } else { 1 },1)?
+    let param = if args.is_empty() { Value {} } else { scalar(mut sheet,args[0],depth)? }
+    record_each(mut sheet,value,name,param,args.is_empty(),depth)?
+}

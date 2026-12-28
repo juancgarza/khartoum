@@ -1,0 +1,130 @@
+namespace khartoum
+
+// A forecast uses equally spaced observations. A calendar month is one
+// interval even across February. Keep the worksheet's serials for STAT 8.
+@derive(Copy)
+priv struct Observation { time: f64, value: f64 }
+
+priv struct History {
+    values: Vec<f64> = [],
+    last: f64 = 0.0,
+    step: f64 = 0.0,
+    months: i64 = 0,
+    offset: i64 = 0,
+}
+
+priv fn observations(mut sheet: Sheet, y: Operand, x: Operand, fill: bool, aggregate: u64, depth: u64) -> Vec<Observation> fails { Fault } {
+    if x.area.size()!=y.area.size() { fail Fault { code: "#N/A" } }
+    let points: Vec<Observation> = []
+    let n = std.num.min(x.area.size(),stored_rows(sheet,x)*x.area.width())
+    let ordered = aggregate!=2 && aggregate!=3
+    for i in 0..n {
+        let time = fetch(mut sheet,x,i,depth)?
+        let v = fetch(mut sheet,y,i,depth)?
+        if !time.numeric { continue }
+        if !v.numeric && !(aggregate==3 && !blank(v)) && (fill || !blank(v)) { continue }
+        let value = if v.numeric { v.number } else { 0.0 }
+        if !points.is_empty() && points[points.len()-1].time>=time.number { ordered = false }
+        points.push(Observation { time: time.number, value })
+    }
+    if ordered { return points }
+    // The secondary key makes the order statistics of a group direct reads.
+    points.sort_by { a,b =>
+        if a.time<b.time || (a.time==b.time && a.value<b.value) { std.Ordering.Less }
+        else if a.time>b.time || (a.time==b.time && a.value>b.value) { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let grouped: Vec<Observation> = []
+    let i: u64 = 0
+    while i<points.len() {
+        let time = points[i].time
+        let j = i
+        let sum: f64 = 0.0
+        while j<points.len() && points[j].time==time {
+            sum += points[j].value
+            j += 1
+        }
+        let value = if aggregate==7 { sum }
+            else if aggregate==6 { points[i].value }
+            else if aggregate==5 { (points[(i+j-1)/2].value+points[(i+j)/2].value)*0.5 }
+            else if aggregate==4 { points[j-1].value }
+            else if aggregate==3 || aggregate==2 { (j-i).to_f64() }
+            else { sum/(j-i).to_f64() }
+        grouped.push(Observation { time, value })
+        i = j
+    }
+    grouped
+}
+
+priv fn month_index(date: CalendarDate) -> i64 { date.year*12+date.month-1 }
+
+priv fn regular_months(points: Vec<Observation>,gap: f64,offset: i64) -> i64 fails { Fault } {
+    if gap<28.0 || points[0].time+offset.to_f64()<1.0 || points[points.len()-1].time+offset.to_f64()>2958465.0 { return 0 }
+    let t = points[0].time
+    let start = calendar(t.to_i64()+offset)?
+    let day = start.day
+    let end = start.day==month_length(start.year,start.month)
+    let step = std.f64.round(gap/30.4375).to_i64()
+    if step<1 { return 0 }
+    for p in points {
+        let date = calendar(p.time.to_i64()+offset)?
+        let length = month_length(date.year,date.month)
+        if std.f64.abs((p.time-t)-std.f64.round(p.time-t))>1e-8 { return 0 }
+        if date.day!=std.num.min(day,length) { day = 0 }
+        if date.day!=length { end = false }
+        if (day==0 && !end) || (month_index(date)-month_index(start))%step!=0 { return 0 }
+    }
+    step
+}
+
+priv fn history(points: Vec<Observation>,fill: bool,offset: i64) -> History fails { Fault } {
+    let n = points.len()
+    if n<2 { fail Fault { code: "#NUM!" } }
+    let first = points[0].time
+    let last = points[n-1].time
+    let gap = last-first
+    for i in 1..n { gap = std.f64.min(gap,points[i].time-points[i-1].time) }
+    if gap<=0.0 || !std.f64.is_finite(gap) { fail Fault { code: "#NUM!" } }
+    let months = regular_months(points,gap,offset)?
+    let start: i64 = if months>0 { month_index(calendar(first.to_i64()+offset)?) } else { 0 }
+    let span = if months>0 { ((month_index(calendar(last.to_i64()+offset)?)-start)/months).to_f64() }
+        else { std.f64.round((last-first)/gap) }
+    if !std.f64.is_finite(span) || span<1.0 || (span+1.0)*7.0>n.to_f64()*10.0 { fail Fault { code: "#NUM!" } }
+    let step = (last-first)/span
+    let values: Vec<f64> = [points[0].value]
+    for i in 1..n {
+        let p = points[i]
+        let pos = if months>0 { ((month_index(calendar(p.time.to_i64()+offset)?)-start)/months).to_f64() }
+            else { (p.time-first)/step }
+        let index = std.f64.round(pos)
+        if std.f64.abs(pos-index)>0.1 || index<values.len().to_f64() { fail Fault { code: "#NUM!" } }
+        let missing = if fill { (points[i-1].value+p.value)*0.5 } else { 0.0 }
+        while values.len()<index.to_u64() { values.push(missing) }
+        values.push(p.value)
+    }
+    History { values,last,step,months,offset }
+}
+
+// Count whole calendar steps first, then interpolate within the two
+// surrounding DATE results. Excel counts excess days in a short month
+// into the next month (31 December + 6 months lands on 1 July).
+priv fn forecast_date(start: CalendarDate,months: i64) -> f64 fails { Fault } {
+    let index = month_index(start)+months
+    date_serial(index/12,index%12+1,start.day)?.to_f64()
+}
+
+priv fn steps_ahead(data: History,target: f64) -> f64 fails { Fault } {
+    if target<data.last { fail Fault { code: "#NUM!" } }
+    if data.months==0 || target+data.offset.to_f64()>2958465.0 { return (target-data.last)/data.step }
+    let start = calendar(data.last.to_i64()+data.offset)?
+    let count = (month_index(calendar(target.to_i64()+data.offset)?)-month_index(start))/data.months
+    let partial = target+data.offset.to_f64()-(data.last-std.f64.floor(data.last))
+    let at = forecast_date(start,count*data.months)?
+    if at>partial && count>0 {
+        count -= 1
+        at = forecast_date(start,count*data.months)?
+    }
+    if partial==at { return count.to_f64() }
+    let after = forecast_date(start,(count+1)*data.months)?
+    count.to_f64()+(partial-at)/(after-at)
+}

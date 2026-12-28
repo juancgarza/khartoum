@@ -8,10 +8,36 @@ priv fn log_choose(n: f64,k: f64) -> f64 fails { Fault } {
     log_gamma(n+1.0)?-log_gamma(k+1.0)?-log_gamma(n-k+1.0)?
 }
 
+// Accumulate the lower tail without dividing by p or (1-p).
+// Through 50 trials even the numerator of the next choose coefficient
+// fits in 53 bits. Dyadic CDF thresholds then survive an inverse search.
+priv fn small_binomial(k: f64,n: f64,p: f64) -> f64 {
+    let choose = 1.0
+    let prob = 1.0
+    let sum = 1.0
+    let q = 1.0-p
+    let j = 0.0
+    while j<k {
+        choose = choose*(n-j)/(j+1.0)
+        prob *= p
+        sum = sum*q+choose*prob
+        j += 1.0
+    }
+    while j<n {
+        sum *= q
+        j += 1.0
+    }
+    sum
+}
+
 priv fn binomial_cdf(k: f64,n: f64,p: f64) -> f64 fails { Fault } {
     if k<0.0 { return 0.0 }
     if k>=n || p==0.0 { return 1.0 }
     if p==1.0 { return 0.0 }
+    if n<=50.0 {
+        if k>=n*p { return 1.0-small_binomial(n-k-1.0,n,1.0-p) }
+        return small_binomial(k,n,p)
+    }
     beta_cdf(1.0-p,n-k,k+1.0)?
 }
 
@@ -22,8 +48,13 @@ priv fn binomial_mass(k: f64,n: f64,p: f64) -> f64 fails { Fault } {
 
 priv fn hypergeometric(x: f64,draw: f64,good: f64,total: f64,cumulative: bool) -> f64 fails { Fault } {
     let first = std.num.max(0.0,draw+good-total)
-    if total<1.0 || good<=0.0 || good>total || draw<=0.0 || draw>total ||
-        x<first || x>std.num.min(good,draw) { fail Fault { code: "#NUM!" } }
+    if total<0.0 || good<0.0 || good>total || draw<0.0 || draw>total || x<0.0 { fail Fault { code: "#NUM!" } }
+    // Valid populations can have impossible observations. Outside the
+    // support the mass is zero and the upper cumulative limit is one.
+    let last = std.num.min(good,draw)
+    if x<first { return 0.0 }
+    if x>=last && cumulative { return 1.0 }
+    if x>last { return 0.0 }
     let k = if cumulative { first } else { x }
     if x-k>250000.0 { fail Fault { code: "#SIZE!" } }
     let scale = log_choose(total,draw)?
@@ -35,24 +66,27 @@ priv fn hypergeometric(x: f64,draw: f64,good: f64,total: f64,cumulative: bool) -
     std.num.min(1.0,sum)
 }
 
-priv fn discrete_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
-    count_args(args,3,5)?
-    let x = int_at(mut sheet,args,0,0,depth)?.to_f64()
-    let y = optional_number(mut sheet,args,1,0.0,depth)?
-    let z = optional_number(mut sheet,args,2,0.0,depth)?
-    if x<0.0 || x>1e10 { fail Fault { code: "#NUM!" } }
+priv fn discrete_function(op: str,args: Vec<Value>,rules: DateInput) -> f64 fails { Fault } {
+    count_values(args,3,5)?
+    let raw = number_in(args[0],rules)?
+    let x = std.f64.trunc(raw)
+    let y = optional_numeric(args,1,0.0,rules)?
+    let z = optional_numeric(args,2,0.0,rules)?
+    if raw<0.0 || x>1e10 { fail Fault { code: "#NUM!" } }
     if op.starts_with("HYP") {
         let n: u64 = if op=="HYPGEOMDIST" { 4 } else { 5 }
-        count_args(args,n,n)?
-        let total = int_at(mut sheet,args,3,0,depth)?.to_f64()
-        return hypergeometric(x,std.f64.trunc(y),std.f64.trunc(z),total,option_at(mut sheet,args,4,false,depth)?)?
+        count_values(args,n,n)?
+        let population = number_in(args[3],rules)?
+        if y<0.0 || z<0.0 || population<=0.0 { fail Fault {code:"#NUM!"} }
+        let total = std.f64.trunc(population)
+        return hypergeometric(x,std.f64.trunc(y),std.f64.trunc(z),total,optional_flag(args,4,false)?)?
     }
     if op=="BINOM.INV" || op=="CRITBINOM" || op=="BINOM.DIST.RANGE" {
         if y<0.0 || y>1.0 { fail Fault { code: "#NUM!" } }
         if op=="BINOM.DIST.RANGE" {
-            count_args(args,3,4)?
+            count_values(args,3,4)?
             let k = std.f64.trunc(z)
-            let last = int_at(mut sheet,args,3,int_at(mut sheet,args,2,0,depth)?,depth)?.to_f64()
+            let last = std.f64.trunc(optional_numeric(args,3,k,rules)?)
             if k<0.0 || k>last || last>x { fail Fault { code: "#NUM!" } }
             if k==last { return binomial_mass(k,x,y)? }
             if k>x*y {
@@ -60,8 +94,8 @@ priv fn discrete_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) ->
             }
             return binomial_cdf(last,x,y)?-binomial_cdf(k-1.0,x,y)?
         }
-        count_args(args,3,3)?
-        if z<=0.0 || z>=1.0 { fail Fault { code: "#NUM!" } }
+        count_values(args,3,3)?
+        if y<=0.0 || y>=1.0 || z<=0.0 || z>=1.0 { fail Fault { code: "#NUM!" } }
         let lo = 0.0
         let hi = x
         while lo<hi {
@@ -71,17 +105,25 @@ priv fn discrete_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) ->
         return lo
     }
     let n = std.f64.trunc(y)
-    if n<0.0 || n>1e10 || z<0.0 || z>1.0 { fail Fault { code: "#NUM!" } }
+    if y<0.0 || n>1e10 || z<0.0 || z>1.0 { fail Fault { code: "#NUM!" } }
     if op.starts_with("NEG") {
         let arity: u64 = if op=="NEGBINOMDIST" { 3 } else { 4 }
-        count_args(args,arity,arity)?
-        if n<1.0 { fail Fault { code: "#NUM!" } }
-        if option_at(mut sheet,args,3,false,depth)? { return beta_cdf(z,n,x+1.0)? }
-        if z==0.0 || z==1.0 { return if z==1.0 && x==0.0 { 1.0 } else { 0.0 } }
+        count_values(args,arity,arity)?
+        let cumulative = optional_flag(args,3,false)?
+        if n<1.0 || z<=0.0 || z>=1.0 { fail Fault { code: "#NUM!" } }
+        if cumulative { return beta_cdf(z,n,x+1.0)? }
         return std.f64.exp(log_choose(n+x-1.0,x)?+n*std.f64.ln(z)+x*std.f64.ln(1.0-z))
     }
-    count_args(args,4,4)?
+    count_values(args,4,4)?
     if x>n { fail Fault { code: "#NUM!" } }
-    if option_at(mut sheet,args,3,false,depth)? { return binomial_cdf(x,n,z)? }
+    if optional_flag(args,3,false)? { return binomial_cdf(x,n,z)? }
     binomial_mass(x,n,z)?
+}
+
+test "inverse binomial includes its lower quantile on exact ties" {
+    let s = Sheet.new()
+    assert s.eval("=BINOM.INV(2,0.5,0.75)")=="1"
+    assert s.eval("=BINOM.INV(2,0.5,0.75000001)")=="2"
+    assert s.eval("=CRITBINOM(3,0.5,0.5)")=="1"
+    assert s.eval("=BINOM.INV(10,0.25,BINOM.DIST(2,10,0.25,TRUE))")=="2"
 }

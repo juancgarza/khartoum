@@ -1,0 +1,35 @@
+{
+  "format": "khartoum.proposal/v1",
+  "workbook": "Nightfall",
+  "edits": [
+    {
+      "address": "Dispatch!C10",
+      "from": 9,
+      "to": 6
+    }
+  ],
+  "watch": [
+    {
+      "address": "Dispatch!E5",
+      "from": {
+        "type": "number",
+        "value": 46389.375
+      },
+      "to": {
+        "type": "number",
+        "value": 46389.25
+      }
+    },
+    {
+      "address": "Dispatch!C5",
+      "from": {
+        "type": "number",
+        "value": 46389.25
+      },
+      "to": {
+        "type": "number",
+        "value": 46389.25
+      }
+    }
+  ]
+}

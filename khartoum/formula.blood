@@ -15,10 +15,10 @@ priv fn word(s: str, mut at: u64) -> str {
     let start = at
     while at < s.len() {
         let c = s.byte(at)
-        if !letter(c) && !digit(c) && c != 36 && c != 46 && c != 95 { break }
+        if !letter(c) && !digit(c) && c != 36 && c != 46 && c != 95 && c != 92 && c < 128 { break }
         at += 1
     }
-    uppercase(s[start..at]).replace("$$", "")
+    case_key(s[start..at]).replace("$$", "")
 }
 
 priv fn string_value(s: str) -> Value { Value { text: s.clone(), string: true } }
@@ -28,7 +28,7 @@ priv fn logical(test_value: bool) -> Value {
 }
 
 priv fn blank(v: Value) -> bool {
-    !v.string && !v.logical && !v.numeric && v.error.is_empty()
+    !v.entity && !v.string && !v.logical && !v.numeric && v.error.is_empty()
 }
 
 priv fn checked_number(v: f64) -> Value fails { Fault } {
@@ -36,9 +36,12 @@ priv fn checked_number(v: f64) -> Value fails { Fault } {
     number(v)
 }
 
-priv fn as_number(v: Value) -> f64 fails { Fault } {
+priv fn as_number(v: Value) -> f64 fails { Fault } { number_in(v,DateInput {})? }
+
+priv fn number_in(v: Value,rules: DateInput) -> f64 fails { Fault } {
     if !v.error.is_empty() { fail Fault { code: v.error.clone() } }
-    if v.string { return std.num.parse_f64(v.text.trim()) ?? { fail Fault { code: "#VALUE!" } } }
+    if v.entity { fail Fault { code: "#VALUE!" } }
+    if v.string { return text_number(v.text,rules)? }
     v.number
 }
 
@@ -49,20 +52,48 @@ priv fn as_integer(v: Value) -> i64 fails { Fault } {
 }
 
 priv fn truth(v: Value) -> bool fails { Fault } {
-    if v.string { return test_condition(v.text) ?? { fail Fault { code: "#VALUE!" } } }
+    if v.string {
+        let text = uppercase(v.text)
+        if text=="TRUE" { return true }
+        if text=="FALSE" { return false }
+        fail Fault { code: "#VALUE!" }
+    }
     as_number(v)? != 0.0
 }
 
+// Keep arithmetic at full precision. Compare neighboring binary results
+// at worksheet precision without a fixed epsilon around zero.
+priv fn same_number(a: f64,b: f64) -> bool {
+    if a==b { return true }
+    let size = std.f64.max(std.f64.abs(a),std.f64.abs(b))
+    if std.f64.abs(a-b)>size*1e-14 { return false }
+    let power = 14.0-std.f64.floor(std.f64.log10(size))
+    if power>308.0 { return std.f64.abs(a-b)<=size*1e-15 }
+    let factor = std.f64.pow(10.0,power)
+    std.f64.round(a*factor)==std.f64.round(b*factor)
+}
+
 priv fn compare(a: Value, b: Value) -> i64 {
+    if a.entity || b.entity {
+        if !a.entity { return -1 }
+        if !b.entity { return 1 }
+        let left = case_key(a.text)
+        let right = case_key(b.text)
+        if left==right { return 0 }
+        return if left<right { -1 } else { 1 }
+    }
+    // Worksheet order is number, text, logical. A truly empty cell
+    // can still compare equal to 0, an empty string, or FALSE.
+    if a.logical && !b.logical && !blank(b) { return 1 }
+    if b.logical && !a.logical && !blank(a) { return -1 }
     if a.string || b.string {
         if !a.string && !blank(a) { return -1 }
         if !b.string && !blank(b) { return 1 }
-        let left = uppercase(a.text)
-        let right = uppercase(b.text)
-        if left == right { return 0 }
-        return if left < right { -1 } else { 1 }
+        let order=compare_keys(comparison_key(a.text),comparison_key(b.text))
+        if order!=0 || (a.units.is_empty() && b.units.is_empty()) { return order }
+        return compare_keys(remap_units(a,comparison_key(a.text)),remap_units(b,comparison_key(b.text)))
     }
-    if a.number == b.number { return 0 }
+    if same_number(a.number,b.number) { return 0 }
     if a.number < b.number { -1 } else { 1 }
 }
 
@@ -95,6 +126,10 @@ priv fn arguments(s: str, mut at: u64) -> Vec<str> fails { Fault } {
     let start = at
     while at < s.len() {
         let c = s.byte(at)
+        if c == 91 && !quoted && !tab_quoted {
+            at = bracket_end(s,at)?
+            continue
+        }
         if c == 34 && !tab_quoted { quoted = !quoted }
         if c == 39 && !quoted { tab_quoted = !tab_quoted }
         if !quoted && !tab_quoted {
@@ -123,6 +158,7 @@ priv fn scalar(mut sheet: Sheet, s: str, depth: u64) -> Value fails { Fault } {
     let value = expr(mut sheet, s, mut at, 0, depth)?
     skip(s, mut at)
     if at != s.len() { fail Fault { code: "#PARSE!" } }
+    if value.matrix==0 && !value.error.is_empty() { fail Fault {code:value.error} }
     value
 }
 
@@ -139,46 +175,126 @@ priv fn read_cell(mut sheet: Sheet, id: u64, depth: u64) -> Value fails { Fault 
     watch(mut sheet, id, id)
     let value = evaluate(mut sheet, id, depth)
     value.matrix = 0
+    value.singleton = false
     if !value.error.is_empty() { fail Fault { code: value.error } }
     value
 }
 
 priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails { Fault } {
     if depth > 128 { fail Fault { code: "#DEPTH!" } }
-    if take(s, mut at, 45) { let v = atom(mut sheet,s,mut at,depth+1)?
+    if take(s,mut at,64) { return intersection(mut sheet,s,mut at,depth+1)? }
+    if take(s, mut at, 45) { let v = expr(mut sheet,s,mut at,9,depth+1)?
         return array_binary(mut sheet,number(-1.0),v,42,false,false,depth)? }
-    if take(s, mut at, 43) { let v = atom(mut sheet,s,mut at,depth+1)?
-        return array_binary(mut sheet,number(1.0),v,42,false,false,depth)? }
+    // A leading plus can prefix a text reference. Unlike adding zero,
+    // it preserves the referenced type, including text that looks numeric.
+    if take(s, mut at, 43) { return expr(mut sheet,s,mut at,9,depth+1)? }
     if take(s,mut at,35) {
-        for code in ["REF!", "N/A", "VALUE!", "DIV/0!", "NUM!", "NAME?", "NULL!", "SPILL!", "CALC!"] {
-            if s[at..].starts_with(code) { fail Fault { code: "#$code" } }
+        for code in ["REF!", "N/A", "VALUE!", "DIV/0!", "NUM!", "NAME?", "NULL!", "FIELD!", "SPILL!", "CALC!", "BLOCKED!", "CONNECT!", "UNKNOWN!", "GETTING_DATA", "BUSY!"] {
+            if s[at..].starts_with(code) {
+                at += code.len()
+                fail Fault { code: "#$code" }
+            }
         }
         fail Fault { code: "#PARSE!" }
     }
     if take(s,mut at,123) { return array_literal(mut sheet,s,mut at,depth)? }
     if take(s, mut at, 34) { return parse_string(s, mut at)? }
+    let end = intersect_end(s,at)
+    if end>at {
+        let area = one_address(mut sheet,s[at..end],depth+1)?
+        at = end
+        if area.size()==1 { return read_cell(mut sheet,area.key(0),depth)? }
+        return array_region(mut sheet,area,depth)?
+    }
+    // Recognize the trim operator before a dot can be parsed as an
+    // entity field or decimal point. A normal expression continues below.
+    if has_trim_mark(s) {
+        let last=ref_range_end(s,at) ?? at
+        if last>at {
+            let mode=trim_mark(s[at..last])
+            if mode>0 && (try trim_source_area(sheet,s[at..last],mode)) is .Ok(area) {
+                at=last
+                let part=trim_area(mut sheet,area,mode,depth+1)?
+                return array_region(mut sheet,part,depth)?
+            }
+        }
+    }
+    // Grouped, spilled or chained endpoints remain references until the
+    // colon has formed the range. Reading a grouped value loses its address.
+    if extended_reference(s,at) {
+        let last = ref_range_end(s,at)?
+        if last>at && computed_end(sheet,s[at..last]) {
+            let area = resolve_region(mut sheet,s[at..last],depth+1)?
+            at = last
+            return array_region(mut sheet,area,depth)?
+        }
+    }
     if take(s, mut at, 40) {
         let n = expr(mut sheet, s, mut at, 0, depth + 1)?
         if !take(s, mut at, 41) { fail Fault { code: "#PARSE!" } }
         return n
     }
     if at >= s.len() { fail Fault { code: "#PARSE!" } }
-    if letter(s.byte(at)) || s.byte(at) == 36 || s.byte(at) == 95 || s.byte(at) == 39 || s.byte(at) >= 128 {
+    if s.byte(at)==91 || letter(s.byte(at)) || s.byte(at) == 36 || s.byte(at) == 92 || s.byte(at) == 95 || s.byte(at) == 39 || s.byte(at) >= 128 {
         let begin = at
         let prefix = qualifier(s,mut at)?
-        let name = word(s, mut at)
+        let name = operand_name(sheet,s,mut at)
+        let next = at
+        skip(s,mut next)
+        if prefix.is_empty() && ((at<s.len() && s.byte(at)==91) || (is_table_name(sheet,name) && (next==s.len() || s.byte(next)!=40))) {
+            if at<s.len() && s.byte(at)==91 {
+                at = bracket_end(s,at)?
+                // [1]Data!A1 is a workbook reference, not the local
+                // table's column named "1". Leave a standalone [1]
+                // and a table selector followed by an operator intact.
+                if s.byte(begin)==91 && at<s.len() && s.contains("!") {
+                    let after=at
+                    if s.byte(at)==33 || !qualifier(s,mut after)?.is_empty() {
+                        fail Fault {code:"#REF!"}
+                    }
+                }
+            }
+            if case_key(s[begin..at]).ends_with("[#ENTITIES]") { return table_entities(mut sheet,name,depth)? }
+            let area = structured_region(sheet,s[begin..at])?
+            if area.size()==1 { return read_cell(mut sheet,area.key(0),depth)? }
+            return array_region(mut sheet,area,depth)?
+        }
         if take(s, mut at, 40) {
             let args = arguments(s, mut at)?
+            if !prefix.is_empty() {
+                let tab = name_tab(sheet,prefix)
+                if tab==MAX_TABS { fail Fault {code:"#REF!"} }
+                let d = defined_on(sheet,tab,name,false)
+                if d.formula.is_empty() { fail Fault {code:"#NAME?"} }
+                return defined_call(mut sheet,d,args,depth+1)?
+            }
+            if matches(REFERENCE_CALLS,name) && take(s,mut at,35) {
+                let start=reference_function(mut sheet,name,args,depth+1)?
+                if start.size()!=1 { fail Fault {code:"#REF!"} }
+                return spill_value(mut sheet,start.key(0),depth)?
+            }
+            if matches(REFERENCE_CALLS,name) && take(s,mut at,58) {
+                skip(s,mut at)
+                at = ref_piece_end(s,at)?
+                let range = resolve_region(mut sheet,s[begin..at].trim(),depth+1)?
+                return array_region(mut sheet,range,depth)?
+            }
             if name == "LAMBDA" && take(s,mut at,40) {
                 let inputs = arguments(s,mut at)?
                 return inline_lambda(mut sheet,args,inputs,depth+1)?
             }
+            if sheet.implicit { return legacy_call(mut sheet,name,args,depth+1)? }
             return call_function(mut sheet, name, args, depth + 1)?
         }
         if take(s,mut at,58) {
             skip(s,mut at)
-            let last = word(s,mut at)
-            if matches(" INDEX OFFSET INDIRECT ",last) && take(s,mut at,40) {
+            if at<s.len() && s.byte(at)==40 {
+                at = ref_piece_end(s,at)?
+                let area = resolve_region(mut sheet,s[begin..at].trim(),depth+1)?
+                return array_region(mut sheet,area,depth)?
+            }
+            let last = operand_name(sheet,s,mut at)
+            if matches(REFERENCE_CALLS,last) && take(s,mut at,40) {
                 let _ = arguments(s,mut at)?
                 let range = resolve_region(mut sheet,s[begin..at].trim(),depth+1)?
                 return array_region(mut sheet,range,depth)?
@@ -191,6 +307,13 @@ priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails {
             return spill_value(mut sheet,id,depth)?
         }
         if !prefix.is_empty() {
+            if !(try address(name)).is_ok() {
+                let tab = name_tab(sheet,prefix)
+                if tab==MAX_TABS { fail Fault {code:"#REF!"} }
+                let d = defined_on(sheet,tab,name,false)
+                if d.formula.is_empty() { fail Fault {code:"#NAME?"} }
+                return defined_value(mut sheet,d,depth)?
+            }
             let selected = tab_region(sheet,s[begin..at].trim())?
             return read_cell(mut sheet,selected.key(0),depth)?
         }
@@ -202,18 +325,36 @@ priv fn atom(mut sheet: Sheet, s: str, mut at: u64, depth: u64) -> Value fails {
             if local.source.area.size() > 1 { return materialize(mut sheet,local.source,depth)? }
             return fetch(mut sheet,local.source,0,depth)?
         }
-        let body = named(sheet,name)
-        if !body.is_empty() { return scalar(mut sheet,body,depth+1)? }
+        if !sheet.names.is_empty() {
+            let d = definition_of(sheet,name)
+            if !d.formula.is_empty() { return defined_value(mut sheet,d,depth)? }
+        }
         if !name.is_empty() && !digit(name.byte(name.len()-1)) { fail Fault { code: "#NAME?" } }
         let id = current_tab(sheet)*TAB_SIZE + address(name)?
         return read_cell(mut sheet,id,depth)?
+    }
+    // Unqualified row references start with a digit. Leave decimal
+    // literals and scientific notation on the regular numeric path.
+    let stop = at
+    while stop<s.len() && digit(s.byte(stop)) { stop += 1 }
+    if stop>at && take(s,mut stop,58) {
+        let begin = at
+        skip(s,mut stop)
+        if stop<s.len() && s.byte(stop)==36 { stop += 1 }
+        if stop>=s.len() || !digit(s.byte(stop)) { fail Fault {code:"#REF!"} }
+        while stop<s.len() && digit(s.byte(stop)) { stop += 1 }
+        at = stop
+        return array_region(mut sheet,tab_region(sheet,s[begin..at])?,depth)?
     }
     checked_number(number_literal(s,mut at)?)?
 }
 
 priv fn number_literal(s: str, mut at: u64) -> f64 fails { Fault } {
     let start = at
-    while at < s.len() && (digit(s.byte(at)) || s.byte(at) == 46) { at += 1 }
+    while at < s.len() && (digit(s.byte(at)) || s.byte(at) == 46) {
+        if s.byte(at)==46 && at+1<s.len() && letter(s.byte(at+1)) { break }
+        at += 1
+    }
     if at == start { fail Fault { code: "#PARSE!" } }
     if at < s.len() && upper(s.byte(at)) == 69 {
         at += 1
@@ -224,27 +365,50 @@ priv fn number_literal(s: str, mut at: u64) -> f64 fails { Fault } {
     n
 }
 
-priv fn binary(lhs: Value, rhs: Value, op: u8, equal: bool, different: bool) -> Value fails { Fault } {
+priv fn binary(lhs: Value, rhs: Value, op: u8, equal: bool, different: bool, rules: DateInput) -> Value fails { Fault } {
     if !lhs.error.is_empty() { return lhs.clone() }
-    if !rhs.error.is_empty() { return rhs.clone() }
+    if !rhs.error.is_empty() {
+        // Arithmetic first coerces the left operand. For example a text
+        // cell plus 1/0 fails at the text, while text & (1/0) fails at 1/0.
+        if op!=38 && op!=60 && op!=61 && op!=62 { let _=number_in(lhs,rules)? }
+        return rhs.clone()
+    }
+    if lhs.entity || rhs.entity { fail Fault { code: "#VALUE!" } }
     if op == 60 || op == 61 || op == 62 {
         let c = compare(lhs, rhs)
         let yes = if different { c != 0 } else if op == 60 { c < 0 || (equal && c == 0) } else if op == 62 { c > 0 || (equal && c == 0) } else { c == 0 }
         return logical(yes)
     }
     if op == 38 {
-        let result = display(lhs)
-        result.push(display(rhs))
+        if !lhs.units.is_empty() || !rhs.units.is_empty() {
+            let parts=value_units(lhs)
+            parts.push(value_units(rhs))
+            return limited_units(parts)?
+        }
+        let result = formula_string(lhs)
+        result.push(formula_string(rhs))
         if result.len() > 1048576 { fail Fault { code: "#SIZE!" } }
         return string_value(result)
     }
-    let a = as_number(lhs)?
-    let b = as_number(rhs)?
+    let a = number_in(lhs,rules)?
+    let b = number_in(rhs,rules)?
     checked_number(arithmetic(a,b,op)?)?
 }
 
 priv fn arithmetic(a: f64, b: f64, op: u8) -> f64 fails { Fault } {
-    if op == 94 { return std.f64.pow(a,b) }
+    if op == 94 {
+        if a==0.0 && b<=0.0 { fail Fault {code:if b==0.0 { "#NUM!" } else { "#DIV/0!" }} }
+        // Excel allows the real odd root when the exponent is exactly
+        // the reciprocal of an odd integer, including negative roots.
+        if a<0.0 && b!=std.f64.trunc(b) {
+            let root = std.f64.round(1.0/b)
+            if std.f64.abs(root)<=9007199254740991.0 && root.to_i64()%2!=0 && b==1.0/root {
+                return -std.f64.pow(-a,b)
+            }
+            fail Fault {code:"#NUM!"}
+        }
+        return std.f64.pow(a,b)
+    }
     if op == 43 { return a+b }
     if op == 45 { return a-b }
     if op == 42 { return a*b }
@@ -256,25 +420,69 @@ priv fn precedence(op: u8) -> u64 {
     if op == 60 || op == 61 || op == 62 { 1 } else if op == 38 { 2 } else if op == 43 || op == 45 { 3 } else if op == 42 || op == 47 { 4 } else if op == 94 { 5 } else { 0 }
 }
 
+// A completed scalar operand may be an Excel error. Keep it in the
+// expression until both shapes are known, so e.g. NA()+A1:A3 yields
+// three errors. Structural faults still abort evaluation immediately.
+priv fn expression_error(code: str) -> Value fails { Fault } {
+    if !matches(" #N/A #VALUE! #NUM! #DIV/0! #NAME? #REF! #NULL! #CALC! #SPILL! #FIELD! #BLOCKED! #CONNECT! #UNKNOWN! #GETTING_DATA #BUSY! ",code) {
+        fail Fault {code:code.clone()}
+    }
+    Value {error:code.clone()}
+}
+
 priv fn expr(mut sheet: Sheet, s: str, mut at: u64, floor: u64, depth: u64) -> Value fails { Fault } {
-    let lhs = atom(mut sheet, s, mut at, depth)?
+    let start = at
+    let audit = recording_steps(sheet)
+    let lhs = try {
+        if audit { audited_atom(mut sheet,s,mut at,depth)? } else { atom(mut sheet,s,mut at,depth)? }
+    } catch { Fault {code} => {
+        if at==start { fail Fault {code} }
+        // An unterminated reference can fail partway through the atom.
+        // Only a complete operand may be used in the surrounding expression.
+        skip(s,mut at)
+        if at<s.len() {
+            let next = s.byte(at)
+            if precedence(next)==0 && next!=37 && next!=41 && next!=44 && next!=46 && next!=59 && next!=125 {
+                fail Fault {code}
+            }
+        }
+        expression_error(code)?
+    } }
     while true {
         skip(s, mut at)
         if at >= s.len() { break }
         let op = s.byte(at)
-        if op == 37 {
-            lhs = array_binary(mut sheet,lhs,number(100.0),47,false,false,depth)?
+        if op==46 {
             at += 1
+            lhs = try { dot_expression(mut sheet,lhs,s,mut at,depth+1)? }
+                catch { Fault {code} => expression_error(code)? }
+            if audit { record_step(mut sheet,s[start..at].trim(),depth,lhs,false) }
+            continue
+        }
+        if op == 37 {
+            if audit && sheet.audit.detail { audit_operator(mut sheet,s[start..at],"%",depth) }
+            lhs = try { array_binary(mut sheet,lhs,number(100.0),47,false,false,depth)? }
+                catch { Fault {code} => expression_error(code)? }
+            at += 1
+            if audit { record_step(mut sheet,s[start..at].trim(),depth,lhs,false) }
             continue
         }
         let rank = precedence(op)
         if rank <= floor { break }
+        let split = at
         at += 1
         let equal = (op == 60 || op == 62) && at < s.len() && s.byte(at) == 61
         let different = op == 60 && at < s.len() && s.byte(at) == 62
         if equal || different { at += 1 }
         let rhs = expr(mut sheet, s, mut at, rank, depth + 1)?
-        lhs = array_binary(mut sheet,lhs,rhs,op,equal,different,depth)?
+        if audit && sheet.audit.detail {
+            let n: u64 = if equal || different { 2 } else { 1 }
+            audit_operator(mut sheet,s[start..split],s[split..split+n],depth)
+        }
+        lhs = try {
+            if audit { audited_binary(mut sheet,s[start..at].trim(),lhs,rhs,op,equal,different,depth)? }
+            else { array_binary(mut sheet,lhs,rhs,op,equal,different,depth)? }
+        } catch { Fault {code} => expression_error(code)? }
     }
     lhs
 }

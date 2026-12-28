@@ -1,0 +1,221 @@
+namespace khartoum
+
+// Workbook-scoped formula conventions. A separate calendar language handles
+// month/day names, and an explicit mask in TEXT still controls its own output.
+priv const REGIONS: str = " en-US en-GB es-MX es-ES de-DE fr-FR it-IT pt-BR ko-KR ja-JP zh-CN zh-TW "
+
+priv fn dbcs_region(formula_locale: str) -> bool { matches(" ja-JP ko-KR zh-CN zh-TW ",formula_locale) }
+
+// A formula that consumes the result of DOLLAR or FIXED must respect
+// the same separators and symbol. Keep DateInput cheap to copy per item.
+@derive(Copy)
+priv enum AmountFormat { Dollar, Pound, Won, Yen, Taiwan, Real, Euro, French }
+
+priv fn amount_format(locale: str) -> AmountFormat {
+    if locale=="en-GB" { return .Pound }
+    if locale=="ko-KR" { return .Won }
+    if locale=="ja-JP" || locale=="zh-CN" { return .Yen }
+    if locale=="zh-TW" { return .Taiwan }
+    if locale=="pt-BR" { return .Real }
+    if locale=="fr-FR" { return .French }
+    if locale=="it-IT" || locale=="es-ES" || locale=="de-DE" { return .Euro }
+    .Dollar
+}
+
+priv fn decimal_comma(style: AmountFormat) -> bool {
+    style is .Euro || style is .Real || style is .French
+}
+
+priv fn amount_symbol(style: AmountFormat) -> str {
+    if style is .Pound { return "£" }
+    if style is .Won { return "₩" }
+    if style is .Yen { return "¥" }
+    if style is .Taiwan { return "NT$$" }
+    if style is .Real { return "R$$" }
+    if style is .French || style is .Euro { return "€" }
+    "$$"
+}
+
+priv fn regional_number(text: str,style: AmountFormat) -> f64 fails { Fault } {
+    let comma = decimal_comma(style)
+    if !comma || (!text.contains(".") && !text.contains(",")) {
+        if (try std.num.parse_f64(text)) is .Ok(n) {
+            if !std.f64.is_finite(n) { fail Fault {code:"#VALUE!"} }
+            return n
+        }
+    }
+    let p = TextLayout {}
+    if comma {
+        p.decimal = ","
+        p.grouping = if style is .French { " " } else { "." }
+    }
+    let currency = if style is .Dollar && text.contains("€") { "€" } else { amount_symbol(style) }
+    let item = text_amount_currency(text,p,currency)?
+    item.value.number
+}
+
+priv fn regional_amount(body: str,formula_locale: str,dollars: bool,negative: bool) -> str {
+    let text = body.clone()
+    let style = amount_format(formula_locale)
+    if decimal_comma(style) {
+        let group = if style is .French { " " } else { "." }
+        text = text.replace(",","_").replace(".",",").replace("_",group)
+    }
+    if !dollars { return text }
+    let sign = if negative { "-" } else { "" }
+    let symbol = amount_symbol(style)
+    if style is .Real || formula_locale=="it-IT" { return "$sign$symbol $text" }
+    if style is .Euro || style is .French { return "$sign$text $symbol" }
+    if formula_locale=="en-US" && negative { return "($symbol$text)" }
+    "$sign$symbol$text"
+}
+
+priv fn total_name(formula_locale: str,grand: bool) -> str {
+    if formula_locale=="ko-KR" { return if grand { "총합계" } else { "합계" } }
+    if formula_locale=="ja-JP" { return if grand { "総計" } else { "合計" } }
+    if formula_locale=="zh-CN" { return if grand { "总计" } else { "合计" } }
+    if formula_locale=="zh-TW" { return if grand { "總計" } else { "合計" } }
+    if formula_locale=="de-DE" { return if grand { "Gesamtergebnis" } else { "Gesamt" } }
+    if formula_locale=="it-IT" { return if grand { "Totale complessivo" } else { "Totale" } }
+    if !grand { return "Total" }
+    if formula_locale.starts_with("es-") { return "Total general" }
+    if formula_locale=="fr-FR" { return "Total général" }
+    if formula_locale=="pt-BR" { return "Total Geral" }
+    "Grand Total"
+}
+
+// Legacy B functions count display bytes, not UTF-8 storage bytes. ASCII
+// and half-width katakana occupy one cell, East Asian text occupies two.
+priv fn legacy_width(c: u32) -> u64 {
+    if c<128 || (c>=65377 && c<=65439) { 1 } else { 2 }
+}
+
+priv fn legacy_length(text: str) -> u64 {
+    let total: u64 = 0
+    let at: u64 = 0
+    while at<text.len() {
+        let ch = std.text.decode_char(text,at)
+        total += legacy_width(ch.c)
+        at += ch.len
+    }
+    total
+}
+
+priv fn legacy_slice(text: str,start: u64,end: u64) -> str {
+    if end<=start { return "" }
+    let total: u64 = 0
+    let at: u64 = 0
+    let out = ""
+    while at<text.len() && total<end {
+        let ch = std.text.decode_char(text,at)
+        let next = total+legacy_width(ch.c)
+        if next>start {
+            if total<start || next>end { out.push(" ") }
+            else { out.push(text[at..at+ch.len]) }
+        }
+        total = next
+        at += ch.len
+    }
+    out
+}
+
+priv fn byte_item(op: str,values: Vec<Value>,rules: DateInput) -> Value fails { Fault } {
+    if op=="FINDB" || op=="SEARCHB" {
+        let from = optional_int(values,2,1,rules)?
+        let input = display(values[1])
+        if from<1 { fail Fault {code:"#VALUE!"} }
+        let steps = from.to_u64()-1
+        let chars: u64 = 0
+        let pos: u64 = 0
+        let i: u64 = 0
+        while i<input.len() && pos<steps {
+            let ch = std.text.decode_char(input,i)
+            pos += legacy_width(ch.c)
+            chars += 1
+            i += ch.len
+        }
+        if pos<steps { fail Fault {code:"#VALUE!"} }
+        let seek: Vec<Value> = [values[0].clone(),values[1].clone(),number((chars+1).to_f64())]
+        let found = text_search(if op=="FINDB" { "FIND" } else { "SEARCH" },seek,rules,false)?
+        let prefix = after_chars(input,0,found.number.to_u64()-1)
+        return number((legacy_length(input[..prefix])+1).to_f64())
+    }
+    let text = display(values[0])
+    let size = legacy_length(text)
+    if op=="LENB" { return number(size.to_f64()) }
+    let n = optional_int(values,1,1,rules)?
+    if n<0 { fail Fault {code:"#VALUE!"} }
+    let bytes = n.to_u64()
+    if op=="LEFTB" { return limited_text(legacy_slice(text,0,bytes))? }
+    if op=="RIGHTB" { return limited_text(legacy_slice(text,size-std.num.min(bytes,size),size))? }
+    let length = optional_int(values,2,0,rules)?
+    if n==0 || length<0 { fail Fault {code:"#VALUE!"} }
+    let start = bytes-1
+    let end = start+length.to_u64()
+    if op=="MIDB" { return limited_text(legacy_slice(text,start,end))? }
+    let result = legacy_slice(text,0,start)
+    result.push(display(values[3]))
+    result.push(legacy_slice(text,end,size))
+    limited_text(result)?
+}
+
+test "B functions use regional offsets without cutting UTF-8 sequences" {
+    let s = Sheet.new()
+    assert s.eval("=LENB(\"abc 한글\")")=="6"
+    s.formula_locale = "ko-KR"
+    assert s.eval("=LENB(\"abc 한글\")")=="8"
+    assert s.eval("=LEFTB(\"a한글\",3)")=="a한"
+    assert s.eval("=MIDB(\"a한글\",2,2)")=="한"
+    assert s.eval("=MIDB(\"a한글\",3,3)")==" 글"
+    assert s.eval("=RIGHTB(\"a한글\",3)")==" 글"
+    assert s.eval("=FINDB(\"글\",\"a한글\")")=="4"
+    assert s.eval("=SEARCHB(\"FOO\",\"한글foo\",3)")=="5"
+    assert s.eval("=REPLACEB(\"a한글\",2,2,\"b\")")=="ab글"
+    assert s.eval("=SUM(LENB({\"a\",\"한글\"}))")=="5"
+    assert s.eval("=LEN(\"한글\")")=="2"
+    assert s.eval("=MIDB(\"한글\",0,3)")=="#VALUE!"
+    s.formula_locale = "ja-JP"
+    assert s.eval("=LENB(\"カタｶﾅ\")")=="6"
+}
+
+test "currency and summary captions are independent from calendar language" {
+    let s = Sheet.new()
+    assert s.eval("=DOLLAR(-1234.56)")=="($$1,234.56)"
+    s.formula_locale = "ko-KR"
+    assert s.eval("=DOLLAR(1234.56)")=="₩1,234.56"
+    assert s.eval("=INDEX(GROUPBY({1;1;2},{9;3;7},SUM),3,1)")=="합계"
+    assert s.eval("=TEXT(DATE(2026,1,7),\"dddd\")")=="Wednesday"
+    assert s.eval("=TEXT(DATE(2026,1,7),\"[$$-412]mmmm dddd\")")=="1월 수요일"
+    s.calendar_language = "ja"
+    assert s.eval("=TEXT(DATE(2026,1,7),\"mmm ddd\")")=="1月 水"
+    assert s.eval("=TEXT(DATE(2026,1,7),\"[$$-zh-CN]dddd\")")=="星期三"
+    s.formula_locale = "de-DE"
+    assert s.eval("=FIXED(3210.5,2)")=="3.210,50"
+    assert s.eval("=DOLLAR(-3210.5,1)")=="-3.210,5 €"
+    let r = calculate_book("T\tData\nLR\tko-KR\n0\t=LENB(\"가\")\n1\t=DOLLAR(9,0)",0.0)?
+    assert r.contains("0\t1\t1\t1\t2\n")
+    assert r.contains("1\t2\t1\t1\t₩9\n")
+}
+
+test "regional amount text round trips through VALUE and arithmetic" {
+    let s = Sheet.new()
+    for locale in REGIONS.trim().split(" ") {
+        s.formula_locale = locale.clone()
+        assert s.eval("=VALUE(DOLLAR(-1234.5))")=="-1234.5"
+        assert s.eval("=VALUE(DOLLAR(1234.5))")=="1234.5"
+        assert s.eval("=DOLLAR(DOLLAR(1234.5))=DOLLAR(1234.5)")=="TRUE"
+        assert s.eval("=VALUE(1234.5)")=="1234.5"
+        assert s.eval("=1+FIXED(1234.5,2)")=="1235.5"
+    }
+    s.formula_locale = "en-GB"
+    assert s.eval("=VALUE(\"$$1,234\")")=="#VALUE!"
+    assert s.eval("=VALUE(\"£1,234\")")=="1234"
+    assert s.eval("=VALUE(\"1,23,4\")")=="#VALUE!"
+    s.formula_locale = "de-DE"
+    assert s.eval("=VALUE(\"1.234\")")=="1234"
+    assert s.eval("=VALUE(\"10,5%\")")=="0.105"
+    assert s.eval("=VALUE(\"1.234,00 €\")")=="1234"
+    s.formula_locale = "fr-FR"
+    assert s.eval("=VALUE(\"1 234,5 €\")")=="1234.5"
+    assert s.eval("=VALUE(\"1 234,5 €\")")=="1234.5"
+}

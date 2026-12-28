@@ -1,0 +1,180 @@
+namespace khartoum
+
+priv fn data_project(frame: DataFrame,fields: Vec<u64>) -> DataFrame fails { Fault } {
+    let n = frame_rows(frame)
+    frame_budget(fields.len(),n)?
+    let out = DataFrame {}
+    for j in fields { out.columns.push(frame.columns[j].clone()) }
+    for i in 0..n {
+        for j in fields { out.cells.push(frame.cells[i*frame.columns.len()+j].clone()) }
+    }
+    out
+}
+
+priv fn data_promote(frame: DataFrame,op: str) -> DataFrame fails { Fault } {
+    let w = frame.columns.len()
+    let n = frame_rows(frame)
+    let out = DataFrame {}
+    if op=="promote" {
+        if n==0 { fail Fault { code: "There is no first row to use as headers." } }
+        let used: Set<str> = Set.new()
+        for j in 0..w {
+            let text = data_text(frame.cells[j])
+            let base = if text.trim().is_empty() { "Column${j+1}" } else { text.clone() }
+            let label = base.clone()
+            let suffix: u64 = 0
+            while used.contains(case_key(label.trim())) {
+                suffix += 1
+                label = "${base}_$suffix"
+            }
+            let _ = used.insert(case_key(label.trim()))
+            out.columns.push(move label)
+        }
+        for i in w..frame.cells.len() { out.cells.push(frame.cells[i].clone()) }
+    } else if op=="transpose" {
+        frame_budget(n,w)?
+        for i in 1..=n { out.columns.push("Column$i") }
+        for j in 0..w {
+            for i in 0..n { out.cells.push(frame.cells[i*w+j].clone()) }
+        }
+    } else {
+        frame_budget(w,n+1)?
+        for i in 0..w {
+            out.columns.push("Column${i+1}")
+            out.cells.push("s${frame.columns[i]}")
+        }
+        for v in frame.cells { out.cells.push(v.clone()) }
+    }
+    out
+}
+
+priv fn data_choice(frame: DataFrame,start: u64,value: str) -> str fails { Fault } {
+    if value.starts_with("c") { return frame.cells[start+data_column(frame,value[1..])?].clone() }
+    value.clone()
+}
+
+priv fn data_extend(frame: DataFrame,fields: Vec<u64>,step: DataStep) -> DataFrame fails { Fault } {
+    let op = step.op.clone()
+    let scalar = op=="constant"
+    data_args(step,if op=="index" || scalar { 0 } else { 1 },if op=="if" { 3 } else if op=="combine" || scalar { 1 } else { 0 },1)?
+    if scalar && (step.labels.len()!=1 || step.args.len()!=1 || !fields.is_empty()) {
+        fail Fault { code:"Choose one fixed value and one new column." }
+    }
+    if op=="index" && (step.count>1000000000000 || step.count< -1000000000000 || step.delta>1000000000 || step.delta< -1000000000) {
+        fail Fault { code: "Reduce the index start or increment." }
+    }
+    let w = frame.columns.len()
+    let n = frame_rows(frame)
+    let out = DataFrame {}
+    let keep: Vec<u64> = []
+    if op=="combine" { keep = data_complement(frame,fields) }
+    else { for j in 0..w { keep.push(j) } }
+    frame_budget(keep.len()+1,n)?
+    for j in keep { out.columns.push(frame.columns[j].clone()) }
+    out.columns.push(step.labels[0].clone())
+    let size: u64 = 0
+    for i in 0..n {
+        for j in keep { out.cells.push(frame.cells[i*w+j].clone()) }
+        let v = ""
+        if op=="index" { v = "n${step.count+i.to_i64()*step.delta}" }
+        else if scalar { v = step.args[0].clone() }
+        else if op=="if" {
+            let k: u64 = if data_match(frame.cells[i*w+fields[0]],step)? { 1 } else { 2 }
+            v = data_choice(frame,i*w,step.args[k])?
+        } else {
+            let parts: Vec<str> = []
+            for j in fields {
+                let cell = frame.cells[i*w+j].clone()
+                if !cell.is_empty() { parts.push(data_text(cell)) }
+            }
+            v = "s${std.text.join(parts,step.args[0])}"
+        }
+        data_cost(mut size,v)?
+        out.cells.push(move v)
+    }
+    out
+}
+
+priv fn data_columns(frame: DataFrame,fields: Vec<u64>,step: DataStep) -> DataFrame fails { Fault } {
+    let op = step.op.clone()
+    if op=="keep" { return data_project(frame,fields)? }
+    if op=="drop" { return data_project(frame,data_complement(frame,fields))? }
+    if op=="reorder" {
+        let ordered = fields.clone()
+        for j in data_complement(frame,fields) { ordered.push(j) }
+        return data_project(frame,ordered)?
+    }
+    if op=="rename" {
+        data_args(step,1,0,fields.len())?
+        let next = frame.clone()
+        for j in 0..fields.len() { next.columns[fields[j]] = step.labels[j].clone() }
+        return next
+    }
+    if matches(" promote demote transpose ",op) { return data_promote(frame,op)? }
+    if op=="split" {
+        data_args(step,1,1,0)?
+        return data_split(frame,fields[0],step)?
+    }
+    if matches(" index if combine constant ",op) { return data_extend(frame,fields,step)? }
+    fail Fault { code: "Unknown transformation · $op" }
+}
+
+// Explicit custom columns run in a temporary sheet. It contains only this
+// frame under the table name Data. No external sources, workbook names,
+// macros or permission to fetch anything are inherited from the host.
+priv fn data_formula(frame: DataFrame,required: Vec<u64>,step: DataStep,now: f64,day_first: bool) -> DataFrame fails { Fault } {
+    data_args(step,0,1,1)?
+    let expression = step.args[0].trim()
+    if expression.is_empty() || expression.len()>8192 { fail Fault { code: "Enter a formula up to 8,192 characters." } }
+    let w = frame.columns.len()
+    let n = frame_rows(frame)
+    let update = step.mode=="update"
+    let column = if update { data_column(frame,step.labels[0])? } else { w }
+    frame_budget(if update { w } else { w+1 },n)?
+    let out = DataFrame { columns: frame.columns.clone() }
+    if !update { out.columns.push(step.labels[0].clone()) }
+    let s = Sheet.new()
+    s.trial = true
+    s.now = now
+    s.day_first = day_first
+    s.tabs.push("DATA")
+    s.tab_rows.push(n+1)
+    s.tab_cols.push(w)
+    insert_table(mut s,"Data",Region {left:0,top:0,right:w-1,bottom:n},true,false,frame.columns)?
+    for j in 0..w { s.cache.insert(j,string_value(frame.columns[j])) }
+    for i in 0..n {
+        for j in 0..w { s.cache.insert((i+1)*16384+j,data_value(frame.cells[i*w+j])) }
+    }
+    let size: u64 = 0
+    for i in 0..n {
+        for j in 0..w { out.cells.push(frame.cells[i*w+j].clone()) }
+        // Excel coerces blank operands to zero. M arithmetic propagates
+        // null. Only steps that declare required inputs use this rule.
+        let missing = false
+        for j in required {
+            if frame.cells[i*w+j].is_empty() { missing = true }
+        }
+        if missing {
+            if update { out.cells[i*w+column] = "" }
+            else { out.cells.push("") }
+            continue
+        }
+        s.active = (i+1)*16384
+        let arrays = s.arrays.len()
+        defer { release_matrices(mut s,arrays) }
+        let v = calculate(mut s,expression,if expression.starts_with("=") { 1 } else { 0 },0)
+        if v.error=="#PARSE!" || v.error=="#NAME?" || v.error=="#REF!" || v.error=="#BLOCKED!" {
+            fail Fault { code: "${v.error} · Check the custom column formula." }
+        }
+        if v.matrix>0 { fail Fault { code: "Return one value per row." } }
+        if s.trial_reads>4000000 { fail Fault { code: "Reduce the custom column calculation." } }
+        let raw = data_raw(v)
+        if step.mode=="date" || step.mode=="time" {
+            raw = data_cast(raw,step.mode,DateInput { day_first, now })
+        }
+        data_cost(mut size,raw)?
+        if update { out.cells[i*w+column] = move raw }
+        else { out.cells.push(move raw) }
+    }
+    out
+}

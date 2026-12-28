@@ -1,0 +1,330 @@
+namespace khartoum
+
+// Maximize cost.x with matrix.x <= rhs. Rows never include integrality
+// conditions. They enter the model as bounds at individual search nodes.
+priv struct LinearModel {
+    cost: Vec<f64> = [],
+    matrix: Vec<f64> = [],
+    rhs: Vec<f64> = [],
+    domains: Vec<u64> = [],
+    nonnegative: bool = true,
+}
+
+priv struct LinearPoint {
+    feasible: bool = false,
+    value: f64 = 0.0,
+    x: Vec<f64> = [],
+    prices: Vec<f64> = [],
+    reduced: Vec<f64> = [],
+}
+
+priv struct LinearWork { nodes: u64 = 0, pivots: u64 = 0, updates: u64 = 0 }
+priv struct LinearBounds { lower: Vec<f64>, upper: Vec<f64> }
+
+// The dictionary stores only the nonbasic columns. Row i represents
+// basic[i] = rhs[i] - sum(d[i,j]*nonbasic[j]). One auxiliary variable
+// permits a feasible initial basis even when some limits are negative.
+// The last two rows track the objective and the phase I penalty.
+priv struct Dictionary {
+    rows: u64,
+    cols: u64,
+    basic: Vec<u64> = [],
+    nonbasic: Vec<u64> = [],
+    d: Vec<f64>,
+    factors: Vec<f64> = [],
+    units: Vec<f64> = [],
+    scale: f64 = 1.0,
+}
+
+priv fn linear_limit() -> Fault {
+    Fault { code: "Solver reached its calculation limit. Tighten the bounds or reduce the number of variables." }
+}
+
+priv fn unstable_model() -> Fault {
+    Fault { code: "Solver lost numerical precision. Try using similar units for the values in the model." }
+}
+
+// Rows linking on/off decisions to unit flows often combine 1 and a
+// capacity of 100,000 or more. Equilibrate columns before scaling rows.
+// Keep branch bounds, reduced costs and reported points in worksheet units.
+priv fn linear_units(lp: LinearModel) -> Vec<f64> {
+    let n = lp.cost.len()
+    let units = zeros(n)
+    for j in 0..n { units[j] = 1.0 }
+    for i in 0..lp.rhs.len() {
+        let low: f64 = 1e300
+        for j in 0..n {
+            let a = std.f64.abs(lp.matrix[i*n+j])
+            if a>0.0 { low = std.f64.min(low,a) }
+        }
+        for j in 0..n {
+            let ratio = std.f64.abs(lp.matrix[i*n+j])/low
+            if ratio>32.0 { units[j] = std.f64.max(units[j],std.f64.min(1e8,ratio)) }
+        }
+    }
+    units
+}
+
+priv fn build_dictionary(lp: LinearModel,limits: LinearBounds) -> Dictionary {
+    let n = lp.cost.len()
+    let vars = if lp.nonnegative { n } else { 2*n }
+    let m = lp.rhs.len()
+    for j in 0..n {
+        if limits.upper[j]<1e300 { m += 1 }
+        if limits.lower[j]>-1e300 && (!lp.nonnegative || limits.lower[j]>0.0) { m += 1 }
+    }
+    let w = vars+2
+    let t = Dictionary { rows: m,cols: vars,d: zeros((m+2)*w),units: linear_units(lp) }
+    for i in 0..lp.rhs.len() {
+        let scale = 0.0
+        for j in 0..n { scale = std.f64.max(scale,std.f64.abs(lp.matrix[i*n+j])/t.units[j]) }
+        if scale==0.0 { scale = 1.0 }
+        t.factors.push(scale)
+        for j in 0..n {
+            let v = lp.matrix[i*n+j]/t.units[j]/scale
+            t.d[i*w+j] = v
+            if !lp.nonnegative { t.d[i*w+j+n] = -v }
+        }
+        t.d[i*w+vars+1] = lp.rhs[i]/scale
+    }
+    let row = lp.rhs.len()
+    for j in 0..n {
+        for side in [1.0f64,-1.0] {
+            let bound = if side>0.0 { limits.upper[j] } else { -limits.lower[j] }
+            if bound>=1e300 || (side<0.0 && lp.nonnegative && bound>=0.0) { continue }
+            t.d[row*w+j] = side
+            if !lp.nonnegative { t.d[row*w+j+n] = -side }
+            t.d[row*w+vars+1] = bound*t.units[j]
+            row += 1
+        }
+    }
+    for i in 0..m {
+        t.basic.push(vars+i)
+        t.d[i*w+vars] = -1.0
+    }
+    let largest = 0.0
+    for j in 0..n { largest = std.f64.max(largest,std.f64.abs(lp.cost[j])/t.units[j]) }
+    if largest>0.0 { t.scale = largest }
+    for j in 0..vars {
+        t.nonbasic.push(j)
+        t.d[m*w+j] = (if j<n { -lp.cost[j] } else { lp.cost[j-n] })/t.units[j%n]/t.scale
+    }
+    t.nonbasic.push(BAND_BASE)
+    t.d[(m+1)*w+vars] = 1.0
+    t
+}
+
+priv fn linear_step(mut t: Dictionary,r: u64,c: u64,mut work: LinearWork) fails { Fault } {
+    let w = t.cols+2
+    let base = r*w
+    let inv = 1.0/t.d[base+c]
+    if !std.f64.is_finite(inv) { fail unstable_model() }
+    work.pivots += 1
+    work.updates += t.d.len()
+    if work.pivots>50000 || work.updates>90000000 { fail linear_limit() }
+    for j in 0..w { t.d[base+j] *= inv }
+    t.d[base+c] = inv
+    for i in 0..t.rows+2 {
+        let start = i*w
+        let old = t.d[start+c]
+        if i==r || old==0.0 { continue }
+        for j in 0..w { t.d[start+j] -= old*t.d[base+j] }
+        t.d[start+c] = -old*inv
+        if !std.f64.is_finite(t.d[start+w-1]) { fail unstable_model() }
+    }
+    let leaving = t.basic[r]
+    t.basic[r] = t.nonbasic[c]
+    t.nonbasic[c] = leaving
+}
+
+// Bland's rule breaks ties by variable identity. Switching to it after
+// repeated degenerate steps avoids cycling on redundant constraints.
+priv fn linear_phase(mut t: Dictionary,phase_one: bool,mut work: LinearWork) -> bool fails { Fault } {
+    let w = t.cols+2
+    let objective = (if phase_one { t.rows+1 } else { t.rows })*w
+    let stalled: u64 = 0
+    while true {
+        let c = w
+        for j in 0..w-1 {
+            if t.nonbasic[j]==BAND_BASE { continue }
+            let v = t.d[objective+j]
+            if !std.f64.is_finite(v) { fail unstable_model() }
+            if v>=-1e-11 { continue }
+            if c==w || (stalled<8 && v<t.d[objective+c]-1e-12) ||
+                ((stalled>=8 || std.f64.abs(v-t.d[objective+c])<=1e-12) && t.nonbasic[j]<t.nonbasic[c]) { c = j }
+        }
+        if c==w { return true }
+        let r = t.rows
+        let best: f64 = 1e300
+        for i in 0..t.rows {
+            let weight = t.d[i*w+c]
+            if weight<=1e-12 { continue }
+            let ratio = std.f64.max(t.d[i*w+w-1],0.0)/weight
+            if !std.f64.is_finite(ratio) { fail unstable_model() }
+            if r==t.rows || ratio<best-1e-12 || (std.f64.abs(ratio-best)<=1e-12 && t.basic[i]<t.basic[r]) {
+                r = i
+                best = ratio
+            }
+        }
+        if r==t.rows { return false }
+        if best<1e-11 { stalled += 1 } else { stalled = 0 }
+        linear_step(mut t,r,c,mut work)?
+    }
+    true
+}
+
+priv fn linear_start(mut t: Dictionary,mut work: LinearWork) -> bool fails { Fault } {
+    let w = t.cols+2
+    let r = t.rows
+    let low = -1e-10
+    for i in 0..t.rows {
+        let v = t.d[i*w+w-1]
+        if !std.f64.is_finite(v) { fail unstable_model() }
+        if v<low {
+            low = v
+            r = i
+        }
+    }
+    if r==t.rows { return true }
+    linear_step(mut t,r,t.cols,mut work)?
+    if !linear_phase(mut t,true,mut work)? { fail unstable_model() }
+    let penalty = t.d[(t.rows+2)*w-1]
+    if penalty< -1e-9 { return false }
+    if penalty>1e-9 { fail unstable_model() }
+    for i in 0..t.rows {
+        if t.basic[i]!=BAND_BASE { continue }
+        let column = w
+        let magnitude = 1e-11
+        for j in 0..w-1 {
+            let v = std.f64.abs(t.d[i*w+j])
+            if v>magnitude {
+                column = j
+                magnitude = v
+            }
+        }
+        // An all-zero row can only assert 0 = 0.
+        if column!=w { linear_step(mut t,i,column,mut work)? }
+    }
+    true
+}
+
+priv fn linear_solution(lp: LinearModel,t: Dictionary) -> LinearPoint fails { Fault } {
+    let n = lp.cost.len()
+    let w = t.cols+2
+    let result = LinearPoint { feasible: true,x: zeros(n),prices: zeros(lp.rhs.len()),reduced: zeros(n) }
+    for i in 0..t.rows {
+        let id = t.basic[i]
+        let value = t.d[(i+1)*w-1]
+        if value< -1e-7 || !std.f64.is_finite(value) { fail unstable_model() }
+        if id<n { result.x[id] += std.f64.max(value,0.0)/t.units[id] }
+        else if id<t.cols { result.x[id-n] -= std.f64.max(value,0.0)/t.units[id-n] }
+    }
+    for j in 0..w-1 {
+        let id = t.nonbasic[j]
+        let rate = t.d[t.rows*w+j]*t.scale
+        if id<n { result.reduced[id] = -rate*t.units[id] }
+        if id>=t.cols && id<t.cols+lp.rhs.len() { result.prices[id-t.cols] = rate/t.factors[id-t.cols] }
+    }
+    for j in 0..n { result.value += lp.cost[j]*result.x[j] }
+    if !std.f64.is_finite(result.value) { fail unstable_model() }
+    result
+}
+
+priv fn linear_score(lp: LinearModel,x: Vec<f64>) -> f64 {
+    let total = 0.0
+    for j in 0..x.len() { total += lp.cost[j]*x[j] }
+    total
+}
+
+priv fn linear_feasible(lp: LinearModel,x: Vec<f64>) -> bool {
+    let n = lp.cost.len()
+    if x.len()!=n { return false }
+    for j in 0..n {
+        if !std.f64.is_finite(x[j]) || (lp.nonnegative && x[j]<0.0) { return false }
+        if lp.domains[j]>0 && std.f64.round(x[j])!=x[j] { return false }
+        if lp.domains[j]==2 && (x[j]<0.0 || x[j]>1.0) { return false }
+    }
+    for i in 0..lp.rhs.len() {
+        let sum = 0.0
+        for j in 0..n { sum += x[j]*lp.matrix[i*n+j] }
+        if !std.f64.is_finite(sum) || sum-lp.rhs[i]>1e-8*std.f64.max(1.0,std.f64.abs(lp.rhs[i])) { return false }
+    }
+    true
+}
+
+// Solve relaxations in depth-first order. At a fractional decision the
+// two children cover exactly the remaining integer values. Exhausting the
+// search budget is an error even when a feasible incumbent exists.
+priv fn solve_linear(lp: LinearModel,start: Vec<f64>,mut work: LinearWork) -> LinearPoint fails { Fault } {
+    let n = lp.cost.len()
+    let bounds = LinearBounds { lower: zeros(n),upper: zeros(n) }
+    let mixed = false
+    let whole = true
+    for j in 0..n {
+        if lp.domains[j]>0 { mixed = true }
+        if lp.cost[j]!=0.0 && (lp.domains[j]==0 || lp.cost[j]!=std.f64.round(lp.cost[j])) { whole = false }
+        if !lp.nonnegative && lp.domains[j]!=2 { bounds.lower[j] = -1e300 }
+        bounds.upper[j] = if lp.domains[j]==2 { 1.0 } else { 1e300 }
+    }
+    let stack: Vec<Dictionary> = []
+    let root = build_dictionary(lp,bounds)
+    let pending = root.d.len()
+    stack.push(move root)
+    let best = LinearPoint {}
+    if mixed && linear_feasible(lp,start) {
+        best = LinearPoint { feasible: true,value: linear_score(lp,start),x: start.clone() }
+    }
+    while !stack.is_empty() {
+        let t = stack.pop() ?? { break }
+        pending -= t.d.len()
+        work.nodes += 1
+        work.updates += t.d.len()
+        if work.nodes>8192 || work.updates>90000000 { fail linear_limit() }
+        if work.nodes==1 {
+            if !linear_start(mut t,mut work)? { continue }
+        } else if !restore_feasibility(mut t,mut work)? { continue }
+        if !linear_phase(mut t,false,mut work)? {
+            fail Fault { code: "The linear objective is unbounded. Add a limiting constraint on the changing cells." }
+        }
+        let point = linear_solution(lp,t)?
+        let upper = if whole { std.f64.floor(point.value+1e-7) } else { point.value }
+        if best.feasible && upper<=best.value+1e-10*std.f64.max(1.0,std.f64.abs(best.value)) { continue }
+        let branch = n
+        let largest = 1e-8
+        for j in 0..n {
+            if lp.domains[j]==0 { continue }
+            let distance = std.f64.abs(point.x[j]-std.f64.round(point.x[j]))
+            if distance<=1e-8 { continue }
+            let priority = if lp.domains[j]==2 { 1.0+distance } else { distance }
+            if priority>largest {
+                largest = priority
+                branch = j
+            }
+        }
+        if branch==n {
+            for j in 0..n {
+                let v = point.x[j]
+                if lp.domains[j]>0 || std.f64.abs(v-std.f64.round(v))<1e-12 { point.x[j] = std.f64.round(v) }
+            }
+            if !linear_feasible(lp,point.x) { fail unstable_model() }
+            point.value = linear_score(lp,point.x)
+            if !best.feasible || point.value>best.value { best = move point }
+            continue
+        }
+        pending += 2*(t.d.len()+t.cols+2)
+        if stack.len()>=512 || pending>4000000 { fail linear_limit() }
+        let split = point.x[branch]
+        let below = fork_basis(t)
+        add_branch(mut below,branch,1.0,std.f64.floor(split))
+        add_branch(mut t,branch,-1.0,std.f64.ceil(split))
+        if split-std.f64.floor(split)>=0.5 {
+            stack.push(move below)
+            stack.push(move t)
+        } else {
+            stack.push(move t)
+            stack.push(move below)
+        }
+    }
+    if !best.feasible { fail Fault { code: "No feasible solution. Check the constraints and variable limits." } }
+    best
+}

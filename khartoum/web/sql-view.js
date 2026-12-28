@@ -91,7 +91,7 @@ function sqlPlot(data){
   const metric=num.at(-1),label=columns.find(x=>x!==metric&&!num.includes(x))??columns.find(x=>x!==metric);
   const root=element("div","studio-chart"),chart=element("div","studio-chart-canvas");
   const values=col=>[col,data.columns[col]];
-  const dim=selectInput("Labels",columns.map(values),label),measure=selectInput("Values",num.map(values),metric),kind=selectInput("Chart type",plotKinds.filter(([k])=>!["scatter","stack"].includes(k)&&(!isRoundPlot(k)||data.rows.length<=100)),"column");
+  const dim=selectInput("Labels",columns.map(values),label),measure=selectInput("Values",num.map(values),metric),kind=selectInput("Chart type",plotKinds.filter(([k])=>["line","area","column","bar","pie","doughnut"].includes(k)&&(!isRoundPlot(k)||data.rows.length<=100)),"column");
   const controls=group(kind,element("span","","Labels"),dim,element("span","","Values"),measure);
   controls.classList.add("studio-plot-options");
   root.append(controls,chart);

@@ -1,0 +1,98 @@
+namespace khartoum
+
+test "quadratic direction handles active, repeated, and inconsistent rows" {
+    let rows = SmoothRows {a:[1.0,1.0,-1.0,0.0,0.0,-1.0],r:[-3.0,0.0,0.0],equality:[false,false,false]}
+    let w = LinearWork {}
+    let b = smooth_identity(2)
+    let opt = smooth_qp(b,[-3.0,-2.0],rows,1,20.0,mut w)?
+    assert std.f64.abs(opt.p[0]-2.0)<1e-10 && std.f64.abs(opt.p[1]-1.0)<1e-10
+    assert std.f64.abs(opt.multipliers[0]-1.0)<1e-10
+    rows.equality[0] = true
+    let eq = smooth_qp(b,[2.0,-3.0],rows,1,20.0,mut w)?
+    assert std.f64.abs(eq.p[0])<1e-10 && std.f64.abs(eq.p[1]-3.0)<1e-10
+    let dependent = SmoothRows {a:[1.0,1.0,2.0,2.0,0.0,-1.0],r:[-3.0,-6.0,0.0],equality:[true,true,false]}
+    let tie = smooth_qp(b,[1.0,1.0],dependent,2,50.0,mut w)?
+    assert std.f64.abs(tie.p[0]-1.5)<1e-10 && std.f64.abs(tie.p[1]-1.5)<1e-10
+    let invalid = SmoothRows {a:[1.0,1.0,-1.0],r:[-4.0,-2.0,0.0],equality:[true,false,false]}
+    let soft = smooth_qp([1.0],[1.0],invalid,1,20.0,mut w)?
+    assert std.f64.abs(soft.p[0]-2.0)<1e-10
+    assert soft.multipliers[0]== -20.0
+}
+
+priv fn nonlinear_test(raw: str,command: str) -> LinearPoint fails { Fault } {
+    let sheet = Sheet.from_tsv(raw)?
+    let req = solve_command("$command NONLINEAR",0)?
+    let solution = optimize_cells(mut sheet,req)?
+    solution.point
+}
+
+test "continuous Solver handles a free quadratic, bounded optimum and target" {
+    let q = nonlinear_test("1\t1\t=(A1-3)^2+2*(B1+4)^2","MIN C1 A1:B1 FREE")?
+    assert q.value<1e-9
+    assert std.f64.abs(q.x[0]-3.0)<1e-5
+    assert std.f64.abs(q.x[1]+4.0)<1e-5
+    let b = nonlinear_test("1\t=(A1-5)^2","MIN B1 A1 A1<=3")?
+    assert std.f64.abs(b.value-4.0)<1e-7
+    let exact = nonlinear_test("0\t=A1^2","49 B1 A1")?
+    assert std.f64.abs(exact.x[0]-7.0)<1e-6
+    let fixed = nonlinear_test("2\t7\t=(A1-B1)^2","MIN C1 A1:B1 A1=3")?
+    assert std.f64.abs(fixed.x[1]-3.0)<1e-6
+    let maximum = nonlinear_test("0\t0\t=A1*B1\t=A1+B1","MAX C1 A1:B1 D1<=10")?
+    assert std.f64.abs(maximum.value-25.0)<1e-5
+}
+
+test "continuous Solver handles nonlinear inequalities, curved equalities and shared expressions" {
+    let circle = "0.1\t0.5\t=3*A1+4*B1\t=SUMSQ(A1:B1)"
+    let point = nonlinear_test(circle,"MAX C1 A1:B1 D1<=1")?
+    assert std.f64.abs(point.value-5.0)<1e-6
+    let equality = nonlinear_test(circle,"MAX C1 A1:B1 D1=1")?
+    assert std.f64.abs(equality.value-5.0)<1e-6
+    let box = nonlinear_test("2\t2\t=A1+B1\t=A1*B1","MIN C1 A1:B1 D1>=9")?
+    assert std.f64.abs(box.value-6.0)<1e-6
+    let portfolio = nonlinear_test("0.3\t0.7\t=2*A1^2+3*B1^2\t=A1+B1\t=A1*3+B1*5","MIN C1 A1:B1 D1=1 E1>=4")?
+    assert std.f64.abs(portfolio.value-1.25)<1e-6
+    let banana = nonlinear_test("-1.2\t1\t=100*(B1-A1^2)^2+(1-A1)^2","MIN C1 A1:B1 FREE")?
+    assert banana.value<1e-8
+}
+
+test "smooth macro and wire interface reject impossible, discrete and invalid inputs" {
+    let model = "T\tPlan\n0\t3\n1\t=(A1-1)^2\n"
+    let reply = calculate_book("${model}R\t1\t2\t0\t1\t1\t1\t200\t0\nRA\t0\t0\n",0.0)?
+    assert reply.contains("\tNLP\t1\n")
+    let sheet = Sheet.from_tsv("3\t=(A1-2)^2")?
+    let solved = automate(sheet,"SOLVE MIN B1 A1 NONLINEAR","")?
+    let x = std.num.parse_f64(solved.get("A1")?) ?? 0.0
+    assert std.f64.abs(x-2.0)<1e-5
+    assert sheet.get("A1")?=="3"
+    assert (try nonlinear_test("1\t=A1^2","-1 B1 A1")).is_err()
+    assert (try nonlinear_test("1\t=A1^2","MIN B1 A1 A1=INT")).is_err()
+    assert (try nonlinear_test("1\t=A1^2","MIN B1 A1 A1>=8 A1<=2")).is_err()
+    assert (try nonlinear_test("1\t=LN(A1)","MAX B1 A1 A1=0")).is_err()
+    assert (try calculate_book("${model}R\t1\t2\t0\t1\t1\t17\t200\t0\nRA\t0\t0\n",0.0)).is_err()
+}
+
+test "smooth trials reuse only numbers independent of the changing cells" {
+    let s = Sheet.from_tsv("1\t4\t=B1+2\t=A1+C1\t=D1*2\t=D1+E1\t=IF(A1>0,C1,F1)\t=RAND()")?
+    let req = solve_command("MIN G1 A1 NONLINEAR FREE F1<=90",0)?
+    s.solver_memo = true
+    let a = solver_values(mut s,req,[1.0])?
+    assert a[0]==6.0 && a[1]== -69.0
+    assert s.solver_constants.contains(2)
+    for id in [0u64,3,4,5,6] { assert !s.solver_constants.contains(id) }
+    let b = solver_values(mut s,req,[-2.0])?
+    assert b[0]==12.0 && b[1]== -78.0
+    let _ = evaluate(mut s,7,0)
+    assert !s.solver_constants.contains(7)
+    let ans = nonlinear_test("1.00000001\t=15000+8000*(A1-1)^2","MIN B1 A1")?
+    assert std.f64.abs(ans.x[0]-1.0)<1e-6
+}
+
+test "solver recalculates linked array children as dependencies change" {
+    let rows = "T\tData\n0\t2\n1\t=SEQUENCE(3,1,A1)\n2\t=(B3-8)^2\n"
+    let task = "R\t2\t2\t0\t1\t1\t1\t200\t0\nRA\t0\t0\n"
+    let reply = calculate_book("${rows}${task}RS\t1\t1\t3",0.0)?
+    assert reply.contains("\tNLP\t1\n")
+    assert !reply.contains("2\t1\t1\t1\t64\n")
+    assert (try calculate_book("${rows}${task}RS\t1\t4\t0",0.0)).is_err()
+    assert (try calculate_book("${rows}${task}RS\t1\t1\t3\nRA\t32769\t0",0.0)).is_err()
+}

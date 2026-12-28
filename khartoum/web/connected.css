@@ -1,0 +1,34 @@
+.panel.service-dialog{width:min(630px,96vw)}
+.service-dialog section{display:grid;grid-template-columns:minmax(0,1fr)}
+.service-dialog .service-nav{display:flex;gap:3px;padding:4px;background:var(--ground);border-radius:8px;min-width:0}
+.service-dialog .service-nav button{flex:1;justify-content:center;gap:6px;min-height:34px;white-space:normal;font-weight:500;line-height:1.25}
+.service-nav button[aria-pressed=true]{background:var(--active);color:var(--strong)}
+.service-nav small{font:11px/1.2 var(--mono);color:var(--accent)}
+.service-body,.service-list,.service-source,.service-result{display:grid;grid-template-columns:minmax(0,1fr);gap:11px;align-content:start}
+.service-body{max-height:min(64dvh,580px);overflow:auto}
+.service-source{background:var(--panel);border:1px solid var(--edge);border-radius:7px;gap:8px;padding:13px}
+.service-source strong{font:600 13px/1.4 var(--mono);color:var(--strong)}
+.service-source code,.service-dialog .service-status{font:12px/1.4 var(--mono);color:var(--muted)}
+.service-source .service-status.ready{color:var(--strong)}
+.service-dialog .service-source .row{display:flex;align-items:center;gap:8px}
+.service-source .row>input{flex:1;min-width:0;font:13px var(--mono)}
+.service-source .row>select{width:31%;min-width:92px;font-size:13px}
+.service-source .service-input,.service-source pre{overflow:auto;max-height:150px;overflow-wrap:anywhere;direction:ltr;white-space:pre-wrap;padding:9px;background:var(--surface);color:var(--strong);border-radius:5px}
+.service-dialog .service-source .service-actions{flex-wrap:wrap}
+.service-source details{font:12px/1.35 var(--mono);color:var(--muted)}
+.service-source summary{cursor:pointer}
+.service-result:empty{display:none}
+.service-dialog .service-result textarea{height:93px;font:13px/1.45 var(--mono)}
+@media(max-width:520px){
+  .panel.service-dialog{padding:12px}
+  .service-dialog .service-nav button{font-size:12px;padding:6px}
+  .service-source{padding:10px}
+  .service-dialog .row button{font-size:12px;padding:8px}
+  .service-source strong,.service-source code,.service-dialog .service-status{font-size:11px;overflow-wrap:anywhere}
+  .service-body{max-height:min(60dvh,580px)}
+}
+
+.service-prices summary{color:var(--strong)}
+.service-prices[open]>:not(summary){display:block;margin-top:8px}
+.service-prices .row code{flex:1;min-width:0;overflow-wrap:anywhere}
+.service-prices .row small{white-space:nowrap}

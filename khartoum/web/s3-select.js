@@ -1,11 +1,4 @@
 "use strict";
-const selectFile=name=>/\.(csv|tsv|json|ndjson|jsonl)(\.gz)?$/i.test(name);
-function selectSettings(dataset){
-  if(!dataset.key||!selectFile(dataset.key)||dataset.sheets)throw Error("S3 Select reads one object. Use Bucket files for joins.");
-  const {header="USE",delimiter="auto"}=dataset.select;
-  if(!["USE","NONE","IGNORE"].includes(header)||!["auto",",","\t",";","|"].includes(delimiter))throw Error("Invalid S3 Select settings.");
-  return {header,delimiter};
-}
 // Send parameters as a separate, typed array. VaultRows is a local extension
 // that keeps empty-result headings, NULLs and integers above the JS safe limit.
 function selectRequest(source,payload){
@@ -30,15 +23,6 @@ function selectRequest(source,payload){
   if(Array.from(root.children).some(node=>["Expression","VaultParameters"].includes(node.localName)&&
       new TextEncoder().encode(node.innerHTML).length>8192))throw Error("S3 Select accepts up to 8 KiB each of SQL and cell values.");
   return new XMLSerializer().serializeToString(doc);
-}
-const eventCrcTable=Uint32Array.from({length:256},(_,n)=>{
-  for(let bit=0;bit<8;bit++)n=(n>>>1)^((n&1)?0xedb88320:0);
-  return n;
-});
-function eventCrc(bytes){
-  let word=-1;
-  for(let i=0;i<bytes.length;i++)word=(word>>>8)^eventCrcTable[(word^bytes[i])&255];
-  return (~word)>>>0;
 }
 // Network boundaries have no relation to event boundaries. Check the
 // prelude CRC before using its lengths and check each complete event before

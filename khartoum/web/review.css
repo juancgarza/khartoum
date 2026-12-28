@@ -1,0 +1,49 @@
+.panel.rich-editor{width:min(575px,96vw)}
+.rich-editor .row{flex-wrap:wrap}
+.rich-editor section>.row:first-child select{flex:1;min-width:100px}
+.rich-editor section>.row:first-child input[type=number]{width:72px}
+.rich-editor section>.row:first-child input[type=color]{width:41px;height:37px}
+.rich-editor section>.row:nth-child(2){gap:4px}
+.rich-editor section>.row:nth-child(2) button{padding:6px 8px;height:32px}
+.rich-editor button.on{color:var(--accent);background:var(--pale)}
+.rich-surface{min-height:130px;max-height:35vh;background:var(--ground);border:1px solid var(--edge);padding:20px 18px;border-radius:5px;line-height:1.65;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;cursor:text;user-select:text;caret-color:var(--accent);color:var(--strong)}
+.rich-surface:focus{border-color:var(--accent);outline:1px solid var(--accent)}
+.rich-surface:empty:before{content:'Type here';color:var(--quiet);pointer-events:none}
+.rich-surface ::selection{background:color-mix(in srgb,var(--accent) 40%,transparent);color:inherit}
+#grid td .rich-run,.paper-cell .rich-run,.rich-surface .rich-run{display:inline;white-space:inherit;overflow:visible;width:auto;text-overflow:clip}
+.rich-editor .rich-status{font:11px var(--mono)}
+@media(max-width:490px){.panel.rich-editor{padding:14px}.rich-editor section>.row:nth-child(2) button{padding:5px}.rich-editor .rich-surface{min-height:96px}}
+
+#grid td .thread-marker{position:absolute;display:block;top:1px;right:1px;width:10px;height:10px;clip-path:polygon(0 0,100% 0,100% 100%);background:var(--chart-c);pointer-events:none}
+#grid td .thread-marker.resolved{background:var(--quiet)}
+.panel.comment-editor{width:min(480px,96vw)}
+.comment-editor textarea{font:14px/1.5 var(--sans);resize:vertical}
+.comment-parent,.comment-mentions{background:var(--ground);padding:11px 14px;border-radius:6px;max-height:20dvh;overflow:auto;border:1px solid var(--line)}
+.comment-parent strong{font:600 13px var(--sans)}
+.comment-editor .mention-entry button{margin-top:10px}
+.comment-editor form>.row{flex-wrap:wrap}
+.review-window{right:16px;bottom:53px;width:min(396px,calc(100vw - 16px));max-height:calc(100dvh - 120px)}
+.review-window .tool-body input[type=search]{font:12px var(--sans);flex:1;min-width:90px}
+.review-window .tool-body .row{align-items:center}
+.review-list{overflow:auto;max-height:min(610px,57dvh);display:flex;flex-direction:column;gap:10px}
+.annotation{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:9px 12px 10px}
+.annotation.current{border-color:var(--tint-line)}
+.annotation .row{gap:6px}
+.annotation .annotation-cell{padding:4px 2px;font:12px var(--mono);color:var(--link);overflow-wrap:anywhere;white-space:normal;max-width:60%}
+.annotation .review-state{color:var(--positive);font:10px var(--mono);letter-spacing:.04em;text-transform:uppercase}
+.annotation .review-state.note{color:var(--warn)}
+.annotation .review-state.resolved{color:var(--muted)}
+.annotation .author,.comment-parent strong{color:var(--strong);font:600 13px/1.6 var(--sans);overflow-wrap:anywhere}
+.annotation button:not(.annotation-cell,.review-options button){height:25px;width:24px;padding:4px;color:var(--muted)}
+.annotation svg{width:14px;height:14px}
+.review-message{padding:6px 0}
+.review-message+.review-message{margin:0 0 3px 10px;padding:8px 0 3px 13px;border-left:2px solid var(--edge)}
+.annotation time,.annotation .review-history{font:11px/1.6 var(--sans);color:var(--muted)}
+.annotation .review-history summary{cursor:pointer}
+.annotation .review-history small{display:block}
+.review-text,.comment-parent .review-text,.comment-mentions .review-text{margin:3px 0;color:var(--ink);font:13px/1.5 var(--sans);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.review-text mark{color:var(--link);background:var(--link-surface);border-radius:3px}
+.review-options{margin-top:8px}
+.review-options button{padding:6px 8px}
+@media(max-width:620px){.review-list{max-height:38dvh}.review-window{right:8px}.comment-editor .mention-entry .row{flex-direction:column;align-items:stretch}}
+@media print{.thread-marker{display:none}}

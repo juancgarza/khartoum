@@ -1,0 +1,97 @@
+namespace khartoum
+
+// Lift scalar functions over rows, columns, matrices and spilled values.
+// Keep direct references lazy. A function that cannot use a particular item
+// reports an error at that coordinate without losing adjacent results.
+priv struct Inputs {
+    sources: Vec<Operand> = [],
+    width: u64 = 1,
+    height: u64 = 1,
+}
+
+// Defer an argument error to each output coordinate. A scalar error
+// next to an array must preserve the resulting rectangular spill.
+priv fn element_operand(mut sheet: Sheet,arg: str,depth: u64) -> Operand fails { Fault } {
+    try { value_operand(mut sheet,arg,depth)? } catch {
+        Fault {code} => {
+            if matches(" #CYCLE! #PARSE! #DEPTH! #SIZE! ",code) { fail Fault {code} }
+            Operand {value:Value {error:code}}
+        }
+    }
+}
+
+priv fn add_input(mut inputs: Inputs, src: Operand) {
+    inputs.width = std.num.max(inputs.width,src.area.width())
+    inputs.height = std.num.max(inputs.height,src.area.height())
+    inputs.sources.push(src.clone())
+}
+
+// Scalar slots use the caller's implicit intersection setting. Only
+// reference-consuming parameters (e.g. the reference in CELL) opt out.
+priv fn point_inputs(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Inputs fails { Fault } {
+    let inputs = Inputs {}
+    for arg in args { add_input(mut inputs,element_operand(mut sheet,arg,depth)?) }
+    inputs
+}
+
+priv fn input_size(inputs: Inputs) -> u64 fails { Fault } {
+    array_size(inputs.width,inputs.height)?
+}
+
+priv fn element_count(sheet: Sheet,inputs: Inputs) -> u64 fails { Fault } {
+    if inputs.height==1 && inputs.width>=1024 {
+        let cols: u64 = 1
+        for src in inputs.sources { cols = std.num.max(cols,required_columns(sheet,src,inputs.width)) }
+        return cols
+    }
+    let rows: u64 = 1
+    for src in inputs.sources {
+        rows = std.num.max(rows,required_rows(sheet,src,inputs.height))
+    }
+    prefix_size(inputs.width,inputs.height,rows)?
+}
+
+priv fn input_values(mut sheet: Sheet,inputs: Inputs,i: u64,depth: u64) -> Vec<Value> fails { Fault } {
+    let values: Vec<Value> = []
+    for src in inputs.sources {
+        let v = broadcast(mut sheet,src,i%inputs.width,i/inputs.width,depth)
+        if !v.error.is_empty() { fail Fault { code: v.error } }
+        values.push(v)
+    }
+    values
+}
+
+priv fn integer_value(v: Value,rules: DateInput) -> i64 fails { Fault } {
+    if v.string { return as_integer(number(text_number(v.text,rules)?))? }
+    as_integer(v)?
+}
+
+priv fn optional_int(values: Vec<Value>,i: u64,fallback: i64,rules: DateInput) -> i64 fails { Fault } {
+    if i>=values.len() { return fallback }
+    integer_value(values[i],rules)?
+}
+
+// Scalar arguments that can broadcast. Missing slots are filled at the
+// call site so a blank reference still has its normal value of zero.
+priv fn count_values(values: Vec<Value>,low: u64,high: u64) fails { Fault } {
+    if values.len()<low || values.len()>high { fail Fault {code:"#VALUE!"} }
+}
+
+priv fn optional_numeric(values: Vec<Value>,index: u64,fallback: f64,rules: DateInput) -> f64 fails { Fault } {
+    if index>=values.len() { return fallback }
+    number_in(values[index],rules)?
+}
+
+priv fn optional_flag(values: Vec<Value>,index: u64,fallback: bool) -> bool fails { Fault } {
+    if index>=values.len() { return fallback }
+    truth(values[index])?
+}
+
+priv fn repeated_error(mut sheet: Sheet,inputs: Inputs,code: str) -> Value fails { Fault } {
+    // Refusals and cycles affect the whole calculation. Worksheet errors
+    // such as #REF! can be observed at each coordinate by IFERROR.
+    if inputs.width*inputs.height==1 || matches(" #CYCLE! #PARSE! #DEPTH! #SIZE! ",code) { fail Fault {code:code.clone()} }
+    let data: Vec<Value> = []
+    for _ in 0..input_size(inputs)? { data.push(Value {error:code.clone()}) }
+    matrix(mut sheet,inputs.width,data)?
+}

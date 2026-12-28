@@ -46,7 +46,7 @@ class NumericCell{
 }
 
 function prepareNumeric(m){
-  if(m.inputs.length!==1||m.names.length||book.sheets[0]?.rules?.length)return false;
+  if(m.inputs.length!==1||m.arrayTargets?.[0]?.size||m.names.length||m.tables[0].length||m.whatIf[0].length||m.pictures?.[0]||m.date1904||m.dateOrder==='DMY'||book.sheets[0]?.rules?.length)return false;
   const inputs=m.inputs[0],n=inputs.size;
   // Skip the speculative compile for tiny sheets and very large sources.
   if(n<128||n>blockLimit)return false;
@@ -77,6 +77,7 @@ function prepareNumeric(m){
   m.numeric=state;
   m.dependencies=null;
   m.conditions=new Map();
+  m.pendingRules=m.ruleSnapshot=null;
   m.ruleStats=new Map();
   m.results=[{cells,rows,columns}];
   return true;

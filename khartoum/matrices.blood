@@ -38,7 +38,26 @@ priv fn matrix_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> V
     let arity: u64 = if multiply { 2 } else { 1 }
     count_args(args,arity,arity)?
     if op=="MUNIT" {
-        let w = positive(mut sheet,args,0,1,depth)?
+        let src = value_operand(mut sheet,args[0],depth)?
+        if src.area.size()>1 {
+            // When the dimension is an array, Excel takes the first
+            // entry of each identity matrix. Do not allocate n² values.
+            let size=prefix_size(src.area.width(),src.area.height(),required_rows(sheet,src,src.area.height()))?
+            let rules=date_input(sheet)
+            let data: Vec<Value> = []
+            for i in 0..size {
+                let v=try {
+                    let n=integer_value(fetch(mut sheet,src,i,depth)?,rules)?
+                    if n<1 { fail Fault {code:"#VALUE!"} }
+                    number(1.0)
+                } catch { Fault {code} => Value {error:code} }
+                data.push(v)
+            }
+            return matrix_rows(mut sheet,src.area.width(),src.area.height(),data)?
+        }
+        let n=integer_value(fetch(mut sheet,src,0,depth)?,date_input(sheet))?
+        if n<1 { fail Fault {code:"#VALUE!"} }
+        let w=n.to_u64()
         let _ = array_size(w,w)?
         return number_matrix(mut sheet,w,identity_matrix(w))?
     }
@@ -57,7 +76,8 @@ priv fn matrix_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> V
         for i in 0..count {
             let sum: f64 = 0.0
             for k in 0..w { sum += left[(i/cols)*w+k]*right[k*cols+i%cols] }
-            product.push(number(sum))
+            // Overflow invalidates the matrix. No partial spill survives.
+            product.push(checked_number(sum)?)
         }
         return matrix(mut sheet,cols,product)?
     }

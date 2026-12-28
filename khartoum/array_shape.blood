@@ -10,71 +10,121 @@ priv fn take_slice(length: u64, amount: i64, drop: bool) -> Slice {
     Slice { start: if from_end { length-n } else { 0 }, count: n }
 }
 
+// Options such as a row count or pad value can themselves be arrays.
+// Lift the options over the source, preserving local errors. A padding
+// error is data and is used only by cells that actually need a pad.
 priv fn reshape_array(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
-    let expand = op == "EXPAND"
-    let wrap = op == "WRAPROWS" || op == "WRAPCOLS"
-    let take_rows = op == "TAKE" || op == "DROP"
-    count_args(args,if expand || wrap || take_rows { 2 } else { 1 },if expand { 4 } else if op == "TRANSPOSE" { 1 } else { 3 })?
-    let src = operand(mut sheet,args[0],depth)?
+    let expand = op=="EXPAND"
+    let wrap = op=="WRAPROWS" || op=="WRAPCOLS"
+    let slice = op=="TAKE" || op=="DROP"
+    count_args(args,if expand || wrap || slice { 2 } else { 1 },if expand { 4 } else if op=="TRANSPOSE" { 1 } else { 3 })?
+    let src = if args[0].is_empty() && !expand { Operand {value:Value {error:"#VALUE!"}} }
+        else { try { operand(mut sheet,args[0],depth)? } catch { Fault {code} => Operand {value:Value {error:code}} } }
+    let inputs = Inputs {}
+    let slots: u64 = if expand { 3 } else if op=="TRANSPOSE" { 0 } else { 2 }
+    for j in 0..slots {
+        if j+1<args.len() && !args[j+1].is_empty() {
+            add_input(mut inputs,element_operand(mut sheet,args[j+1],depth)?)
+        } else {
+            let initial = if expand && j==2 || wrap && j==1 { Value {error:"#N/A"} }
+                else if op=="TAKE" || expand { number((if j==0 { src.area.height() } else { src.area.width() }).to_f64()) }
+                else { number(0.0) }
+            add_input(mut inputs,Operand {value:initial})
+        }
+    }
+    if expand && src.area.size()>1 && inputs.sources[2].area.size()>1 { fail Fault {code:"#VALUE!"} }
+    let n = element_count(sheet,inputs)?
+    if inputs.width*inputs.height==1 { return shape_at(mut sheet,op,src,inputs,0,false,depth)? }
+    if (op=="TOROW" || op=="TOCOL") && n*src.area.size()>32000000 { fail Fault {code:"#SIZE!"} }
+    let data: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = try { shape_at(mut sheet,op,src,inputs,i,true,depth)? }
+            catch { Fault {code} => Value {error:code} }
+        data.push(move v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
+}
+
+priv fn shape_at(mut sheet: Sheet,op: str,src: Operand,inputs: Inputs,index: u64,single: bool,depth: u64) -> Value fails { Fault } {
+    if !src.range && !src.value.error.is_empty() { fail Fault {code:src.value.error.clone()} }
+    let fields: Vec<Value> = []
+    for option in inputs.sources {
+        fields.push(broadcast(mut sheet,option,index%inputs.width,index/inputs.width,depth))
+    }
     let w = src.area.width()
     let h = src.area.height()
-    let values: Vec<Value> = []
-    if take_rows {
-        let drop = op == "DROP"
-        let rows = take_slice(h,int_at(mut sheet,args,1,if drop { 0 } else { h.to_i64() },depth)?,drop)
-        let cols = take_slice(w,int_at(mut sheet,args,2,if drop { 0 } else { w.to_i64() },depth)?,drop)
+    let rules = date_input(sheet)
+    if op=="TAKE" || op=="DROP" {
+        let drop = op=="DROP"
+        let rows = take_slice(h,integer_value(fields[0],rules)?,drop)
+        let cols = take_slice(w,integer_value(fields[1],rules)?,drop)
+        if rows.count==0 || cols.count==0 { fail Fault {code:"#CALC!"} }
+        if single {
+            if src.range && src.value.matrix==0 && w*h>1 { fail Fault {code:"#VALUE!"} }
+            return item(mut sheet,src,rows.start*w+cols.start,depth)
+        }
         let _ = array_size(cols.count,rows.count)?
         let sub = slice_operand(mut sheet,src,cols.start,rows.start,cols.count,rows.count,depth)?
         return materialize(mut sheet,sub,depth)?
     }
     let size = array_size(w,h)?
-    if wrap || expand {
-        let pad = if expand { 3 } else { 2 }
-        let fill = if args.len() > pad { scalar(mut sheet,args[pad],depth)? } else { Value { error: "#N/A" } }
-        if fill.matrix != 0 { fail Fault { code: "#VALUE!" } }
+    let values: Vec<Value> = []
+    let expand = op=="EXPAND"
+    if op=="WRAPROWS" || op=="WRAPCOLS" || expand {
         let cols = w
         let rows = h
         if expand {
-            rows = positive(mut sheet,args,1,h.to_i64(),depth)?
-            cols = positive(mut sheet,args,2,w.to_i64(),depth)?
-            if rows < h || cols < w { fail Fault { code: "#VALUE!" } }
+            let dy = integer_value(fields[0],rules)?
+            let dx = integer_value(fields[1],rules)?
+            if dy<h.to_i64() || dx<w.to_i64() { fail Fault {code:"#VALUE!"} }
+            rows = dy.to_u64()
+            cols = dx.to_u64()
         } else {
-            if w > 1 && h > 1 { fail Fault { code: "#VALUE!" } }
-            let span = positive(mut sheet,args,1,1,depth)?
+            if w>1 && h>1 { fail Fault {code:"#VALUE!"} }
+            let requested = integer_value(fields[0],rules)?
+            if requested<1 { fail Fault {code:"#NUM!"} }
+            let span = std.num.min(size,requested.to_u64())
             let count = (size+span-1)/span
-            rows = if op == "WRAPROWS" { count } else { span }
-            cols = if op == "WRAPROWS" { span } else { count }
+            rows = if op=="WRAPROWS" { count } else { span }
+            cols = if op=="WRAPROWS" { span } else { count }
         }
+        if single { return item(mut sheet,src,0,depth) }
         let n = array_size(cols,rows)?
+        let fill = fields[fields.len()-1].clone()
         for i in 0..n {
             let y = i/cols
             let x = i%cols
-            let j = if expand { y*w+x } else if op == "WRAPROWS" { i } else { x*rows+y }
+            let j = if expand { y*w+x } else if op=="WRAPROWS" { i } else { x*rows+y }
             if j>=size || (expand && x>=w) { values.push(fill.clone()) }
             else { values.push(item(mut sheet,src,j,depth)) }
         }
         return matrix(mut sheet,cols,values)?
     }
-    let ignore = int_at(mut sheet,args,1,0,depth)?
-    if ignore < 0 || ignore > 3 { fail Fault { code: "#VALUE!" } }
-    let across = op == "TRANSPOSE" || option_at(mut sheet,args,2,false,depth)?
+    let ignore = optional_int(fields,0,0,rules)?
+    if ignore<0 || ignore>3 { fail Fault {code:"#VALUE!"} }
+    let across = op=="TRANSPOSE" || optional_flag(fields,1,false)?
     for i in 0..size {
         let v = item(mut sheet,src,if across { i%h*w+i/h } else { i },depth)
-        if (ignore == 1 || ignore == 3) && blank(v) { continue }
-        if ignore >= 2 && !v.error.is_empty() { continue }
-        values.push(v)
+        if (ignore==1 || ignore==3) && blank(v) { continue }
+        if ignore>=2 && !v.error.is_empty() { continue }
+        if single { return v }
+        values.push(move v)
     }
-    let out_w = if op == "TRANSPOSE" { h } else if op == "TOROW" { values.len() } else { 1 }
+    let out_w = if op=="TRANSPOSE" { h } else if op=="TOROW" { values.len() } else { 1 }
     matrix(mut sheet,out_w,values)?
 }
 
 priv fn stack_array(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
-    count_args(args,1,255)?
+    // A single authored 3-D argument can contribute an entire band of worksheets.
+    count_args(args,1,4096)?
     let inputs: Vec<Operand> = []
     let vertical = op == "VSTACK"
     let w: u64 = 0
     let h: u64 = 0
     for arg in args {
+        if arg.is_empty() { fail Fault {code:"#VALUE!"} }
+        // An error in an array occupies one element. An argument that
+        // fails before producing an array fails the whole operation.
         let src = operand(mut sheet,arg,depth)?
         w = if vertical { std.num.max(w,src.area.width()) } else { w+src.area.width() }
         h = if vertical { h+src.area.height() } else { std.num.max(h,src.area.height()) }
@@ -107,41 +157,61 @@ priv fn stack_array(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value
 
 priv fn split_array(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
     count_args(args,2,6)?
-    let input = text_at(mut sheet,args,0,depth)?
-    let sep = text_at(mut sheet,args,1,depth)?
-    let line = if args.len()>2 { text_at(mut sheet,args,2,depth)? } else { "" }
-    let skip_empty = option_at(mut sheet,args,3,false,depth)?
-    let mode = int_at(mut sheet,args,4,0,depth)?
-    let pad = if args.len()>5 { scalar(mut sheet,args[5],depth)? } else { Value { error: "#N/A" } }
-    if (sep.is_empty() && line.is_empty()) || pad.matrix>0 || mode<0 || mode>1 { fail Fault { code: "#VALUE!" } }
-    let text = input.clone()
-    let column_sep = sep.clone()
-    let row_sep = line.clone()
-    if mode==1 {
-        text = uppercase(input)
-        column_sep = uppercase(sep)
-        row_sep = uppercase(line)
+    let inputs = Inputs {}
+    add_input(mut inputs,element_operand(mut sheet,args[0],depth)?)
+    let marks = Delimiters {}
+    // Row separators take precedence at the same position.
+    if args.len()>2 && !args[2].is_empty() { collect_delimiters(mut sheet,mut marks,args[2],true,true,depth)? }
+    if !args[1].is_empty() { collect_delimiters(mut sheet,mut marks,args[1],false,true,depth)? }
+    if marks.choices.is_empty() { fail Fault {code:"#VALUE!"} }
+    for i in 3..5 {
+        if i<args.len() && !args[i].is_empty() { add_input(mut inputs,element_operand(mut sheet,args[i],depth)?) }
+        else { add_input(mut inputs,Operand {value:number(0.0)}) }
     }
+    let size = element_count(sheet,inputs)?
+    let pad = if args.len()>5 && !args[5].is_empty() { argument_value(mut sheet,args[5],depth) } else { Value {error:"#N/A"} }
+    if pad.matrix>0 { fail Fault {code:"#VALUE!"} }
+    let rules = date_input(sheet)
+    if inputs.width*inputs.height==1 {
+        return split_fields(mut sheet,input_values(mut sheet,inputs,0,depth)?,marks,pad,rules,false)?
+    }
+    // Nested arrays are not representable in a cell. When the text itself
+    // is a vector Excel keeps the first field of each independent split.
+    let data: Vec<Value> = Vec.with_capacity(size)
+    for i in 0..size {
+        let v = try {
+            let args = input_values(mut sheet,inputs,i,depth)?
+            split_fields(mut sheet,args,marks,pad,rules,true)?
+        } catch { Fault {code} => Value {error:code} }
+        data.push(v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
+}
+
+priv fn split_fields(mut sheet: Sheet,values: Vec<Value>,marks: Delimiters,pad: Value,rules: DateInput,first: bool) -> Value fails { Fault } {
+    if blank(values[0]) { fail Fault { code:"#VALUE!" } }
+    let input = formula_string(values[0])
+    let skip_empty = truth(values[1])?
+    let fold = text_mode(values[2],rules)?
+    let text = if fold { case_key(input) } else { input.clone() }
     let data: Vec<Value> = []
     let widths: Vec<u64> = []
     let width: u64 = 0
     let start: u64 = 0
-    let pos: u64 = 0
+    let at: u64 = 0
     let w: u64 = 0
-    while pos <= text.len() {
-        let end = pos == text.len()
-        let row = end || (!row_sep.is_empty() && pos+row_sep.len()<=text.len() && text[pos..pos+row_sep.len()] == row_sep)
-        let col = !column_sep.is_empty() && pos+column_sep.len()<=text.len() && text[pos..pos+column_sep.len()] == column_sep
-        if !row && !col {
-            pos += std.text.decode_char(text,pos).len
-            continue
-        }
+    while at<=text.len() {
+        let hit = next_delimiter(text,at,marks,fold,false)?
+        let end = hit.start==hit.end
+        let pos = if fold { after_chars(input,start,chars_count(text[at..hit.start])) } else { hit.start }
         if pos>start || !skip_empty {
-            data.push(string_value(input[start..pos].clone()))
+            let field = string_value(input[start..pos].clone())
+            if first { return field }
+            data.push(field)
             w += 1
-            if data.len()>250000 { fail Fault { code: "#SIZE!" } }
+            if data.len()>250000 { fail Fault {code:"#SIZE!"} }
         }
-        if row {
+        if hit.row || end {
             if w>0 {
                 widths.push(w)
                 width = std.num.max(width,w)
@@ -149,8 +219,8 @@ priv fn split_array(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails {
             w = 0
         }
         if end { break }
-        pos += if row { row_sep.len() } else { column_sep.len() }
-        start = pos
+        start = if fold { after_chars(input,pos,chars_count(text[hit.start..hit.end])) } else { hit.end }
+        at = hit.end
     }
     let _ = array_size(width,widths.len())?
     if width*widths.len()==data.len() { return matrix(mut sheet,width,data)? }

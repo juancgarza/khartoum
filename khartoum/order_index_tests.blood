@@ -1,0 +1,74 @@
+namespace khartoum
+
+test "sort once for filled down order statistics including filtered row numbers" {
+    let s=Sheet.from_tsv("3\t1\n5\t0\n1\t1\n3\t1")?
+    s.tabs.push("BILLS")
+    s.tab_rows.push(4)
+    s.tab_cols.push(2)
+    assert s.eval("=LARGE(A1:A4,1)")=="5"
+    assert s.eval("=SMALL(A1:A4,2)")=="3"
+    assert s.eval("=MEDIAN(A1:A4)")=="3"
+    assert s.eval("=PERCENTILE.INC(A1:A4,0.25)")=="2.5"
+    assert s.eval("=SUM(SMALL(A1:A4,{1;4}))")=="6"
+    assert s.criteria.sorted.len()==1
+    assert s.eval("=RANK.EQ(3,A1:A4)")=="2"
+    assert s.eval("=RANK.AVG(3,A1:A4)")=="2.5"
+    assert s.eval("=RANK(5,A1:A4,1)")=="4"
+    assert s.criteria.sorted.len()==2
+    let rows="IF((BILLS!$$A$$1:$$A$$4>=1)*(B1:B4=1),ROW(A1:A4))"
+    assert s.eval("=SMALL($rows,1)")=="1"
+    let built=s.matrix_work
+    assert s.eval("=SMALL($rows,2)")=="3"
+    assert s.eval("=LARGE($rows,1)")=="4"
+    assert s.matrix_work==built
+    assert s.criteria.sorted.len()==3
+    assert s.eval("=SMALL(IF(A1:A4>99,A1:A4),1)")=="#NUM!"
+    assert s.eval("=LARGE(IF(A1:A4>99,A1:A4),1)")=="#NUM!"
+    assert s.criteria.sorted.len()==4
+    s.set("A1","-1")?
+    assert s.criteria.sorted.is_empty()
+    assert s.eval("=SMALL($rows,1)")=="3"
+    assert s.eval("=RANK(3,A1:A4)")=="2"
+}
+
+test "a repeated sort preserves the readers of each input and the request" {
+    let raw="T\tBill\nP\t1\n0\t3\n16384\t2\n32768\t4\n1\t1\n16385\t2\n2\t=SMALL(IF(A1:A3>=2,ROW(A1:A3)),B1)\n16386\t=SMALL(IF(A1:A3>=2,ROW(A1:A3)),B2)\n3\t=RANK(B1,A1:A3)\n16387\t=RANK(B2,A1:A3)"
+    let r=calculate_book(raw,0.0)?
+    assert r.contains("2\t1\t1\t1\t1\n")
+    assert r.contains("16386\t1\t1\t1\t2\n")
+    assert r.contains("16387\t1\t1\t1\t3\n")
+    for key in [2u64,16386,3,16387] {
+        assert r.contains("$key\t20\t0\t32768\t\n")
+    }
+    assert r.contains("2\t20\t1\t1\t\n")
+    assert r.contains("16386\t20\t16385\t16385\t\n")
+    assert !r.contains("16386\t20\t1\t1\t\n")
+}
+
+test "sorted samples never cross worksheets, caller context or calculation passes" {
+    let s=Sheet.from_tsv("1\n2\n3")?
+    s.tabs.push("INPUTS")
+    s.tab_rows.push(3)
+    s.tab_cols.push(1)
+    assert !fixed_sample(s,"IF(A1:A3=1,ROW())")
+    assert !fixed_sample(s,"IF(A1:A3=1,COLUMN( ))")
+    assert !fixed_sample(s,"IF(RAND()>0.2,A1:A3)")
+    assert !fixed_sample(s,"A1:A3+factor")
+    assert !fixed_sample(s,"IF(A1:A3,INDIRECT(\"B3\"))")
+    assert !fixed_sample(s,"A1:A3+@C1:C3")
+    assert !fixed_sample(s,"IF(A1:A3,Ledger[@Fee])")
+    assert fixed_sample(s,"IF('Inputs'!A1:A3>0,ROW('Inputs'!A1:A3))")
+    assert s.eval("=LET(factor,1,SMALL(A1:A3+factor,1))")=="2"
+    assert s.eval("=LET(factor,4,SMALL(A1:A3+factor,1))")=="5"
+    assert s.criteria.sorted.is_empty()
+    assert s.eval("=SMALL(A1:A3,1)")=="1"
+    assert s.criteria.sorted.len()==1
+    reset_workbook_pass(mut s,1)
+    assert s.criteria.sorted.is_empty()
+    let two="T\tL\nT\tR\n0\t1\n16384\t2\n17179869184\t9\n17179885568\t7\n1\t=SMALL(A1:A2,1)\n17179869185\t=SMALL(A1:A2,1)\n2\t=SMALL(IF(A1:A2,ROW()),1)\n16386\t=SMALL(IF(A1:A2,ROW()),1)"
+    let r=calculate_book(two,0.0)?
+    assert r.contains("1\t1\t1\t1\t1\n")
+    assert r.contains("17179869185\t1\t1\t1\t7\n")
+    assert r.contains("2\t1\t1\t1\t1\n")
+    assert r.contains("16386\t1\t1\t1\t2\n")
+}

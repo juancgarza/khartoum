@@ -1,0 +1,110 @@
+namespace khartoum
+
+priv fn cube_fixture() -> Sheet fails { Fault } {
+    let sheet = Sheet.from_tsv("Yard\tDay\tAmount\tGoal\tLot\nWest\t1\t40\t25\t100\nEast\t1\t30\t25\t200\nWest\t2\t20\t25\t100\nNorth\t2\t60\t50\t100\nSouth\t10\t10\t10\t300\nTotal\t\t160\t135\t")?
+    sheet.add_table("Sales","A1:E7",true)?
+    sheet
+}
+
+test "cube identity survives captions, references, tuples and a source edit" {
+    let s = cube_fixture()?
+    s.set("G1","=CUBEMEMBER(\"Sales\",\"[Sales].[Yard].&[west]\",\"North barn\")")?
+    s.set("G2","=CUBEMEMBER(\"ThisWorkbookDataModel\",\"[Measures].[Sum of Amount]\",\"Gross\")")?
+    s.set("G3","=CUBEMEMBER(\"Sales\",G1:G2)")?
+    s.set("G4","=CUBEVALUE(\"Sales\",G3)")?
+    assert s.get("G1")?=="North barn"
+    assert s.get("G3")?=="Sum of Amount"
+    assert s.get("G4")?=="60"
+    assert s.eval("=CUBEMEMBERPROPERTY(\"Sales\",G1,\"MEMBER_CAPTION\")")=="West"
+    assert s.eval("=CUBEMEMBERPROPERTY(\"Sales\",G1,\"MEMBER_UNIQUE_NAME\")")=="[Sales].[Yard].&[West]"
+    assert s.eval("=CUBEVALUE(\"Sales\",G1,G2,\"[Day].&[2]\")")=="20"
+    assert s.eval("=CUBEVALUE(\"Sales\",G1,G2,\"[Day].&[10]\")")==""
+    s.set("C2","18")?
+    assert s.get("G4")?=="38"
+    s.set("A2","North")?
+    assert s.get("G4")?=="20"
+}
+
+test "cube sets and rankings keep stable ties and use natural and alpha orders" {
+    let s = cube_fixture()?
+    s.set("G1","=CUBESET(\"Sales\",\"[Sales].[Yard].[Yard].Members\",\"All yards\",2,\"[Measures].[Amount]\")")?
+    assert s.get("G1")?=="All yards"
+    assert s.eval("=CUBESETCOUNT(G1)")=="4"
+    assert s.eval("=CUBERANKEDMEMBER(\"Sales\",G1,1)")=="North"
+    assert s.eval("=CUBERANKEDMEMBER(\"Sales\",G1,2)")=="West"
+    assert s.eval("=CUBERANKEDMEMBER(\"Sales\",G1,5)")=="#N/A"
+    assert s.eval("=CUBERANKEDMEMBER(\"Sales\",CUBESET(\"Sales\",\"[Day].Members\",,3),2)")=="10"
+    assert s.eval("=CUBERANKEDMEMBER(\"Sales\",CUBESET(\"Sales\",\"[Day].Members\",,5),2)")=="2"
+    assert s.eval("=CUBEVALUE(\"Sales\",G1,\"[Measures].[Amount]\")")=="160"
+    s.set("C3","200")?
+    assert s.eval("=CUBERANKEDMEMBER(\"Sales\",G1,1)")=="East"
+}
+
+test "cube sets filter exact tuple pairs, including nested MDX operations" {
+    let s = cube_fixture()?
+    s.set("G1","=CUBESET(\"Sales\",\"{([Yard].[West],[Day].&[1]),([Yard].[East],[Day].&[2])}\")")?
+    assert s.eval("=CUBEVALUE(\"Sales\",G1,\"[Measures].[Amount]\")")=="40"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"TOPCOUNT([Yard].Members,2,[Measures].[Amount])\",\"[Measures].[Amount]\")")=="120"
+    assert s.eval("=CUBESETCOUNT(CUBESET(\"Sales\",\"NONEMPTY(CROSSJOIN([Yard].MEMBERS,[Day].MEMBERS),[Measures].[Amount])\"))")=="5"
+    assert s.eval("=CUBESETCOUNT(CUBESET(\"Sales\",\"EXCEPT([Day].MEMBERS,{[Day].[1]})\"))")=="2"
+    assert s.eval("=CUBESETCOUNT(CUBESET(\"Sales\",\"INTERSECT([Day].MEMBERS,{[Day].[1]})\"))")=="1"
+    assert s.eval("=CUBESETCOUNT(CUBESET(\"Sales\",\"UNION([Day].MEMBERS,{[Day].[1]})\"))")=="3"
+    assert s.eval("=CUBESETCOUNT(CUBESET(\"Sales\",\"{[Yard].[North]:[Yard].[West]}\"))")=="3"
+    assert s.eval("=CUBERANKEDMEMBER(\"Sales\",\"HEAD(ORDER([Yard].Members,[Measures].[Amount],BASC),1)\",1)")=="South"
+    assert s.eval("=CUBERANKEDMEMBER(\"Sales\",\"TAIL([Yard].Members,2)\",1)")=="South"
+    assert s.eval("=CUBESETCOUNT(CUBESET(\"Sales\",\"FILTER([Yard].Members,[Measures].[Amount]>=60)\"))")=="2"
+    assert s.eval("=CUBESETCOUNT(CUBESET(\"Sales\",\"EXISTS([Yard].Members,[Day].&[2])\"))")=="2"
+    assert s.eval("=CUBESETCOUNT(\"[Yard].Members\")")=="#N/A"
+}
+
+test "cube connections, malformed expressions and duplicate hierarchies" {
+    let s = cube_fixture()?
+    assert s.eval("=CUBEVALUE(\"External\")")=="#NAME?"
+    assert s.eval("=CUBEMEMBER(\"Sales\",\"[Yard].&[Absent]\")")=="#N/A"
+    assert s.eval("=CUBEMEMBER(\"Sales\",\"[Yard].&[Open\")")=="#N/A"
+    assert s.eval("=CUBEMEMBER(\"Sales\",\"[Yard].&[West].&[South]\")")=="#N/A"
+    assert s.eval("=CUBESET(\"Sales\",\"[Yard].Members\",,1)")=="#VALUE!"
+    assert s.eval("=CUBESET(\"Sales\",\"{[Yard].&[West],[Day].&[1]}\")")=="#N/A"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Yard].&[West]\",\"[Yard].&[South]\")")=="#N/A"
+    assert s.eval("=CUBEKPIMEMBER(\"Sales\",\"Budget\",10)")=="#N/A"
+    assert s.eval("=CUBEMEMBERPROPERTY(\"Sales\",\"[Yard].&[West]\",\"NoKey\")")=="#N/A"
+    assert s.eval("=CUBESETCOUNT(CUBESET(\"Sales\",\"{}\"))")=="0"
+    s.set("A2","San José, ] (east)")?
+    assert s.eval("=CUBEMEMBER(\"Sales\",\"[Yard].&[San José, ]] (east)]\")")=="San José, ] (east)"
+}
+
+test "cube relationship uses typed unique lookup keys, including unmatched transactions" {
+    let s = cube_fixture()?
+    s.set("G1","Code")?
+    s.set("H1","Agent")?
+    s.set("G2","100")?
+    s.set("H2","Ana")?
+    s.set("G3","200")?
+    s.set("H3","Kim")?
+    s.add_table("Agents","G1:H3",false)?
+    cube_record(mut s,"Y","Sales")?
+    cube_record(mut s,"YD","Lot\tAgents\tCode")?
+    cube_record(mut s,"YM","Revenue\tAmount\tSUM")?
+    cube_record(mut s,"YM","Revenue Goal\tGoal\tSUM")?
+    assert s.eval("=CUBEVALUE(\"ThisWorkbookDataModel\")")=="160"
+    assert s.eval("=CUBEVALUE(\"ThisWorkbookDataModel\",\"[Agents].[Agent].&[Ana]\")")=="120"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Agents].[Agent].&[]\")")=="10"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Distinct Count of Lot]\")")=="3"
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Measures].[Average of Amount]\")")=="32"
+    assert s.eval("=CUBEMEMBERPROPERTY(\"Sales\",\"[Agents].[Code].&[200]\",\"Agent\")")=="Kim"
+    assert s.eval("=CUBEVALUE(\"Sales\",CUBEKPIMEMBER(\"Sales\",\"Revenue\",KPIGoal,\"target\"))")=="135"
+    assert s.eval("=CUBEVALUE(\"Sales\",CUBEKPIMEMBER(\"Sales\",\"Revenue\",1,\"actual\"))")=="160"
+    s.set("G3","100")?
+    assert s.eval("=CUBEVALUE(\"Sales\",\"[Agents].[Agent].&[Ana]\")")=="#VALUE!"
+}
+
+test "cube model records and ranked spills retain selection handles on replay" {
+    let data = "T\tRows\nB0\t49153\t1\t0\tSales\tYard\tAmount\nY\tSales\nYM\tTurnover\tAmount\tSUM\n16384\tWest\n16385\t2\n32768\tEast\n32769\t6\n49152\tWest\n49153\t3\n"
+    let expr = "6\t=CUBEVALUE(\"Sales\",E2)\n3\t=CUBESET(\"Sales\",\"[Yard].Members\",\"Yards\",2,\"[Measures].[Turnover]\")\n4\t=CUBERANKEDMEMBER(\"ThisWorkbookDataModel\",D1,SEQUENCE(3))\n5\t=CUBEVALUE(\"Sales\",E1)\n"
+    let result = calculate_book("$data$expr",0.0)?
+    assert result.contains("4\t2\t1\t3\tEast\n")
+    assert result.contains("16388\t2\t0\t0\tWest\n")
+    assert result.contains("32772\t16\t0\t0\t#N/A\n")
+    assert result.contains("6\t1\t1\t1\t5\n")
+    assert result.contains("5\t1\t1\t1\t6\n")
+}

@@ -1,0 +1,56 @@
+namespace khartoum
+
+// A long chain of simple cells is different from a deeply nested formula.
+// Unwind on a new precedent and restart only the unfinished expressions,
+// with their completed precedents still cached. Discover the actual path at
+// run time so that lazy branches, names and INDIRECT keep their semantics.
+priv struct CellChain {
+    busy: bool = false,
+    suspended: Vec<u64> = [],
+}
+
+priv fn suspend_cell(mut s: Sheet,id: u64,first: u64) {
+    s.chain.suspended.push(id)
+    // A second attempt records its own dependencies. Keep the edges of
+    // any child that finished while this cell was active.
+    if first<s.edges.len() {
+        let keep: Vec<Dependency> = []
+        while s.edges.len()>first {
+            let edge = s.edges.pop() ?? { break }
+            if edge.owner!=id { keep.push(edge) }
+        }
+        while !keep.is_empty() { s.edges.push(keep.pop() ?? { break }) }
+    }
+    if s.tabs.is_empty() { forget_precedents(mut s,id) }
+    if s.audit.owner==id { s.audit = FormulaAudit { owner:id,detail:s.audit.detail } }
+}
+
+priv fn finish_chain(mut s: Sheet) -> Value {
+    let waiting: Vec<u64> = []
+    let iterative = s.iteration.limit>0
+    let result = Value {}
+    s.chain.busy = true
+    defer { s.chain.busy = false }
+    // Guard pathological recalculation in volatile, branching formulas.
+    let remaining = 4096+s.cells.len()*4
+    while !s.chain.suspended.is_empty() || !waiting.is_empty() {
+        while !s.chain.suspended.is_empty() {
+            let id = s.chain.suspended.pop() ?? { break }
+            waiting.push(id)
+            if iterative { s.iteration.path.push(id) }
+        }
+        let id = waiting.pop() ?? { break }
+        if iterative { let _ = s.iteration.path.pop() ?? id }
+        // Ancestors retain their in-progress markers until resumed, so
+        // a back edge across a suspension is still a genuine cycle.
+        let _ = s.cache.remove(id)
+        if remaining==0 {
+            result = Value { error:"#SIZE!" }
+            s.cache.insert(id,result.clone())
+        } else {
+            remaining -= 1
+            result = evaluate(mut s,id,0)
+        }
+    }
+    result
+}

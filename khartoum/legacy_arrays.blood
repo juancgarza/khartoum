@@ -1,0 +1,189 @@
+namespace khartoum
+
+// Older Excel workbooks distinguish ordinary single-value formulas from
+// formulas entered into a fixed rectangle with Ctrl+Shift+Enter. A missing
+// record leaves the formula free to spill. 0 × 0 requests implicit intersection.
+@derive(Copy)
+priv struct ArrayTarget { width: u64, height: u64 }
+
+priv fn target_record(mut sheet: Sheet,field: str,raw: str) fails { Fault } {
+    let bad = Fault { code: "Invalid array formula destination" }
+    let id = std.num.parse_u64(field[2..]) ?? { fail bad }
+    if id/TAB_SIZE>=sheet.tabs.len() || sheet.array_targets.contains(id) { fail bad }
+    let parts = raw.split("\t")
+    if parts.len()!=2 { fail bad }
+    let w = std.num.parse_u64(parts[0]) ?? { fail bad }
+    let h = std.num.parse_u64(parts[1]) ?? { fail bad }
+    if w!=0 || h!=0 {
+        let _ = array_size(w,h) ?? { fail bad }
+        if id%16384+w>16384 || id%TAB_SIZE/16384+h>TAB_ROWS { fail bad }
+    }
+    sheet.array_targets.insert(id,ArrayTarget {width:w,height:h})
+}
+
+// Crop results to the CSE destination. Repeat a single row/column in its
+// singleton dimension and pad other uncovered positions with #N/A. A scalar
+// (including an error) occupies every selected cell.
+priv fn array_target_value(mut sheet: Sheet,target: ArrayTarget,value: Value,depth: u64) -> Value fails { Fault } {
+    let w = target.width
+    let h = target.height
+    if w==0 || (w==1 && h==1) {
+        let first = value.clone()
+        first.matrix = 0
+        first.singleton = w==1
+        return if blank(first) { Value { number:0.0,numeric:true,singleton:w==1 } } else { first }
+    }
+    let input = as_operand(sheet,value)
+    if input.area.width()==w && input.area.height()==h { return value.clone() }
+    let cells: Vec<Value> = Vec.with_capacity(w*h)
+    for i in 0..w*h { cells.push(broadcast(mut sheet,input,i%w,i/w,depth)) }
+    matrix(mut sheet,w,cells)?
+}
+
+// Reference arguments of SUM, INDEX etc. must remain references. Value
+// arguments such as the text of LEFT or the condition of COUNTIF intersect
+// in older sheets, but may be vectors in dynamic or fixed array formulas.
+priv fn value_operand(mut sheet: Sheet,arg: str,depth: u64) -> Operand fails { Fault } {
+    if !sheet.implicit { return operand(mut sheet,arg,depth)? }
+    let value = scalar(mut sheet,arg,depth)?
+    if sheet.keep_arrays && (value.matrix!=0 || value.singleton) { return as_operand(sheet,value) }
+    value.matrix = 0
+    value.singleton = false
+    Operand { value }
+}
+
+// A pre-dynamic-array summary (SUM, MAX, LARGE, ...) can consume a
+// reference, but arithmetic and scalar functions in its arguments intersect.
+// IF and CHOOSE pass a selected reference through unchanged. Only the
+// selector and its chosen branch are evaluated.
+priv fn summary_source(mut sheet: Sheet,arg: str,depth: u64) -> Operand fails { Fault } {
+    if !sheet.implicit { return lookup_source(mut sheet,arg,depth)? }
+    if depth>128 { fail Fault {code:"#DEPTH!"} }
+    if arg.starts_with("(") && arg.ends_with(")") {
+        let parts = grouped_references(arg)?
+        if parts.len()==1 && parts[0].len()<arg.len() { return summary_source(mut sheet,parts[0],depth+1)? }
+    }
+    let at: u64 = 0
+    let op = if arg.ends_with(")") { word(arg,mut at) } else { "" }
+    if (op=="IF" || op=="CHOOSE" || op=="FILTER") && take(arg,mut at,40) && bound_name(sheet,op)==0 && named(sheet,op).is_empty() {
+        let args = arguments(arg,mut at)?
+        if at==arg.len() {
+            // FILTER's array and selector are arrays, its fallback is a
+            // value argument. Keep the caller's intersection mode only
+            // for that fallback. Nonempty results still reduce in full.
+            if op=="FILTER" {
+                let v=select_array(mut sheet,op,args,depth+1)?
+                return as_operand(sheet,v)
+            }
+            count_args(args,2,if op=="IF" { 3 } else { 255 })?
+            if explicit_array(args[0]) { return lookup_source(mut sheet,arg,depth)? }
+            if op=="CHOOSE" {
+                let i = choice_index(scalar(mut sheet,args[0],depth+1)?,args.len())?
+                return summary_source(mut sheet,args[i],depth+1)?
+            }
+            if truth(scalar(mut sheet,args[0],depth+1)?)? { return summary_source(mut sheet,args[1],depth+1)? }
+            if args.len()<3 { return Operand {value:logical(false)} }
+            return summary_source(mut sheet,args[2],depth+1)?
+        }
+    }
+    // INDEX accepts a calculated array. In particular INDEX(expression,0)
+    // gives SMALL, MATCH and other callers the whole computed column.
+    if ref_call(arg) { return lookup_source(mut sheet,arg,depth)? }
+    if explicit_array(arg) {
+        // An array produced inside a scalar function can reach the
+        // reduction in full. Its sibling references are still scalar
+        // arguments and intersect at the original formula position.
+        let previous = sheet.keep_arrays
+        sheet.keep_arrays = true
+        defer { sheet.keep_arrays = previous }
+        return value_operand(mut sheet,arg,depth)?
+    }
+    if (try resolve_region(mut sheet,arg,depth)) is .Ok(area) {
+        watch_region(mut sheet,area)
+        return Operand {range:true,area}
+    }
+    value_operand(mut sheet,arg,depth)?
+}
+
+priv fn explicit_array(text: str) -> bool {
+    if !text.contains("{") && !text.contains("(") { return false }
+    contains_call(text," LET LAMBDA SEQUENCE RANDARRAY TEXTSPLIT MAKEARRAY MMULT MINVERSE MUNIT TRANSPOSE FREQUENCY LINEST LOGEST TREND GROWTH FILTER SORT SORTBY HSTACK VSTACK GROUPBY PIVOTBY UNIQUE TAKE DROP TOCOL TOROW CHOOSECOLS CHOOSEROWS WRAPROWS WRAPCOLS EXPAND MAP BYROW BYCOL SCAN ",true)
+}
+
+priv fn legacy_call(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    // Functions with array inputs evaluate their nested expressions as
+    // arrays. Restore the caller's mode on every exit, including faults.
+    let array_inputs = matches(" T N LET LAMBDA MMULT MDETERM MINVERSE TRANSPOSE FREQUENCY FILTER SORT SORTBY HSTACK VSTACK GROUPBY PIVOTBY UNIQUE TAKE DROP TOCOL TOROW CHOOSECOLS CHOOSEROWS MAP REDUCE BYROW BYCOL SCAN LINEST LOGEST TREND GROWTH AGGREGATE ",op)
+    if array_inputs { sheet.implicit = false }
+    let v = try call_function(mut sheet,op,args,depth)
+    sheet.implicit = true
+    let value = v?
+    if sheet.keep_arrays { return value }
+    value.matrix = 0
+    value.singleton = false
+    value
+}
+
+// INDEX applied to arrays of row and column numbers selects a grid of values.
+// Reference consumers must not silently treat the top-left pick as the only
+// one. The scalar form still returns an address, including whole slices.
+priv fn index_arg(mut s: Sheet,args: Vec<str>,i: u64,depth: u64) -> Value fails { Fault } {
+    if args.len()<=i || args[i].is_empty() { return number(0.0) }
+    scalar(mut s,args[i],depth)?
+}
+
+priv fn index_area_arg(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    if args.len()<4 || args[3].is_empty() { return number(1.0) }
+    scalar(mut sheet,args[3],depth)?
+}
+
+// In old array formulas a whole position is sometimes reconstructed
+// from the fractional part of a packed row and column. After scaling
+// by 10^6 the position can land just below the intended integer. This
+// empirical tolerance is local to INDEX. Preserve ordinary truncation,
+// the zero-axis selector and the full value in all other calculations.
+priv fn index_axis(v: Value,rules: DateInput) -> i64 fails { Fault } {
+    if v.numeric && v.number>0.0 && v.number<=1048576.0 {
+        let nearest=std.f64.round(v.number)
+        if nearest>=1.0 && std.f64.abs(nearest-v.number)<=2e-9 { return nearest.to_i64() }
+    }
+    integer_value(v,rules)?
+}
+
+priv fn index_picks(mut s: Sheet,sources: Vec<Operand>,r: Value,c: Value,areas: Value,short: bool,depth: u64) -> Value fails { Fault } {
+    let ys = as_operand(s,r)
+    let xs = as_operand(s,c)
+    let regions=as_operand(s,areas)
+    let w = std.num.max(std.num.max(ys.area.width(),xs.area.width()),regions.area.width())
+    let h = std.num.max(std.num.max(ys.area.height(),xs.area.height()),regions.area.height())
+    let n = array_size(w,h)?
+    let data: Vec<Value> = Vec.with_capacity(n)
+    let rules = date_input(s)
+    for i in 0..n {
+        let v = try {
+            let row = index_axis(broadcast(mut s,ys,i%w,i/w,depth),rules)?
+            let col = index_axis(broadcast(mut s,xs,i%w,i/w,depth),rules)?
+            let which = integer_value(broadcast(mut s,regions,i%w,i/w,depth),rules)?
+            if which<1 || which>sources.len().to_i64() { fail Fault {code:"#REF!"} }
+            let src=sources[which.to_u64()-1]
+            let dx=src.area.width()
+            let dy=src.area.height()
+            if short && dy==1 {
+                col = row
+                row = 1
+            }
+            if row<0 || col<0 { fail Fault {code:"#VALUE!"} }
+            if short && src.value.matrix==0 && dy>1 && dx>1 { fail Fault {code:"#REF!"} }
+            if row>dy.to_i64() || col>dx.to_i64() { fail Fault {code:"#REF!"} }
+            let x = if col>0 { col.to_u64()-1 } else { 0 }
+            let y = if row>0 { row.to_u64()-1 } else { 0 }
+            if sources.len()>1 {
+                let key=src.area.key(y*dx+x)
+                watch(mut s,key,key)
+            }
+            item(mut s,src,y*dx+x,depth)
+        } catch { Fault {code} => Value {error:code} }
+        data.push(move v)
+    }
+    matrix(mut s,w,data)?
+}

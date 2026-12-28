@@ -1,0 +1,109 @@
+namespace khartoum
+
+test "scalar cells release intermediate arrays after a success or an error" {
+    let s = Sheet.new()
+    for row in 1..101 {
+        s.set("A$row","=SUM(SEQUENCE(64)^2)")?
+        assert s.get("A$row")?=="89440"
+        assert s.eval("=SUM(SEQUENCE(25))/0")=="#DIV/0!"
+    }
+    assert s.allocated==0
+    assert s.arrays.is_empty()
+    assert s.eval_grid("=SEQUENCE(2,2)",true)?=="1,2\n3,4"
+    assert s.allocated==0
+}
+
+test "nested precedents retain cached spills and arrays in record fields" {
+    let s = Sheet.new()
+    s.set("A1","=SUM(SEQUENCE(3))+SUM(B1#)+SUM(SEQUENCE(4))")?
+    s.set("B1","=SEQUENCE(3,1,11)")?
+    s.set("C1","=ENTITY(\"Data\",\"Prices\",SEQUENCE(3,1,7))")?
+    assert s.get("A1")?=="52"
+    assert s.eval("=SUM(B1#)")=="36"
+    assert s.eval("=SUM(C1.Prices)")=="24"
+    assert s.eval("=SUM(SEQUENCE(6))")=="21"
+    assert s.eval("=INDEX(B1#,3)")=="13"
+    assert s.eval("=INDEX(C1.Prices,2)")=="8"
+    s.enable_spills()
+    assert s.get("A1")?=="52"
+    assert s.get("B3")?=="13"
+    assert s.eval("=SUM(C1.Prices)")=="24"
+}
+
+test "a failed array reservation leaves the live count intact and workbook work is bounded" {
+    let s = Sheet.new()
+    s.allocated = 1999998
+    assert s.eval("=SUM(SEQUENCE(3))")=="#SIZE!"
+    assert s.eval("=SUM(SEQUENCE(2))")=="3"
+    assert s.allocated==1999998
+    s.tabs.push("tab")
+    s.tab_rows.push(0)
+    s.tab_cols.push(0)
+    s.matrix_work = 63999998
+    assert s.eval("=SUM(SEQUENCE(2))")=="3"
+    assert s.eval("=SUM(SEQUENCE(2))")=="#SIZE!"
+    assert s.matrix_work==64000000
+    assert s.allocated==1999998
+}
+
+test "wide rows retain logical size and the calculated blank tail in lookups" {
+    let s = Sheet.from_tsv("1\t32\t61")?
+    assert s.eval("=MATCH(3,MONTH(1:1),0)")=="3"
+    assert s.eval("=INDEX(MONTH(1:1),1,16384)")=="1"
+    assert s.eval("=COLUMNS(MONTH(1:1))")=="16384"
+    assert s.eval("=SUM(1:1+1)")=="16478"
+    assert s.eval("=SUM(LEN(1:1))")=="5"
+    assert s.eval("=INDEX(IF(1:1=0,3,5),1,16384)")=="3"
+    assert s.eval("=INDEX(2:2+3,1,16384)")=="3"
+    assert s.eval("=INDEX(1:1+{1,2},1,16384)")=="#N/A"
+    s.set("A2","=MATCH(4,MONTH(1:1),0)")?
+    assert s.get("A2")?=="#N/A"
+    s.set("XFD1","92")?
+    assert s.get("A2")?=="16384"
+    let r = calculate_book("T\tView\nT\tData\n0\t=INDEX(Data!2:3,2,MATCH(3,MONTH(Data!2:2),0))\n17179885570\t61\n17179901954\t8",0.0)?
+    assert r.contains("0\t1\t1\t1\t8\n")
+}
+
+test "a sparse prefix expands for actual grid spills and validation lists" {
+    let s = Sheet.from_tsv("3\t4")?
+    s.enable_spills()
+    s.set("A2","=A1:ANJ1+1")?
+    assert s.get("A2")?=="4"
+    assert s.get("ANJ2")?=="1"
+    assert s.eval("=SUM(A2#)")=="1057"
+    s.set("A3","=C1:D1100+5")?
+    assert s.get("B1102")?=="5"
+    assert s.eval("=ROWS(A3#)")=="1100"
+    let results = calculate_book("T\tView\n0\t1\nU0\tA1:A1024+1",0.0)?
+    assert results.split("\n").len()==1025
+    assert results.contains("\t1\t1\t1024\t2\n")
+    assert results.ends_with("\t1\t1\t1024\t1\n")
+}
+
+test "a spill keeps its final vector without pinning the entire expression or changing published handles" {
+    let s=Sheet.new()
+    for i in 1..81 {
+        s.set("A$i","=SORT(SEQUENCE(80)+1,1,-1)")?
+        assert s.get("A$i")?=="81"
+    }
+    assert s.allocated==6400
+    assert s.arrays.len()==80
+    assert s.eval("=SUM(A40#)")=="3320"
+    assert s.eval("=INDEX(A1#,80)+INDEX(A80#,79)")=="5"
+    s.set("B1","=SUM(SEQUENCE(20))+SUM(C1#)+SUM(SEQUENCE(20))")?
+    s.set("C1","=SEQUENCE(5)+2")?
+    assert s.get("B1")?=="445"
+    assert s.allocated==6405
+    assert s.eval("=INDEX(C1#,4)")=="6"
+    assert s.eval("=INDEX(A1#,80)")=="2"
+}
+
+test "record arrays survive reclamation on both sides of a pinned handle" {
+    let s=Sheet.new()
+    s.set("A1","=ENTITY(\"Scores\",\"Tags\",SEQUENCE(5)+1,\"Totals\",SEQUENCE(4)^2)")?
+    assert s.eval("=SUM(A1.Tags)")=="20"
+    assert s.eval("=SUM(A1.Totals)")=="30"
+    // Nine values, one record and two field descriptors remain live.
+    assert s.allocated==12
+    assert s.eval("=SUM(A1.Tags)+SUM(A1.Totals)")=="50"
+}

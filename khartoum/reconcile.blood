@@ -1,0 +1,225 @@
+namespace khartoum
+
+// Keep the source rows so a human can audit every member of a split
+// payment. Keys never leave the evaluator and are never parsed as code.
+@derive(std.Json)
+priv struct ReconcileSource {
+    frame: DataFrame,
+    keys: Vec<str>,
+    amount: str = "",
+}
+
+@derive(std.Json)
+priv struct ReconcileRequest {
+    left: ReconcileSource,
+    right: ReconcileSource,
+    duplicates: str = "review",
+    text: str = "exact",
+    tolerance: str = "",
+    decimals: str = "",
+}
+
+@derive(std.Json)
+priv struct ReconcileGroup {
+    status: str = "",
+    left: Vec<u64> = [],
+    right: Vec<u64> = [],
+    bad_key: u64 = 0,
+    bad_left: Vec<u64> = [],
+    bad_right: Vec<u64> = [],
+    left_total: str = "",
+    right_total: str = "",
+    delta: str = "",
+}
+
+@derive(std.Json)
+priv struct ReconcileReport {
+    matched: u64 = 0,
+    left_only: u64 = 0,
+    right_only: u64 = 0,
+    duplicate: u64 = 0,
+    invalid_key: u64 = 0,
+    invalid_amount: u64 = 0,
+    difference: u64 = 0,
+    repeated: u64 = 0,
+    groups: Vec<ReconcileGroup> = [],
+}
+
+priv struct ReconcileMoney {
+    places: f64 = -1.0,
+    scale: f64 = 1.0,
+    tolerance: f64 = 0.0,
+}
+
+priv struct ReconcileAmount {
+    total: f64 = 0.0,
+    invalid: Vec<u64> = [],
+}
+
+// Length-prefix each type-tagged component. In particular ("ab","c")
+// cannot collide with ("a","bc"), and the text "7" is a different ID
+// from the number 7. Never match two missing IDs, even in grouping mode.
+priv fn index_reconciliation(source: ReconcileSource,mode: str,is_left: bool,mut groups: Vec<ReconcileGroup>,mut slots: Map<str,u64>) -> u64 fails { Fault } {
+    frame_check(source.frame)?
+    let w=source.frame.columns.len()
+    let rows=frame_rows(source.frame)
+    if w>64 || rows==0 { fail Fault {code:"Use 1 to 64 columns with at least one record on each side."} }
+    let fields=data_indices(source.frame,source.keys)?
+    let amount=if source.amount.is_empty() { w } else { data_column(source.frame,source.amount)? }
+    for field in fields {
+        if amount==field { fail Fault {code:"Choose a value column outside the matching keys."} }
+    }
+    for row in 0..rows {
+        let key=""
+        let bad: u64=0
+        for j in 0..fields.len() {
+            let raw=source.frame.cells[row*w+fields[j]].clone()
+            if !table_populated(raw) {
+                bad=j+1
+                break
+            }
+            let part=if raw.starts_with("s") && mode=="exact" { raw.clone() }
+                else if raw.starts_with("s") && mode=="clean" { "s${comparison_key(raw[1..].trim())}" }
+                else { analysis_key(raw) }
+            key.push("${part.len()}:$part")
+        }
+        let slot=if bad==0 { slots.get(key) ?? groups.len() } else { groups.len() }
+        if slot==groups.len() {
+            if bad==0 { slots.insert(move key,slot) }
+            groups.push(ReconcileGroup {bad_key:bad})
+        }
+        if is_left { groups[slot].left.push(row+1) }
+        else { groups[slot].right.push(row+1) }
+    }
+    amount
+}
+
+priv fn reconciliation_money(q: ReconcileRequest) -> ReconcileMoney fails { Fault } {
+    let amounts=!q.left.amount.is_empty()
+    if amounts!=!q.right.amount.is_empty() || (!amounts && (!q.tolerance.is_empty() || !q.decimals.is_empty())) {
+        fail Fault {code:"Compare amounts on both sides or omit amounts and rounding options."}
+    }
+    let money=ReconcileMoney {}
+    if !q.tolerance.is_empty() {
+        let invalid=Fault {code:"Use a finite, nonnegative tolerance."}
+        money.tolerance=std.num.parse_f64(q.tolerance) ?? {fail invalid}
+        if !std.f64.is_finite(money.tolerance) || money.tolerance<0.0 { fail invalid }
+    }
+    if !q.decimals.is_empty() {
+        if q.decimals.len()!=1 || q.decimals.byte(0)<48 || q.decimals.byte(0)>54 {
+            fail Fault {code:"Choose zero to six decimal places."}
+        }
+        money.places=(q.decimals.byte(0)-48).to_f64()
+        money.scale=std.f64.pow(10.0,money.places)
+    }
+    money
+}
+
+// When rounding is requested, use the worksheet ROUND rule per line,
+// then accumulate exact integer units. Check the difference in those
+// units too, before dividing. Otherwise keep unrounded inputs and
+// compensate for cancellation, including refunds against large charges.
+priv fn reconciliation_sum(frame: DataFrame,column: u64,rows: Vec<u64>,money: ReconcileMoney) -> ReconcileAmount fails { Fault } {
+    let w=frame.columns.len()
+    let sum=StableSum {}
+    let invalid: Vec<u64> = []
+    for row in rows {
+        let raw=frame.cells[(row-1)*w+column].clone()
+        if !raw.starts_with("n") { invalid.push(row); continue }
+        let amount=data_value(raw).number
+        if money.places>=0.0 {
+            let units=std.f64.round(decimal_round("ROUND",amount,money.places)?*money.scale)
+            if std.f64.abs(units)>9007199254740991.0 || std.f64.abs(sum.value+units)>9007199254740991.0 {
+                invalid.push(row)
+                continue
+            }
+            sum.value+=units
+        } else {
+            if !std.f64.is_finite(sum.value+amount) { invalid.push(row); continue }
+            add_term(mut sum,amount)
+        }
+    }
+    let total=sum_result(sum)
+    if !std.f64.is_finite(total) && invalid.is_empty() { invalid.push(rows[rows.len()-1]) }
+    ReconcileAmount {total,invalid:move invalid}
+}
+
+priv fn reconcile(q: ReconcileRequest) -> ReconcileReport fails { Fault } {
+    if q.left.keys.is_empty() || q.left.keys.len()>4 || q.left.keys.len()!=q.right.keys.len() {
+        fail Fault {code:"Choose one to four key columns in the same order on both sides."}
+    }
+    if q.duplicates!="review" && q.duplicates!="group" {
+        fail Fault {code:"Choose whether to review or group repeated keys."}
+    }
+    if q.text!="exact" && q.text!="fold" && q.text!="clean" {
+        fail Fault {code:"Choose exact, case-insensitive or trimmed case-insensitive text matching."}
+    }
+    let money=reconciliation_money(q)?
+    let result=ReconcileReport {}
+    let index: Map<str,u64> = Map.new()
+    let left=index_reconciliation(q.left,q.text,true,mut result.groups,mut index)?
+    let right=index_reconciliation(q.right,q.text,false,mut result.groups,mut index)?
+    let compare=!q.left.amount.is_empty()
+    for i in 0..result.groups.len() {
+        let missing_left=result.groups[i].left.is_empty()
+        let missing_right=result.groups[i].right.is_empty()
+        let repeated=result.groups[i].left.len()>1 || result.groups[i].right.len()>1
+        if repeated { result.repeated+=1 }
+        let delta=0.0
+        if compare {
+            let a=reconciliation_sum(q.left.frame,left,result.groups[i].left,money)?
+            let b=reconciliation_sum(q.right.frame,right,result.groups[i].right,money)?
+            if !missing_left && a.invalid.is_empty() { result.groups[i].left_total=data_number(a.total/money.scale) }
+            if !missing_right && b.invalid.is_empty() { result.groups[i].right_total=data_number(b.total/money.scale) }
+            if !missing_left && !missing_right && a.invalid.is_empty() && b.invalid.is_empty() {
+                let units=a.total-b.total
+                if !std.f64.is_finite(units) || (money.places>=0.0 && std.f64.abs(units)>9007199254740991.0) {
+                    fail Fault {code:"An amount difference exceeds the supported numeric range."}
+                }
+                delta=units/money.scale
+                result.groups[i].delta=data_number(delta)
+            }
+            result.groups[i].bad_left=a.invalid.clone()
+            result.groups[i].bad_right=b.invalid.clone()
+        }
+        // One verdict per key. Record bad rows and every group member
+        // separately so overlapping problems can still be inspected.
+        let status="matched"
+        if result.groups[i].bad_key!=0 {
+            status="invalid_key"
+            result.invalid_key+=1
+        } else if !result.groups[i].bad_left.is_empty() || !result.groups[i].bad_right.is_empty() {
+            status="invalid_amount"
+            result.invalid_amount+=1
+        } else if repeated && q.duplicates=="review" {
+            status="duplicate"
+            result.duplicate+=1
+        } else if missing_right {
+            status="left_only"
+            result.left_only+=1
+        } else if missing_left {
+            status="right_only"
+            result.right_only+=1
+        } else if std.f64.abs(delta)>money.tolerance {
+            status="difference"
+            result.difference+=1
+        } else {
+            result.matched+=1
+        }
+        result.groups[i].status=move status
+    }
+    result
+}
+
+@export("reconcile_tables")
+pub fn reconcile_tables(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text=std.text.from_utf8_slice(input) ?? { return 0 }
+    let result=try {
+        let request=std.json.decode<ReconcileRequest>(text) ?? {fail Fault {code:"Expected two typed tables."}}
+        std.json.encode(reconcile(request)?)
+    } catch {Fault {code} => "\x01$code"}
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

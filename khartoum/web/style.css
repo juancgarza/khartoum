@@ -432,9 +432,10 @@ dialog,
   box-shadow: 0 10px 34px var(--shadow);
   color: var(--ink);
 }
+/* Open menus must remain clickable over the watch and trace windows. */
 #menu {
   position: fixed;
-  z-index: 20;
+  z-index: 40;
   padding: 5px;
   max-height: 70dvh;
   overflow: auto;
@@ -848,5 +849,121 @@ td .dropdown svg {
 .chart-dialog{width:min(556px,96%);overflow:auto}
 .chart-dialog .check{margin-right:4px}
 .chart-dialog .row:has(.check){flex-wrap:wrap}
-.chart-dialog .plot-preview{height:220px;border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.chart-dialog .plot-preview{aspect-ratio:240/133;border:1px solid var(--line);border-radius:4px;overflow:hidden}
 .chart-dialog button.danger{color:var(--danger)}
+
+.validation-messages summary{font-weight:600;font-size:13px;cursor:pointer;color:var(--accent)}
+.validation-messages>:not(summary){margin-top:9px}
+.validation-messages select{max-width:45%}
+#grid td.invalid-entry:after{content:"";position:absolute;inset:0;pointer-events:none;border:2px solid var(--danger);border-radius:50%}
+#stats{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.panel.sort-panel{width:min(620px,95%)}
+.sort-panel section>.row:first-child>select{flex:1}
+.sort-panel section>.row:first-child>.check{flex:none}
+.sort-panel .levels{gap:14px}
+.sort-panel .levels .row select:nth-child(2){max-width:145px}
+.sort-panel .levels .row select:nth-child(3){max-width:100px}
+.sort-entry>*+*{margin-top:6px}
+.sort-entry input[type=color]{padding:3px;width:85px;height:34px}
+.sort-entry [hidden]{display:none!important}
+@media(max-width:540px){
+ .sort-entry .row{flex-wrap:wrap}
+ .sort-entry .row select:first-child{flex:1 0 100%}
+ .sort-entry .row select:nth-child(2){flex:1}
+ .sort-panel .levels{gap:20px}
+}
+
+.filter-panel section [hidden]{display:none!important}
+.filter-panel .row select{flex:1}
+.filter-panel .row input:not([type=checkbox]){flex:1}
+.filter-panel input[type=color]{width:100px;height:36px;padding:3px}
+
+.sheet-permissions{display:grid;grid-template-columns:1fr 1fr;gap:12px 8px;border-top:1px solid var(--line);padding:14px 0 6px}
+#tabs .protected-tab:before{content:"";display:inline-block;flex:none;width:11px;height:12px;background:currentColor;clip-path:polygon(0 40%,15% 40%,15% 21%,29% 4%,71% 4%,85% 21%,85% 40%,70% 40%,70% 25%,61% 17%,39% 17%,30% 25%,30% 40%,100% 40%,100% 100%,0 100%)}
+#bar textarea[readonly]{color:var(--muted);cursor:default}
+@media(max-width:490px){
+ .sheet-permissions{grid-template-columns:100%;gap:9px}
+}
+
+#grid td.text-across,.paper-cell.text-across{overflow:visible}
+#grid td.text-across:not(.focus):not(.pinned-col):not(.handle),.paper-cell.text-across{z-index:1}
+#grid .pinned-row td.text-across,#grid td.pinned-col.text-across{z-index:7}
+#grid td.text-across>span,.paper-cell.text-across>span{flex:0 0 calc(100% + var(--borrow));margin-left:var(--back);pointer-events:none;white-space:pre}
+
+.chart-options{border-block:1px solid var(--line);padding:7px 0;font:12px var(--sans)}
+.chart-options summary{cursor:pointer;color:var(--strong)}
+.chart-options .chart-titles{display:flex;gap:8px;margin:6px 0}
+.chart-series{display:grid;gap:4px;margin-top:8px;max-height:190px;overflow:auto}
+.chart-dialog .chart-series .row>strong{font:600 13px var(--sans);flex:1;min-width:60px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chart-dialog .chart-series input[type=color]{width:30px;height:26px;padding:1px}
+.chart-dialog .chart-series select{width:105px;font-size:12px;padding:2px 7px}
+.chart-dialog .chart-series .check{font-size:12px}
+.chart-dialog .plot-preview>svg{width:100%;height:100%;display:block}
+.chart-dialog .plot-preview{background:white}
+@media(max-width:560px){.chart-dialog .chart-series .row{gap:5px}.chart-dialog .chart-series select{width:80px}.chart-dialog .chart-series .row>strong{max-width:108px}.chart-dialog .chart-titles{flex-wrap:wrap}}
+
+.chart-analysis>.row{margin:7px 0;flex-wrap:wrap}
+.chart-analysis>.row>.field{min-width:84px}
+.chart-analysis .check{align-self:flex-end;margin-bottom:8px}
+.chart-options [hidden]{display:none!important}
+
+.chart-dialog .chart-modern,.chart-modern .modern-group{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
+.chart-dialog .chart-modern{border-block:1px solid var(--edge);padding:10px 0}
+.chart-dialog .chart-modern [hidden],.chart-dialog .chart-modern[hidden]{display:none!important}
+.chart-modern .row{align-items:end;flex-wrap:wrap}
+.chart-modern .field{min-width:120px}
+.chart-modern .check{align-self:center}
+.chart-modern .row:has(.field) .check{align-self:end;padding-bottom:9px}
+@media(max-width:540px){
+  .chart-dialog form>section>.row{flex-wrap:wrap}
+  .chart-dialog .field{min-width:120px;max-width:100%}
+}
+
+.chart-dialog .pair-options,.chart-dialog .pair-fields{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
+.chart-dialog .pair-options[hidden],.chart-dialog .pair-options [hidden]{display:none!important}
+.chart-dialog .pair-options{border-block:1px solid var(--line);padding:9px 0}
+.chart-dialog .pair-list{display:grid;grid-template-columns:minmax(0,1fr);gap:3px}
+.chart-dialog .pair-row{display:flex;gap:6px;align-items:end;padding-bottom:7px}
+.chart-dialog .pair-row .field{min-width:0;flex:1}
+.chart-dialog .pair-row .field:first-child{flex:1.4}
+.chart-dialog .pair-row input{padding-inline:6px;font-size:13px}
+.chart-dialog .pair-row button{font-size:12px;padding:8px}
+.chart-dialog .pair-fields>button{justify-self:start}
+@media(max-width:560px){
+  .chart-dialog .pair-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .chart-dialog .pair-row .field:first-child{grid-column:1/3}
+  .chart-dialog .pair-row button{grid-area:1/3}
+}
+
+.chart-dialog .chart-round[hidden],.chart-dialog .chart-round [hidden]{display:none!important}
+.chart-dialog form>section>.row[hidden],.chart-dialog .field[hidden]{display:none!important}
+.chart-dialog form>.row:last-child{position:sticky;bottom:-20px;z-index:1;background:var(--panel);padding:10px 0 14px;margin-bottom:-12px;border-top:1px solid var(--line)}
+.chart-dialog .plot-pane{min-width:0;margin:10px 0 14px;display:grid;gap:10px;align-content:center}
+.chart-dialog .plot-preview:empty{display:none}
+@media(min-width:980px){
+  .panel.chart-dialog{width:min(1100px,96vw);overflow:hidden}
+  .chart-dialog form{max-height:calc(92dvh - 42px);display:grid;grid-template-columns:1fr 1fr;grid-template-rows:auto minmax(0,1fr) auto auto;column-gap:20px}
+  .chart-dialog form>.row:first-child{grid-area:1/1/2/-1}
+  .chart-dialog form>section{grid-area:2/1;overflow:auto;min-width:0;padding:2px 12px 2px 1px}
+  .chart-dialog form>.plot-pane{grid-area:2/2}
+  .chart-dialog form>.problem{grid-area:3/1/4/-1}
+  .chart-dialog form>.row:last-child{position:static;grid-area:4/1/5/-1}
+}
+@media(max-width:560px){
+  .chart-dialog form>section{gap:9px}
+  .chart-dialog .pair-row:has(.field[hidden]){grid-template-columns:repeat(2,minmax(0,1fr))}
+  .chart-dialog .pair-row:has(.field[hidden]) .field:first-child{grid-column:1}
+  .chart-dialog .pair-row:has(.field[hidden]) button{grid-column:2}
+}
+
+.chart-dialog .view-options>.row{margin-top:10px;flex-wrap:wrap}
+.chart-dialog .view-options .field{min-width:108px}
+.chart-dialog .view-options .check{padding-right:8px}
+
+#grid.painting td,#grid.painting td *{cursor:crosshair}
+#tools #formatPainter.repeat{box-shadow:inset 0 -3px var(--accent)}
+
+.cell-lines{width:100%;height:100%;position:absolute;inset:0;pointer-events:none;overflow:hidden}
+#grid td.oriented>span,.paper-cell.oriented>span{white-space:pre;overflow:hidden}
+#grid td.oriented>span.wrapped,.paper-cell.oriented>span.wrapped{white-space:pre-wrap;overflow-wrap:anywhere}

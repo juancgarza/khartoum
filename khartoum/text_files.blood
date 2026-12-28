@@ -1,0 +1,147 @@
+namespace khartoum
+
+// A path is an exact workbook key. The host decodes a file selected by the
+// user, then sends its text and decoder identity. No file or URL is opened
+// from a formula. A different encoding requires an explicit re-import.
+@derive(std.Json)
+priv struct TextFile { path: str, encoding: str, text: str }
+
+priv fn text_encoding(input: str) -> str fails { Fault } {
+    let code = uppercase(input).replace("_","-")
+    if matches(" UTF-8 UTF8 65001 ",code) { return "utf-8" }
+    if matches(" UTF-16 UTF-16LE UTF16 UTF16LE 1200 ",code) { return "utf-16le" }
+    if matches(" UTF-16BE UTF16BE 1201 ",code) { return "utf-16be" }
+    if matches(" WINDOWS-1252 CP1252 1252 ISO-8859-1 LATIN1 28591 ",code) { return "windows-1252" }
+    if matches(" WINDOWS-1251 CP1251 1251 ",code) { return "windows-1251" }
+    if matches(" WINDOWS-1250 CP1250 1250 ",code) { return "windows-1250" }
+    if matches(" SHIFT-JIS SJIS 932 ",code) { return "shift_jis" }
+    if matches(" GBK GB2312 936 ",code) { return "gbk" }
+    if matches(" BIG5 950 ",code) { return "big5" }
+    if matches(" EUC-KR 949 ",code) { return "euc-kr" }
+    fail Fault { code: "#VALUE!" }
+}
+
+priv fn text_file_record(mut s: Sheet,raw: str) fails { Fault } {
+    let bad = Fault { code: "Invalid text file source" }
+    if raw.len()>16777216 || s.files.len()>=64 { fail bad }
+    let file = std.json.decode<TextFile>(raw) ?? { fail bad }
+    if file.path.trim().is_empty() || chars_count(file.path)>2048 || file.path.contains("\n") ||
+       file.path.contains("\r") || file.path.contains("\x00") || file.text.contains("\x00") ||
+       file.text.len()>4194304 || s.files.contains(file.path) { fail bad }
+    file.encoding = text_encoding(file.encoding) ?? { fail bad }
+    s.file_bytes += file.text.len()
+    if s.file_bytes>12582912 { fail bad }
+    let path = file.path.clone()
+    s.files.insert(move path,move file)
+}
+
+priv fn file_delimiters(mut s: Sheet,mut p: TextLayout,arg: str,depth: u64) fails { Fault } {
+    let src = operand(mut s,arg,depth)?
+    let n = array_size(src.area.width(),src.area.height())?
+    let bad = Fault { code: "#VALUE!" }
+    if n>16383 || (src.area.width()>1 && src.area.height()>1) { fail bad }
+    for index in 0..n {
+        let value = fetch(mut s,src,index,depth)?
+        if n==1 && value.string {
+            p.delimiter = value.text.clone()
+            return
+        }
+        if !value.numeric || value.number<1.0 || value.number>4194304.0 ||
+           value.number!=std.f64.trunc(value.number) { fail bad }
+        p.breaks.push(value.number.to_u64())
+    }
+}
+
+priv fn file_formula(mut s: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let csv = op=="IMPORTCSV"
+    count_args(args,1,if csv { 4 } else { 6 })?
+    let bad = Fault { code: "#VALUE!" }
+    s.needs_full = true
+    let path = text_at(mut s,args,0,depth)?
+    if path.trim().is_empty() || chars_count(path)>2048 || path.contains("\r") || path.contains("\n") || path.contains("\x00") { fail bad }
+    let p = TextLayout { day_first: s.day_first, date1904:s.day_offset!=0 }
+    if csv { p.delimiter = "," }
+    else if args.len()>1 && !args[1].is_empty() { file_delimiters(mut s,mut p,args[1],depth)? }
+    let index: u64 = if csv { 1 } else { 2 }
+    p.skip_rows = int_at(mut s,args,index,0,depth)?
+    p.take_rows = int_at(mut s,args,index+1,1048576,depth)?
+    let encoding = "utf-8"
+    if !csv && args.len()>4 && !args[4].is_empty() { encoding = text_encoding(text_at(mut s,args,4,depth)?)? }
+    let locale: u64 = if csv { 3 } else { 5 }
+    if args.len()>locale && !args[locale].is_empty() { text_locale(mut p,text_at(mut s,args,locale,depth)?)? }
+    check_layout(p)?
+    if s.files.lookup(path) is .Some(file) {
+        if file.encoding!=encoding { fail bad }
+        s.text_scanned += file.text.len()
+        if s.text_scanned>67108864 { fail Fault { code: "#SIZE!" } }
+        let rows = text_rows(file.text,[],p)?
+        let data: Vec<Value> = Vec.with_capacity(rows.width*rows.count)
+        for y in rows.first..rows.first+rows.count {
+            let start = text_start(rows,y)
+            for x in 0..rows.width {
+                if start+x>=rows.ends[y] { data.push(Value {}) }
+                else {
+                    let result = text_cell(rows.fields[start+x],p,x,s.now)
+                    data.push(move result.value)
+                }
+            }
+        }
+        return matrix(mut s,rows.width,data)?
+    }
+    let request: Vec<str> = [op.clone(),path.clone(),encoding.clone()]
+    let key = std.json.encode(request)
+    if !s.responses.contains(key) {
+        s.record_bytes += key.len()
+        if s.requests.len()>=8192 || s.record_bytes>16777216 { fail Fault { code: "#SIZE!" } }
+        s.requests.push(key.clone())
+        s.responses.insert(move key,Value { error: "#BLOCKED!" })
+    }
+    fail Fault { code: "#BLOCKED!" }
+}
+
+@derive(std.Json)
+priv struct TextTask {
+    layout: TextLayout, text: str = "", lines: Vec<str> = [], locale: str = "",
+    preview: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct TextGrid {
+    width: u64, height: u64, total: u64, cells: Vec<str> = [],
+}
+
+// The first byte is a storage hint. Empty fields remain empty, and the
+// host can keep a date or percentage format when writing literal numbers.
+priv fn text_grid(task: TextTask,now: f64) -> TextGrid fails { Fault } {
+    let p = task.layout.clone()
+    if !task.locale.is_empty() { text_locale(mut p,task.locale)? }
+    let rows = text_rows(task.text,task.lines,p)?
+    let result = TextGrid { width: rows.width, height: rows.count, total: rows.ends.len() }
+    let n = if task.preview==0 { rows.count } else { std.num.min(task.preview,rows.count) }
+    for y in rows.first..rows.first+n {
+        let start = text_start(rows,y)
+        for x in 0..rows.width {
+            if start+x>=rows.ends[y] { result.cells.push("") }
+            else {
+                let field = rows.fields[start+x].clone()
+                let result_cell = text_cell(field,p,x,now)
+                result.cells.push("${result_cell.kind}${display(result_cell.value)}")
+            }
+        }
+    }
+    result
+}
+
+@export("import_text")
+pub fn import_text(input: [u8],now: f64,mut output: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(input) ?? { return 0 }
+    let result = try {
+        if input.len()>33554432 { fail Fault { code: "#SIZE!" } }
+        let task = std.json.decode<TextTask>(text) ?? { fail Fault { code: "Invalid text import options." } }
+        std.json.encode(text_grid(task,now)?)
+    } catch { Fault { code } => "\x01$code" }
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i] = result.byte(i) }
+    }
+    result.len().to_u32()
+}

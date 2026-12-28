@@ -1,7 +1,7 @@
 namespace khartoum
 
 priv fn text_at(mut sheet: Sheet, args: Vec<str>, i: u64, depth: u64) -> str fails { Fault } {
-    display(scalar(mut sheet, args[i], depth)?)
+    formula_string(scalar(mut sheet, args[i], depth)?)
 }
 
 priv fn chars_count(s: str) -> u64 {
@@ -25,34 +25,57 @@ priv fn limited_text(text: str) -> Value fails { Fault } {
     string_value(text)
 }
 
-priv fn join_text(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
-    let start: u64 = if op == "TEXTJOIN" { 2 } else if op == "JOIN" { 1 } else { 0 }
-    count_args(args, start + 1, 255)?
-    let sep = if start > 0 { text_at(mut sheet, args, 0, depth)? } else { "" }
-    let skip_empty = start == 2 && option_at(mut sheet, args, 1, false, depth)?
-    let out = ""
-    let first = true
-    for i in start..args.len() {
-        let src = operand(mut sheet, args[i], depth)?
-        for j in 0..src.area.size() {
-            let value = display(fetch(mut sheet, src, j, depth)?)
-            if skip_empty && value.is_empty() { continue }
-            if !first { out.push(sep) }
-            first = false
-            out.push(value)
-            if out.len() > 1048576 { fail Fault { code: "#SIZE!" } }
+// CONCAT reduces a range. Each CONCATENATE argument is instead one
+// value, selected by implicit intersection or broadcast in array mode.
+priv fn concatenate(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,1,255)?
+    let inputs = Inputs {}
+    for arg in args { add_input(mut inputs,element_operand(mut sheet,arg,depth)?) }
+    let size = element_count(sheet,inputs)?
+    if size*args.len()>32000000 { fail Fault {code:"#SIZE!"} }
+    let out: Vec<Value> = []
+    for i in 0..size {
+        let item = try {
+            let text = ""
+            let values = input_values(mut sheet,inputs,i,depth)?
+            let split=false
+            for value in values {
+                if !value.units.is_empty() && !split {
+                    text=version_one_units(text)
+                    split=true
+                }
+                text.push(if split { value_units(value) } else { formula_string(value) })
+                if text.len()>131068 { fail Fault {code:"#VALUE!"} }
+            }
+            let result=if split { restore_units(text) } else { string_value(text) }
+            if result.text.len()>32767 && utf16_length(result.text)>32767 { fail Fault {code:"#VALUE!"} }
+            result
+        } catch { Fault {code} => Value {error:code} }
+        if inputs.width*inputs.height==1 {
+            if !item.error.is_empty() { fail Fault {code:item.error} }
+            return item
         }
+        out.push(move item)
     }
-    string_value(out)
+    matrix_rows(mut sheet,inputs.width,inputs.height,out)?
 }
 
 priv fn transform_text(op: str, input: str) -> str {
     let buf = std.bytes.Bytes.with_capacity(input.len())
-    let word_start = true
     let space = false
-    for i in 0..input.len() {
-        let c = input.byte(i)
-        if op == "CLEAN" && c < 32 { continue }
+    let at: u64 = 0
+    while at<input.len() {
+        let c = input.byte(at)
+        at += 1
+        // Remove the C0 and C1 controls as complete characters. C1
+        // bytes on their own can also be part of printable UTF-8.
+        if op=="CLEAN" {
+            if c<32 { continue }
+            if c==194 && at<input.len() && input.byte(at)<=159 {
+                at += 1
+                continue
+            }
+        }
         if op == "TRIM" {
             if c == 32 {
                 space = buf.len() > 0
@@ -61,32 +84,29 @@ priv fn transform_text(op: str, input: str) -> str {
             if space { buf.push_byte(32) }
             space = false
         }
-        if op == "PROPER" || op == "LOWER" {
-            if letter(c) {
-                if op == "PROPER" && word_start { c = upper(c) }
-                else { c = upper(c) + 32 }
-            }
-            word_start = !letter(c) && c < 128
-        }
         buf.push_byte(c)
     }
     buf.to_str() ?? ""
 }
 
-priv fn text_search(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
-    count_args(args, 2, 3)?
-    let pattern = text_at(mut sheet, args, 0, depth)?
-    let input = text_at(mut sheet, args, 1, depth)?
-    let start = int_at(mut sheet, args, 2, 1, depth)?
+priv fn text_search(op: str, values: Vec<Value>, rules: DateInput,legacy: bool) -> Value fails { Fault } {
+    let pattern = formula_string(values[0])
+    let input = formula_string(values[1])
+    let start = optional_int(values,2,1,rules)?
+    if op == "SEARCH" {
+        pattern = case_key(pattern)
+        input = case_key(input)
+    }
+    if legacy {
+        input = remap_units(values[1],input)
+        pattern = remap_units(values[0],pattern)
+    }
     if start < 1 || start > chars_count(input).to_i64() + 1 { fail Fault { code: "#VALUE!" } }
     let at = after_chars(input, 0, start.to_u64() - 1)
     if op == "SEARCH" {
-        pattern = uppercase(pattern)
-        input = uppercase(input)
         if pattern.contains("*") || pattern.contains("?") || pattern.contains("~") {
-            pattern.push("*")
             while at <= input.len() {
-                if wildcard(pattern, input[at..]) { return number(start.to_f64()) }
+                if wildcard_match(pattern,input[at..],true) { return number(start.to_f64()) }
                 if at == input.len() { break }
                 at += std.text.decode_char(input, at).len
                 start += 1
@@ -98,42 +118,10 @@ priv fn text_search(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Va
     number((chars_count(input[..offset])+1).to_f64())
 }
 
-priv fn split_text(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
-    count_args(args, 2, 6)?
-    let input = text_at(mut sheet, args, 0, depth)?
-    let sep = text_at(mut sheet, args, 1, depth)?
-    let nth = int_at(mut sheet, args, 2, 1, depth)?
-    if sep.is_empty() || nth == 0 { fail Fault { code: "#VALUE!" } }
-    let insensitive = option_at(mut sheet, args, 3, false, depth)?
-    let search = if insensitive { uppercase(input) } else { input.clone() }
-    let delimiter = if insensitive { uppercase(sep) } else { sep.clone() }
-    let indices: Vec<u64> = []
-    let at: u64 = 0
-    while at < search.len() {
-        if (try search.find_from(delimiter, at)) is .Ok(pos) {
-            indices.push(pos)
-            at = pos + sep.len()
-            if nth > 0 && indices.len() == nth.to_u64() { break }
-        } else { break }
-    }
-    let index = if nth > 0 { nth - 1 } else { indices.len().to_i64() + nth }
-    if index < 0 || index >= indices.len().to_i64() {
-        if option_at(mut sheet, args, 4, false, depth)? && (index == -1 || index == indices.len().to_i64()) {
-            if (op == "TEXTBEFORE") == (nth > 0) { return string_value(input) }
-            return string_value("")
-        }
-        if args.len() > 5 { return scalar(mut sheet, args[5], depth)? }
-        fail Fault { code: "#N/A" }
-    }
-    let pos = indices[index.to_u64()]
-    if op == "TEXTBEFORE" { return string_value(input[..pos].clone()) }
-    string_value(input[pos+sep.len()..].clone())
-}
-
 priv fn narrow(input: str) -> str {
-    let wide = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜"
-    let voiced = "ガギグゲゴザジズゼゾダヂヅデドバビブベボヴパピプペポ"
-    let bases = "ｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾊﾋﾌﾍﾎｳﾊﾋﾌﾍﾎ"
+    let wide = WIDE_KANA
+    let voiced = VOICED_KANA
+    let bases = KANA_BASE
     let out = ""
     let at: u64 = 0
     while at<input.len() {
@@ -152,46 +140,104 @@ priv fn narrow(input: str) -> str {
 }
 
 priv fn text_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> Value fails { Fault } {
-    // Khartoum's English locale uses the single-byte behavior of the
-    // legacy B functions. Never split a UTF-8 character at a byte boundary.
-    if matches(" LEFTB RIGHTB MIDB REPLACEB FINDB SEARCHB LENB ",op) {
-        return text_function(mut sheet,op[..op.len()-1],args,depth)?
-    }
-    if matches(" JOIN TEXTJOIN CONCAT CONCATENATE ", op) { return join_text(mut sheet, op, args, depth)? }
-    if op == "FIND" || op == "SEARCH" { return text_search(mut sheet, op, args, depth)? }
+    let bytes = matches(" LEFTB RIGHTB MIDB REPLACEB FINDB SEARCHB LENB ",op)
+    let wide = dbcs_region(sheet.formula_locale)
+    let legacy = sheet.legacy_text
+    if bytes && !wide { return text_function(mut sheet,op[..op.len()-1],args,depth)? }
+    if op=="CONCATENATE" { return concatenate(mut sheet,args,depth)? }
+    if matches(" JOIN TEXTJOIN CONCAT ", op) { return join_text(mut sheet, op, args, depth)? }
     if op == "TEXTBEFORE" || op == "TEXTAFTER" { return split_text(mut sheet, op, args, depth)? }
-    let required: u64 = if op == "REPLACE" { 4 } else if op == "MID" || op == "SUBSTITUTE" { 3 } else if op == "EXACT" || op == "REPT" { 2 } else { 1 }
-    count_args(args, required, if op == "LEFT" || op == "RIGHT" || op == "SUBSTITUTE" { required+1 } else { required })?
-    let value = scalar(mut sheet, args[0], depth)?
-    if op == "T" { return string_value(value.text) }
+    let kind = if bytes { op[..op.len()-1].clone() } else { op.clone() }
+    let search = kind=="FIND" || kind=="SEARCH"
+    let required: u64 = if kind=="REPLACE" { 4 } else if kind=="MID" || kind=="SUBSTITUTE" { 3 } else if search || kind=="EXACT" || kind=="REPT" { 2 } else { 1 }
+    count_args(args,required,if search || kind=="LEFT" || kind=="RIGHT" || kind=="SUBSTITUTE" { required+1 } else { required })?
+    let inputs = point_inputs(mut sheet,args,depth)?
+    if op=="T" && inputs.sources[0].range && inputs.sources[0].value.matrix==0 {
+        return text_item(op,input_values(mut sheet,inputs,0,depth)?,date_input(sheet),wide,legacy)?
+    }
+    let size = element_count(sheet,inputs)?
+    let rules = date_input(sheet)
+    if inputs.width*inputs.height==1 { return text_item(op,input_values(mut sheet,inputs,0,depth)?,rules,wide,legacy)? }
+    let data: Vec<Value> = []
+    for i in 0..size {
+        let v = try { text_item(op,input_values(mut sheet,inputs,i,depth)?,rules,wide,legacy)? }
+            catch { Fault { code } => Value { error: code } }
+        data.push(v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
+}
+
+// The Western Windows character set for CHAR and CODE differs from
+// Unicode between 128 and 159. Keep the undefined bytes round-trippable.
+priv fn western_table() -> Vec<i64> {
+    [8364,129,8218,402,8222,8230,8224,8225,710,8240,352,8249,338,141,381,143,
+                           144,8216,8217,8220,8221,8226,8211,8212,732,8482,353,8250,339,157,382,376]
+}
+
+priv fn western_code(byte: i64) -> i64 {
+    if byte<128 || byte>159 { return byte }
+    let codes = western_table()
+    codes[(byte-128).to_u64()]
+}
+
+priv fn western_byte(code: i64) -> i64 {
+    if code<128 || (code>=160 && code<256) { return code }
+    let codes = western_table()
+    for i in 0..codes.len() {
+        if codes[i]==code { return i.to_i64()+128 }
+    }
+    63
+}
+
+priv fn text_item(op: str,values: Vec<Value>,rules: DateInput,wide: bool,legacy: bool) -> Value fails { Fault } {
+    if op.ends_with("B") { return byte_item(op,values,rules)? }
+    if op=="FIND" || op=="SEARCH" { return text_search(op,values,rules,legacy)? }
+    let value = values[0].clone()
+    if op == "T" { return Value {string:true,text:value.text.clone(),units:value.units.clone()} }
     if op == "UNICHAR" || op == "CHAR" {
         let n = as_integer(value)?
         if n < 1 || n > 1114111 || (op == "CHAR" && n > 255) || (n >= 55296 && n <= 57343) { fail Fault { code: "#VALUE!" } }
-        return string_value(std.text.from_scalar(n.to_u32()))
+        // Unicode designates a block of 32 noncharacters and the
+        // final two code points of each plane for internal use.
+        if (n>=64976 && n<=65007) || n%65536>=65534 { fail Fault {code:"#N/A"} }
+        let code = if op=="CHAR" && !wide { western_code(n) } else { n }
+        return string_value(std.text.from_scalar(code.to_u32()))
     }
-    let input = display(value)
-    if op == "LEN" { return number(chars_count(input).to_f64()) }
+    let input = formula_string(value)
+    if op == "LEN" { return number((if legacy { utf16_length(input) } else { chars_count(input) }).to_f64()) }
+    if !wide && (op=="ASC" || op=="DBCS") { return limited_text(input)? }
+    if op=="DBCS" || op=="JIS" { return limited_text(widen(input))? }
+    if op=="ENCODEURL" { return url_text(input)? }
+    if op=="BAHTTEXT" { return baht_text(number_in(value,rules)?)? }
     if op == "ASC" { return limited_text(narrow(input))? }
     if op == "VALUE" {
-        let cleaned = input.trim().replace(",", "").replace("$$", "")
-        let percent = cleaned.ends_with("%")
-        if percent { cleaned = cleaned[..cleaned.len()-1].clone() }
-        let n = std.num.parse_f64(cleaned) ?? { fail Fault { code: "#VALUE!" } }
-        return checked_number(if percent { n/100.0 } else { n })?
+        if value.numeric { return value }
+        if blank(value) { return number(0.0) }
+        return checked_number(text_number(input,rules)?)?
     }
     if op == "CODE" || op == "UNICODE" {
         if input.is_empty() { fail Fault { code: "#VALUE!" } }
-        return number(std.text.decode_char(input,0).c.to_f64())
+        if !value.units.is_empty() && input.starts_with("�") && !value.units.starts_with("�") { fail Fault {code:"#VALUE!"} }
+        let code = std.text.decode_char(input,0).c.to_i64()
+        return number((if op=="CODE" && !wide { western_byte(code) } else { code }).to_f64())
     }
-    if op == "UPPER" { return string_value(uppercase(input)) }
-    if matches(" LOWER PROPER TRIM CLEAN ", op) { return string_value(transform_text(op, input)) }
-    if op == "EXACT" { return logical(input == text_at(mut sheet,args,1,depth)?) }
+    if op == "UPPER" { return edited_text(value,case_key(input)) }
+    if op=="LOWER" || op=="PROPER" { return edited_text(value,change_case(input,op)) }
+    if op=="TRIM" || op=="CLEAN" { return edited_text(value,transform_text(op,input)) }
+    if op == "EXACT" { return logical(input == formula_string(values[1]) && value.units==values[1].units) }
     if op == "SUBSTITUTE" {
-        let from = text_at(mut sheet,args,1,depth)?
-        let replacement = text_at(mut sheet,args,2,depth)?
-        let n = int_at(mut sheet,args,3,0,depth)?
-        if n < 0 || (args.len() == 4 && n == 0) { fail Fault { code: "#VALUE!" } }
-        if from.is_empty() { return string_value(input) }
+        let from = formula_string(values[1])
+        let replacement = formula_string(values[2])
+        if values.len()>3 && values[3].logical { fail Fault {code:"#VALUE!"} }
+        let n = optional_int(values,3,0,rules)?
+        if n < 0 || (values.len() == 4 && n == 0) { fail Fault { code: "#VALUE!" } }
+        if from.is_empty() { return edited_text(value,input) }
+        let split=!value.units.is_empty() || !values[1].units.is_empty() || !values[2].units.is_empty()
+        if split {
+            input=value_units(value)
+            from=value_units(values[1])
+            replacement=value_units(values[2])
+        }
         let out = ""
         let at: u64 = 0
         let count: i64 = 0
@@ -205,30 +251,46 @@ priv fn text_function(mut sheet: Sheet, op: str, args: Vec<str>, depth: u64) -> 
             if count == n { break }
         }
         out.push(input[at..])
+        if split { return limited_units(out)? }
         return limited_text(out)?
     }
-    let n = int_at(mut sheet,args,1,1,depth)?
+    let n = optional_int(values,1,1,rules)?
     if n < 0 { fail Fault { code: "#VALUE!" } }
     if op == "REPT" {
         if input.is_empty() { return string_value("") }
-        if n.to_u64() > 1048576 / input.len() { fail Fault { code: "#SIZE!" } }
+        if n.to_u64() > 32767 / utf16_length(input) { fail Fault { code: "#VALUE!" } }
         let out = ""
+        if !value.units.is_empty() {
+            for _ in 0..n.to_u64() { out.push(value.units) }
+            return restore_units(out)
+        }
         for _ in 0..n.to_u64() { out.push(input) }
         return string_value(out)
     }
-    if op == "LEFT" { return string_value(input[..after_chars(input,0,n.to_u64())].clone()) }
+    if op == "LEFT" { return safe_slice(value,input,0,after_chars(input,0,n.to_u64())) }
     if op == "RIGHT" {
         let count = chars_count(input)
         let pos = after_chars(input,0,count-std.num.min(count,n.to_u64()))
-        return string_value(input[pos..].clone())
+        return safe_slice(value,input,pos,input.len())
     }
-    let length = int_at(mut sheet,args,2,0,depth)?
+    let length = optional_int(values,2,0,rules)?
     if n == 0 || length < 0 { fail Fault { code: "#VALUE!" } }
+    if legacy { input = value_units(value) }
     let start = after_chars(input,0,n.to_u64()-1)
     let end = after_chars(input,start,length.to_u64())
-    if op == "MID" { return string_value(input[start..end].clone()) }
+    if op == "MID" {
+        if legacy { return restore_units(input[start..end].clone()) }
+        return safe_slice(value,input,start,end)
+    }
+    if !legacy && (!value.units.is_empty() || !values[3].units.is_empty()) {
+        let left=value_units(safe_slice(value,input,0,start))
+        left.push(value_units(values[3]))
+        left.push(value_units(safe_slice(value,input,end,input.len())))
+        return limited_units(left)?
+    }
     let out = input[..start].clone()
-    out.push(text_at(mut sheet,args,3,depth)?)
+    out.push(if legacy { value_units(values[3]) } else { formula_string(values[3]) })
     out.push(input[end..])
+    if legacy { return limited_units(out)? }
     limited_text(out)?
 }

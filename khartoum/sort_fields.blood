@@ -1,0 +1,132 @@
+namespace khartoum
+
+// SORT accepts several field numbers and directions in priority order.
+// SORTBY supplies a separate vector for each key. Compute all vectors
+// once, keeping the rows of the original input intact.
+priv struct SortPlan {
+    source: Operand,
+    fields: Vec<u64> = [],
+    directions: Vec<i64> = [],
+    keys: Vec<Operand> = [],
+    unique: bool = false,
+    horizontal: bool = false,
+}
+
+priv fn sort_arg(mut sheet: Sheet,args: Vec<str>,index: u64,depth: u64) -> Operand fails { Fault } {
+    if index>=args.len() || args[index].is_empty() { return Operand {value:number(1.0)} }
+    value_operand(mut sheet,args[index],depth)?
+}
+
+priv fn sort_fields(mut sheet: Sheet,mut plan: SortPlan,args: Vec<str>,depth: u64) fails { Fault } {
+    let fields=sort_arg(mut sheet,args,1,depth)?
+    let orders=sort_arg(mut sheet,args,2,depth)?
+    let n=fields.area.size()
+    let m=orders.area.size()
+    if (fields.area.width()>1 && fields.area.height()>1) || (orders.area.width()>1 && orders.area.height()>1) ||
+        (m!=1 && m!=n) { fail Fault {code:"#VALUE!"} }
+    if n>255 { fail Fault {code:"#SIZE!"} }
+    let rules=date_input(sheet)
+    for i in 0..n {
+        let field=integer_value(fetch(mut sheet,fields,i,depth)?,rules)?
+        let direction=integer_value(fetch(mut sheet,orders,i%m,depth)?,rules)?
+        if field<1 || (direction!=1 && direction!= -1) { fail Fault {code:"#VALUE!"} }
+        plan.fields.push(field.to_u64()-1)
+        plan.directions.push(direction)
+    }
+}
+
+priv fn sort_columns(mut sheet: Sheet,mut plan: SortPlan,mut inputs: Inputs,args: Vec<str>,depth: u64) fails { Fault } {
+    for i in 0..args.len()/2 {
+        let key=operand(mut sheet,args[2*i+1],depth)?
+        let across=key.area.height()==1 && key.area.width()==plan.source.area.width()
+        if !across && (key.area.width()!=1 || key.area.height()!=plan.source.area.height()) { fail Fault {code:"#VALUE!"} }
+        if i>0 && plan.horizontal!=across { fail Fault {code:"#VALUE!"} }
+        plan.horizontal=across
+        plan.keys.push(move key)
+        if 2*i+2>=args.len() || args[2*i+2].is_empty() { add_input(mut inputs,Operand {value:number(1.0)}) }
+        else { add_input(mut inputs,element_operand(mut sheet,args[2*i+2],depth)?) }
+    }
+}
+
+priv fn sort_request(mut sheet: Sheet,plan: SortPlan,values: Vec<Value>,mut cache: Map<str,Value>,single: bool,depth: u64) -> Value fails { Fault } {
+    let columns=plan.horizontal
+    let once=false
+    let orders: Vec<i64>=[]
+    let label=""
+    if plan.keys.is_empty() {
+        columns=optional_flag(values,0,false)?
+        once=optional_flag(values,1,false)?
+        if !single { label=if columns { "c" } else { "r" }
+            if once { label.push("1") } }
+    } else {
+        let rules=date_input(sheet)
+        for v in values {
+            let order=integer_value(v,rules)?
+            if order!=1 && order!= -1 { fail Fault {code:"#VALUE!"} }
+            orders.push(order)
+            if !single { label.push(if order==1 { "+" } else { "-" }) }
+        }
+    }
+    if !single && (try cache.get(label)) is .Ok(v) { return v }
+    let w=plan.source.area.width()
+    let h=plan.source.area.height()
+    let count=if columns { w } else { h }
+    let sorted: Vec<u64>=[]
+    if plan.unique {
+        if columns { let _=array_size(w,h)? }
+        sorted=unique_index(mut sheet,plan.source,columns,once,depth)
+    } else {
+        let keys=plan.fields.len()+plan.keys.len()
+        if keys*count*(cache.len()+1)>8000000 { fail Fault {code:"#SIZE!"} }
+        for i in 0..count { sorted.push(i) }
+        // Stable sorts apply the least significant key first.
+        let left=keys
+        while left>0 {
+            left-=1
+            if plan.keys.is_empty() {
+                sorted=sort_index(mut sheet,plan.source,columns,plan.fields[left],plan.directions[left],sorted,depth)?
+            } else {
+                sorted=sort_index(mut sheet,plan.keys[left],columns,0,orders[left],sorted,depth)?
+            }
+        }
+    }
+    if single { return reorder(mut sheet,plan.source,columns,sorted,false,depth)? }
+    // An array of by-column/once options or SORTBY directions lifts the
+    // call once per coordinate. Excel shows the leading item of each
+    // nested array. There is no need to materialize the remaining rows.
+    let first=if sorted.is_empty() { Value {} } else {
+        item(mut sheet,plan.source,if columns { sorted[0] } else { sorted[0]*w },depth)
+    }
+    if blank(first) { first=number(0.0) }
+    cache.insert(move label,first.clone())
+    first
+}
+
+priv fn ordered_array(mut sheet: Sheet,op: str,src: Operand,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let plan=SortPlan {source:src.clone(),unique:op=="UNIQUE"}
+    let inputs=Inputs {}
+    if op=="SORTBY" { sort_columns(mut sheet,mut plan,mut inputs,args,depth)? }
+    else {
+        if op=="SORT" { sort_fields(mut sheet,mut plan,args,depth)? }
+        let start: u64=if op=="SORT" { 3 } else { 1 }
+        if start<args.len() {
+            for i in start..args.len() { add_input(mut inputs,element_operand(mut sheet,args[i],depth)?) }
+        }
+    }
+    let n=element_count(sheet,inputs)?
+    let single=inputs.width*inputs.height==1
+    let cache: Map<str,Value>=Map.new()
+    let data: Vec<Value>=[]
+    for i in 0..n {
+        let v=try {
+            let values=input_values(mut sheet,inputs,i,depth)?
+            sort_request(mut sheet,plan,values,mut cache,single,depth)?
+        } catch { Fault {code} => {
+            if single || code=="#SIZE!" { fail Fault {code} }
+            Value {error:code}
+        } }
+        if single { return v }
+        data.push(move v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
+}

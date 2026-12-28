@@ -1,0 +1,65 @@
+namespace khartoum
+
+// An integer branch adds one constraint to an already optimal dictionary.
+// The objective row stays dual feasible. Re-establish primal feasibility
+// by dual simplex instead of solving both phases again at every node.
+priv fn fork_basis(t: Dictionary) -> Dictionary {
+    Dictionary { rows: t.rows,cols: t.cols,basic: t.basic.clone(),nonbasic: t.nonbasic.clone(),d: t.d.clone(),
+        scale: t.scale,factors: t.factors.clone(),units: t.units.clone() }
+}
+
+priv fn add_branch(mut t: Dictionary,j: u64,side: f64,limit: f64) {
+    let w = t.cols+2
+    let row = t.rows*w
+    for col in 0..w {
+        t.d.push(0.0)
+        t.d[row+w+col] = t.d[row+col]
+        t.d[row+col] = 0.0
+    }
+    t.d[row+w-1] = side*limit*t.units[j]
+    // Substitute x into the new slack, including both halves of a free
+    // variable. A basic variable has its own expression in the dictionary.
+    let n = t.units.len()
+    for col in 0..w-1 {
+        let id = t.nonbasic[col]
+        if id==j { t.d[row+col] = side }
+        if id==j+n && id<t.cols { t.d[row+col] = -side }
+    }
+    for i in 0..t.rows {
+        let id = t.basic[i]
+        if id>=t.cols || (id!=j && id!=j+n) { continue }
+        let weight = if id==j { side } else { -side }
+        for col in 0..w { t.d[row+col] -= t.d[i*w+col]*weight }
+    }
+    t.basic.push(t.rows+t.cols)
+    t.rows += 1
+}
+
+priv fn restore_feasibility(mut t: Dictionary,mut work: LinearWork) -> bool fails { Fault } {
+    let w = t.cols+2
+    let obj = t.rows*w
+    while true {
+        let leaving = t.rows
+        for i in 0..t.rows {
+            let rhs = t.d[i*w+w-1]
+            if rhs>=-1e-9 { continue }
+            if leaving==t.rows || t.basic[i]<t.basic[leaving] { leaving = i }
+        }
+        if leaving==t.rows { return true }
+        let entering = w
+        let best: f64 = 1e300
+        for j in 0..w-1 {
+            let a = t.d[leaving*w+j]
+            if t.nonbasic[j]==BAND_BASE || a>=-1e-12 { continue }
+            let ratio = std.f64.max(0.0,t.d[obj+j])/(-a)
+            if !std.f64.is_finite(ratio) { fail unstable_model() }
+            if entering==w || ratio<best-1e-12 || (std.f64.abs(ratio-best)<=1e-12 && t.nonbasic[j]<t.nonbasic[entering]) {
+                entering = j
+                best = ratio
+            }
+        }
+        if entering==w { return false }
+        linear_step(mut t,leaving,entering,mut work)?
+    }
+    true
+}

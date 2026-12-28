@@ -1,7 +1,7 @@
 "use strict";
 function fileLabel(key){return key.split("/").filter(Boolean).at(-1)||"object"}
 function fileKind(key){
-  if(/\.(xlsx|khartoum|tsv|csv|html)$/i.test(key))return "FileSpreadsheet";
+  if(comparisonFile(key))return "FileSpreadsheet";
   if(/\.(sqlite3?|db)$/i.test(key))return "Database";
   if(/\.(json|jsonl|ndjson)$/i.test(key))return "FileJson";
   if(/\.(jpg|gif|webp|png|jpeg)$/i.test(key))return "FileImage";
@@ -170,7 +170,7 @@ function objectStudio(host){
     const ext0=typeof initial==="string"?initial:"khartoum";
     const suggested=ext=>prefix+(["csv","tsv"].includes(ext)?current().name:book.name)+"."+ext;
     const ui=studioDialog("Save to "+active);
-    const types=[["khartoum","Khartoum workbook"],["html","Portable HTML workbook"],["xlsx","Excel workbook"],["csv","Active sheet CSV"],["tsv","Active sheet TSV"]];
+    const types=[["khartoum","Khartoum workbook"],["html","Portable HTML workbook"],["xlsx","Excel workbook"],["xltx","Excel template"],["csv","Active sheet CSV"],["tsv","Active sheet TSV"]];
     if(book.database)types.push(["sqlite","Embedded database"]);
     const format=selectInput("File format",types,ext0);
     const path=textInput("Object key",suggested(ext0));
@@ -179,7 +179,7 @@ function objectStudio(host){
     const reviewed=new Map();
     const compare=action("Compare first",async()=>{
       const key=path.value;
-      if(!comparisonFile.test(key)){ui.err.textContent="Enter a workbook, CSV or TSV key.";return}
+      if(!comparisonFile(key)){ui.err.textContent="Enter a workbook, CSV or TSV key.";return}
       ui.err.textContent="";ui.ok.disabled=compare.disabled=ui.content.inert=true;
       try{
         const response=await s3("HEAD",objectPath(active,key),{},undefined,{},true);
@@ -200,7 +200,7 @@ function objectStudio(host){
     const portable=element("p","","Includes the app, all worksheets, saved queries, macros and embedded database. Download the file to use it offline.");
     portable.hidden=format.value!=="html";
     format.onchange=()=>{
-      path.value=path.value===suggested(prior)?suggested(format.value):path.value.replace(/\.(khartoum|html|xlsx|tsv|csv|sqlite)$/i,"")+"."+format.value;
+      path.value=path.value===suggested(prior)?suggested(format.value):path.value.replace(/\.(khartoum|html|xlsx|xltx|tsv|csv|sqlite)$/i,"")+"."+format.value;
       prior=format.value;portable.hidden=prior!=="html";compare.hidden=prior==="sqlite";explain();
     };
     const info=element("p");
@@ -214,8 +214,8 @@ function objectStudio(host){
       const key=path.value;
       if(!key.trim())throw Error("Enter an object key.");
       const ext=format.value;
-      const bytes=ext==="html"?portableFile():ext==="xlsx"?excelBytes():ext==="sqlite"?databaseBytes():ext==="khartoum"?serializeBook():delimited(ext==="csv"?",":"\t",false);
-      const mime={xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",khartoum:"application/json",sqlite:"application/vnd.sqlite3",csv:"text/csv;charset=utf-8",tsv:"text/tab-separated-values;charset=utf-8"}[ext];
+      const bytes=ext==="html"?portableFile():ext==="xlsx"||ext==="xltx"?excelBytes(false,new Set(),ext==="xltx"):ext==="sqlite"?databaseBytes():ext==="khartoum"?serializeBook():delimited(ext==="csv"?",":"\t",false);
+      const mime={xlsx:officeMime(false),xltx:officeMime(true),khartoum:"application/json",sqlite:"application/vnd.sqlite3",csv:"text/csv;charset=utf-8",tsv:"text/tab-separated-values;charset=utf-8"}[ext];
       const blob=ext==="html"?bytes:new Blob([bytes],{type:mime});
       if(blob.size>67108864)throw Error("Object size exceeds 64 MiB.");
       const expected=toBase64(await sha256Bytes(await blob.arrayBuffer()));
@@ -268,7 +268,7 @@ function objectStudio(host){
   async function fetchObject(bucket,item,open=false){
     const name=fileLabel(item.key),{bytes,response}=await verifiedFile(bucket,item);
     if(!open){download(name,bytes,response.headers.get("Content-Type")||"application/octet-stream");return}
-    if(/\.xlsx$/i.test(name))loadBook(fromExcel(bytes,name.slice(0,-5)));
+    if(officeFile(name))loadBook(await openOfficeFile(name,bytes));
     else if(/\.html$/i.test(name))loadBook(openPortableFile(new TextDecoder().decode(bytes)));
     else if(/\.khartoum$/i.test(name))loadBook(JSON.parse(new TextDecoder().decode(bytes)));
     else if(/\.(csv|tsv)$/i.test(name)){
@@ -295,7 +295,7 @@ function objectStudio(host){
       action("Download",()=>host.run(()=>fetchObject(bucket,item)),"outline","Download"));
     top.classList.add("studio-object-top");
     const name=fileLabel(item.key);
-    if(/\.(khartoum|xlsx|html|csv|tsv|sqlite3?|db)$/i.test(name)){
+    if(comparisonFile(name)||/\.(sqlite3?|db)$/i.test(name)){
       top.append(action("Open",()=>studioConfirm("Open "+name+"?",/\.(csv|tsv)$/i.test(name)?"Add the imported values as a new worksheet.":/\.(sqlite3?|db)$/i.test(name)?"Replace the embedded database with this copy.":"This opens a new local copy. Your current workbook stays in the local library.","Open",()=>fetchObject(bucket,item,true)),"primary","FileInput"));
     }
     const box=element("dl","object-info");
@@ -319,7 +319,7 @@ function objectStudio(host){
     const operations=group();
     operations.classList.add("object-actions");
     if(selectFile(item.key))operations.append(action("Query file",()=>openObjectQuery(host,{bucket,key:item.key,version:item.version}),"outline","SquareTerminal"));
-    if(comparisonFile.test(name))operations.append(action("Compare with workbook",
+    if(comparisonFile(name))operations.append(action("Compare with workbook",
       ()=>host.run(()=>compareObject(bucket,{...item,version})),"","ArrowLeftRight"));
     if(host.credentials)operations.append(action("Temporary link",()=>host.run(()=>temporaryObjectLink(host,bucket,item.key,version)),"","Link2"));
     operations.append(action("Version history",()=>host.run(()=>allVersions(bucket,item.key,true)),"","History"),
@@ -389,7 +389,7 @@ function objectStudio(host){
       if(!item.deleted){
         if(item.latest)latestFiles.set(key,item);
         const latest=latestFiles.get(key);
-        if(latest&&!item.latest&&comparisonFile.test(key))controls.append(button("Compare "+item.version+" with latest","ArrowLeftRight",
+        if(latest&&!item.latest&&comparisonFile(key))controls.append(button("Compare "+item.version+" with latest","ArrowLeftRight",
           ()=>host.run(()=>compareObject(bucket,item,latest))));
         controls.append(button("Download version "+item.version,"Download",()=>host.run(()=>fetchObject(bucket,item))));
         if(!item.latest)controls.append(action("Restore",()=>studioConfirm("Restore this version?",key+" will get a new current version from "+dateTime(item.modified)+".","Restore",async()=>{

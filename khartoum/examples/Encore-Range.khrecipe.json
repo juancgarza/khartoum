@@ -1,0 +1,52 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "check_cells",
+      "args": {
+        "checks": [
+          {
+            "address": "Inputs!C5",
+            "expected": 120
+          },
+          {
+            "address": "Inputs!C6",
+            "expected": 15
+          },
+          {
+            "address": "Inputs!C7",
+            "expected": 0.25
+          },
+          {
+            "address": "Settlement!E5",
+            "expected": 1350
+          }
+        ]
+      }
+    },
+    {
+      "tool": "compare_range",
+      "args": {
+        "range": "Inputs!C6",
+        "rule": "unchanged",
+        "show": "failed"
+      }
+    },
+    {
+      "tool": "compare_range",
+      "args": {
+        "range": "Settlement!A5:E8",
+        "rule": "errors",
+        "show": "failed"
+      }
+    },
+    {
+      "tool": "compare_range",
+      "args": {
+        "range": "Settlement!A5:E8",
+        "rule": "formulas",
+        "show": "failed"
+      }
+    }
+  ]
+}

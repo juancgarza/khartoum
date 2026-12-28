@@ -1,0 +1,135 @@
+namespace khartoum
+
+// Best rational approximation with a denominator no larger than the mask
+// permits. Test the last intermediate convergent as well as the last full
+// convergent. The work grows logarithmically even with many question marks.
+priv fn fraction_denominator(part: f64,limit: i64) -> i64 {
+    if part==0.0 { return 1 }
+    let prev: i64 = 0
+    let d: i64 = 1
+    let rem = part
+    while rem>0.0 {
+        let next = 1.0/rem
+        let cap = (limit-prev)/d
+        if next>=cap.to_f64()+1.0 {
+            let alt = (prev+cap*d).to_f64()
+            let last = d.to_f64()
+            if alt>0.0 && std.f64.abs(part-std.f64.round(part*alt)/alt)<std.f64.abs(part-std.f64.round(part*last)/last) {
+                return alt.to_i64()
+            }
+            break
+        }
+        let step = std.f64.floor(next)
+        let q = prev+step.to_i64()*d
+        prev = d
+        d = q
+        rem = next-step
+    }
+    d
+}
+
+// The slash separates two runs of digits. Decorations are allowed on
+// either side. A further run before the numerator is the whole part.
+priv fn mask_spaces(fields: Vec<MaskField>,start: u64,end: u64) -> str {
+    let out=""
+    for i in start..end {
+        for _ in 0..chars_count(fields[i].text) { out.push(" ") }
+    }
+    out
+}
+
+priv fn mask_contains(fields: Vec<MaskField>,start: u64,end: u64,code: str) -> bool {
+    for i in start..end { if fields[i].code==code { return true } }
+    false
+}
+
+priv struct FractionScale { bottom: u64, end: u64, fixed: bool, amount: i64 }
+
+priv fn fraction_scale(fields: Vec<MaskField>,slash: u64) -> FractionScale fails { Fault } {
+    let at=slash+1
+    while at<fields.len() && !mask_slot(fields[at].code) {
+        if fields[at].code.len()==1 && digit(fields[at].code.byte(0)) { break }
+        at+=1
+    }
+    if at==fields.len() { fail Fault {code:"#VALUE!"} }
+    let bottom=at
+    let fixed=!mask_slot(fields[bottom].code)
+    let d: i64=0
+    if fixed {
+        while at<fields.len() && fields[at].code.len()==1 && digit(fields[at].code.byte(0)) {
+            if d>=100000000 { fail Fault {code:"#VALUE!"} }
+            d=d*10+(fields[at].code.byte(0)-48).to_i64()
+            at+=1
+        }
+    } else {
+        let upper: i64=1
+        while at<fields.len() && mask_slot(fields[at].code) {
+            if upper>=1000000000 { fail Fault {code:"#VALUE!"} }
+            at+=1
+            upper*=10
+        }
+        d=upper-1
+    }
+    FractionScale { bottom,end:at,fixed,amount:d }
+}
+
+priv fn mask_fraction(n: f64,fields: Vec<MaskField>,slash: u64) -> str fails { Fault } {
+    let stop=slash
+    while stop>0 && !mask_slot(fields[stop-1].code) { stop-=1 }
+    if stop==0 { fail Fault {code:"#VALUE!"} }
+    let start=stop
+    while start>0 && mask_slot(fields[start-1].code) { start-=1 }
+    let separator=start
+    while separator>0 && !mask_slot(fields[separator-1].code) { separator-=1 }
+    let mixed=separator>0
+    let whole=std.f64.floor(n)
+    let part=n-whole
+    let scale=fraction_scale(fields,slash)?
+    let bottom=scale.bottom
+    let at=scale.end
+    let fixed=scale.fixed
+    let d=if fixed { scale.amount } else { fraction_denominator(part,scale.amount) }
+    let num=std.f64.round(part*d.to_f64()).to_i64()
+    if num==d {
+        whole+=1.0
+        num=0
+        if !fixed { d=1 }
+    }
+    let out=""
+    if mixed {
+        let required=mask_contains(fields,start,stop,"0")
+        let show=whole!=0.0 || mask_contains(fields,0,separator,"0") ||
+            (num==0 && (!required || mask_contains(fields,0,separator,"?")))
+        out.push(mask_integer(fields,0,separator,mask_decimal(whole,0)?.whole,show,true))
+        // If one part vanishes, suppress its separator. Question marks
+        // reserve the width of the absent part to align adjoining rows.
+        if num==0 && !required {
+            if mask_contains(fields,0,at,"?") { out.push(mask_spaces(fields,separator,at)) }
+            out.push(mask_literal(fields,at,fields.len()))
+            return out
+        }
+        if show { out.push(mask_literal(fields,separator,start)) }
+        else if mask_contains(fields,0,stop,"?") { out.push(mask_spaces(fields,separator,start)) }
+    } else {
+        out.push(mask_literal(fields,0,start))
+        if whole>9007199254740991.0/d.to_f64() { fail Fault {code:"#NUM!"} }
+        num+=whole.to_i64()*d
+    }
+    out.push(mask_integer(fields,start,stop,"$num",true,false))
+    out.push(mask_literal(fields,stop,bottom))
+    if fixed { out.push("$d") }
+    else {
+        let text="$d"
+        let width=at-bottom
+        let spaces=""
+        for i in bottom..at {
+            if text.len()+spaces.len()>=width { break }
+            if fields[i].code=="0" { text="0$text" }
+            else if fields[i].code=="?" { spaces.push(" ") }
+        }
+        out.push(text)
+        out.push(spaces)
+    }
+    out.push(mask_literal(fields,at,fields.len()))
+    out
+}

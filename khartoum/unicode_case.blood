@@ -1,0 +1,65 @@
+namespace khartoum
+
+// The worksheet's ordinal, case-insensitive operations use Unicode simple
+// mappings. Each scalar remains one scalar, but its UTF-8 width may change.
+// This also keeps SEARCH wildcards and one-based positions consistent.
+priv fn case_hex(data: str,at: u64) -> u64 {
+    let n: u64 = 0
+    for j in at..at+6 {
+        let c = data.byte(j).to_u64()
+        n = 16*n+(if c<=57 { c-48 } else { c-55 })
+    }
+    n
+}
+
+priv fn case_lookup(data: str,code: u64) -> u64 {
+    let first: u64 = 0
+    let last = data.len()/23
+    while first<last {
+        let mid = (first+last)/2
+        let pos = mid*23
+        let start = case_hex(data,pos)
+        if code<start { last = mid }
+        else if code>case_hex(data,pos+7) { first = mid+1 }
+        else {
+            let offset = code-start
+            if data.byte(pos+21)==50 && offset%2!=0 { return 0 }
+            return case_hex(data,pos+14)+offset
+        }
+    }
+    0
+}
+
+priv fn change_case(input: str,op: str) -> str {
+    let word_start = true
+    let out = ""
+    for scalar in input.chars() {
+        let c = scalar.to_u64()
+        let make_upper = op=="UPPER" || (op=="PROPER" && word_start)
+        let n = c
+        if c<128 {
+            if make_upper && c>=97 && c<=122 { n -= 32 }
+            if !make_upper && c>=65 && c<=90 { n += 32 }
+            word_start = !letter(c.to_u8())
+        } else {
+            let mapped = case_lookup(if make_upper { UCD_UPPER } else { UCD_LOWER },c)
+            if mapped!=0 { n = mapped }
+            // PROPER treats every non-letter as a boundary, including
+            // a separate combining mark. Do not normalize its input.
+            if op=="PROPER" { word_start = case_lookup(UCD_LETTERS,c)==0 }
+        }
+        out.push(std.text.from_scalar(n.to_u32()))
+    }
+    out
+}
+
+priv fn case_key(input: str) -> str {
+    // Avoid a scalar allocation per byte for common ASCII lookups.
+    let bytes = std.bytes.Bytes.with_capacity(input.len())
+    for i in 0..input.len() {
+        let c = input.byte(i)
+        if c>=128 { return change_case(input,"UPPER") }
+        bytes.push_byte(upper(c))
+    }
+    bytes.to_str() ?? ""
+}

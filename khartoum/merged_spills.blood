@@ -1,0 +1,46 @@
+namespace khartoum
+
+// A merge can obstruct a spill even when all its cells are empty. Never
+// turn the covered cells into input values or extend the data range.
+priv struct MergeSpan { first: u64, last: u64, through: u64 = 0 }
+
+priv fn merge_record(mut sheet: Sheet,field: str,raw: str) fails { Fault } {
+    let invalid = Fault {code:"Invalid merged range"}
+    let first=std.num.parse_u64(field[2..]) ?? { fail invalid }
+    let last=std.num.parse_u64(raw) ?? { fail invalid }
+    if last/TAB_SIZE>=sheet.tabs.len() || first/TAB_SIZE!=last/TAB_SIZE ||
+       first>=last || first%16384>last%16384 || sheet.merges.len()>=250000 { fail invalid }
+    sheet.merges.push(MergeSpan { first,last })
+}
+
+// The running maximum endpoint keeps a long merge visible to queries
+// starting below a shorter one. Global keys keep different tabs disjoint.
+priv fn index_merges(mut sheet: Sheet) {
+    sheet.merges.sort_by { a,b =>
+        if a.first<b.first { std.Ordering.Less }
+        else if a.first>b.first { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    let through: u64 = 0
+    for i in 0..sheet.merges.len() {
+        through=std.num.max(through,sheet.merges[i].last)
+        sheet.merges[i].through=through
+    }
+}
+
+priv fn merge_obstructs(sheet: Sheet,first: u64,last: u64) -> bool {
+    let low: u64=0
+    let high=sheet.merges.len()
+    while low<high {
+        let mid=(low+high)/2
+        if sheet.merges[mid].first>last { high=mid }
+        else { low=mid+1 }
+    }
+    while low>0 {
+        low-=1
+        let span=sheet.merges[low]
+        if span.through<first { break }
+        if span.last>=first && span.first%16384<=last%16384 && first%16384<=span.last%16384 { return true }
+    }
+    false
+}

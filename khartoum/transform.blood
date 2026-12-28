@@ -1,0 +1,219 @@
+namespace khartoum
+
+// Get & Transform operates on detached, typed snapshots. The first input
+// is the source. Joins and appends refer to other inputs by index. Header
+// lookup always uses column names so reordering a file cannot change keys.
+//
+// Each cell is a single string on the wire. An empty string is null, "s"
+// alone is empty text. The remaining tags are n (number), d (date serial), t (time),
+// b (logical) and e (worksheet error). No cell text is executed as a formula.
+@derive(std.Json)
+priv struct DataFrame {
+    columns: Vec<str> = [],
+    cells: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct DataStep {
+    op: str = "",
+    mode: str = "",
+    fields: Vec<str> = [],
+    labels: Vec<str> = [],
+    args: Vec<str> = [],
+    source: u64 = 0,
+    count: i64 = 0,
+    delta: i64 = 1,
+    ignore_case: bool = false,
+}
+
+@derive(std.Json)
+priv struct DataPlan {
+    inputs: Vec<DataFrame>,
+    steps: Vec<DataStep>,
+    day_first: bool,
+}
+
+priv fn frame_rows(frame: DataFrame) -> u64 { frame.cells.len()/frame.columns.len() }
+
+priv fn frame_budget(width: u64,rows: u64) fails { Fault } {
+    if width==0 { fail Fault { code: "Keep at least one column." } }
+    if width>256 || rows>50000 || (rows+1)*width>250000 {
+        fail Fault { code: "Use at most 256 columns, 50,000 rows and 250,000 cells." }
+    }
+}
+
+priv fn frame_check(frame: DataFrame) fails { Fault } {
+    let w = frame.columns.len()
+    if w==0 || frame.cells.len()%w!=0 { fail Fault { code: "Use rectangular data with a header row." } }
+    frame_budget(w,frame_rows(frame))?
+    let names: Set<str> = Set.new()
+    for label in frame.columns {
+        let name = case_key(label.trim())
+        if name.is_empty() || name.len()>1020 || chars_count(label)>255 || label.contains("\x00") {
+            fail Fault { code: "Give each column a name up to 255 characters." }
+        }
+        if names.contains(name) { fail Fault { code: "Duplicate column · $label" } }
+        let _ = names.insert(move name)
+    }
+    let size: u64 = 0
+    for v in frame.cells {
+        if v.is_empty() { continue }
+        size += v.len()
+        if size>16777216 || v.len()>131069 || (v.len()>32768 && chars_count(v)>32768) { fail Fault { code: "Reduce the output to 16 MiB and 32,767 characters per cell." } }
+        if v.starts_with("s") || v.starts_with("e#") || v=="b1" || v=="b0" { continue }
+        let bad = Fault { code: "Invalid data type in a query." }
+        if !v.starts_with("n") && !v.starts_with("d") && !v.starts_with("t") { fail bad }
+        let n = std.num.parse_f64(v[1..]) ?? { fail bad }
+        if !std.f64.is_finite(n) { fail bad }
+    }
+}
+
+priv fn data_column(frame: DataFrame,name: str) -> u64 fails { Fault } {
+    for i in 0..frame.columns.len() {
+        if frame.columns[i]==name { return i }
+    }
+    fail Fault { code: "Column not found · $name" }
+}
+
+priv fn data_indices(frame: DataFrame,names: Vec<str>) -> Vec<u64> fails { Fault } {
+    let fields: Vec<u64> = []
+    let seen: Set<u64> = Set.new()
+    for name in names {
+        let i = data_column(frame,name)?
+        if seen.contains(i) { fail Fault { code: "Select each column only once." } }
+        let _ = seen.insert(i)
+        fields.push(i)
+    }
+    fields
+}
+
+priv fn data_complement(frame: DataFrame,fields: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for j in 0..frame.columns.len() {
+        let skip = false
+        for i in fields { if i==j { skip = true } }
+        if !skip { out.push(j) }
+    }
+    out
+}
+
+priv fn data_value(raw: str) -> Value {
+    if raw.is_empty() { return Value {} }
+    if raw.starts_with("s") { return string_value(raw[1..].clone()) }
+    if raw.starts_with("b") { return logical(raw=="b1") }
+    if raw.starts_with("e") { return Value { error: raw[1..].clone() } }
+    number(std.num.parse_f64(raw[1..]) ?? { return Value { error: "#VALUE!" } })
+}
+
+priv fn data_number(n: f64) -> str {
+    if !std.f64.is_finite(n) { return "e#NUM!" }
+    if n==0.0 { return "n0" }
+    let text = display(number(n))
+    "n$text"
+}
+
+priv fn data_raw(v: Value) -> str {
+    if !v.error.is_empty() { return "e${v.error}" }
+    if v.logical { return if v.number==0.0 { "b0" } else { "b1" } }
+    if v.numeric { return data_number(v.number) }
+    if v.string || v.entity { return "s${v.text}" }
+    ""
+}
+
+priv fn data_text(raw: str) -> str {
+    if raw.is_empty() { return "" }
+    if raw=="b1" { return "TRUE" }
+    if raw=="b0" { return "FALSE" }
+    if raw.starts_with("t") {
+        if (try text_mask(data_value(raw).number,"hh:mm:ss","en",0)) is .Ok(text) { return text }
+    }
+    if raw.starts_with("d") {
+        let n = data_value(raw).number
+        if n>=0.0 && n<2958466.0 && (try calendar(n.to_i64())) is .Ok(date) {
+            let month = if date.month<10 { "0${date.month}" } else { "${date.month}" }
+            let day = if date.day<10 { "0${date.day}" } else { "${date.day}" }
+            return "${date.year}-$month-$day"
+        }
+    }
+    raw[1..].clone()
+}
+
+priv fn data_key(frame: DataFrame,offset: u64,fields: Vec<u64>,ignore_case: bool) -> str {
+    let key = ""
+    for i in fields {
+        let raw = frame.cells[offset+i].clone()
+        if ignore_case && raw.starts_with("s") { raw = case_key(raw) }
+        if raw.starts_with("n") { raw = data_number(data_value(raw).number) }
+        let size = raw.len()
+        key.push("$size:$raw")
+    }
+    key
+}
+
+priv fn data_args(step: DataStep,fields: u64,args: u64,labels: u64) fails { Fault } {
+    if step.fields.len()<fields || step.args.len()<args || step.labels.len()<labels {
+        fail Fault { code: "Choose columns and fill in the step settings." }
+    }
+}
+
+priv fn data_step(frame: DataFrame,plan: DataPlan,step: DataStep,now: f64) -> DataFrame fails { Fault } {
+    if step.fields.len()>256 || step.labels.len()>256 || step.args.len()>257 { fail Fault { code: "Too many column arguments." } }
+    for arg in step.args {
+        if arg.len()>32768 { fail Fault { code: "Reduce the length of a step argument." } }
+    }
+    for name in step.labels {
+        if name.len()>1020 { fail Fault { code: "The new column name is too long." } }
+    }
+    let fields = data_indices(frame,step.fields)?
+    let op = step.op.clone()
+    if matches(" append cross join joinFlat joinSummary parameter ",op) {
+        if step.source==0 && op!="append" { return data_combine(frame,frame,fields,step)? }
+        if step.source==0 || step.source>=plan.inputs.len() { fail Fault { code: "Choose a second data source." } }
+        return data_combine(frame,plan.inputs[step.source],fields,step)?
+    }
+    if matches(" group pivot unpivot ",op) { return data_reshape(frame,fields,step)? }
+    if matches(" filter sort distinct slice reverse removeEmpty removeErrors ",op) {
+        return data_rows(frame,fields,step)?
+    }
+    if matches(" type text replace fill errors ",op) {
+        return data_clean(frame,fields,step,DateInput { day_first: plan.day_first, now })?
+    }
+    if op=="sequence" { return data_sequence(frame,step)? }
+    if op=="date" || op=="duplicate" { return data_calendar(frame,fields,step)? }
+    if op=="rank" { return data_rank(frame,fields,step)? }
+    if op=="cases" { return data_cases(frame,step)? }
+    if op=="extract" { return data_extract(frame,fields,step)? }
+    if op=="formula" { return data_formula(frame,fields,step,now,plan.day_first)? }
+    data_columns(frame,fields,step)?
+}
+
+priv fn run_data_plan(plan: DataPlan,now: f64) -> DataFrame fails { Fault } {
+    if plan.inputs.is_empty() || plan.inputs.len()>33 || plan.steps.len()>64 {
+        fail Fault { code: "Use 1–33 data sources and up to 64 steps." }
+    }
+    for frame in plan.inputs { frame_check(frame)? }
+    let output = plan.inputs[0].clone()
+    for i in 0..plan.steps.len() {
+        let n = i+1
+        let next = try {
+            let result = data_step(output,plan,plan.steps[i],now)?
+            frame_check(result)?
+            result
+        } catch { Fault { code } => { fail Fault { code: "Step $n · $code" } } }
+        output = move next
+    }
+    output
+}
+
+@export("transform_data")
+pub fn transform_data(input: [u8],now: f64,mut output: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(input) ?? { return 0 }
+    let result = try {
+        let plan = std.json.decode<DataPlan>(text) ?? { fail Fault { code: "Invalid query steps." } }
+        std.json.encode(run_data_plan(plan,now)?)
+    } catch { Fault { code } => "\x01$code" }
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i] = result.byte(i) }
+    }
+    result.len().to_u32()
+}

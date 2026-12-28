@@ -1,0 +1,53 @@
+namespace khartoum
+
+test "wide sequences preserve row-major positions and weights up to a million values" {
+    let s=Sheet.new()
+    assert s.eval("=ROWS(SEQUENCE(1000,1001))")=="1000"
+    assert s.eval("=COLUMNS(SEQUENCE(1000,1001))")=="1001"
+    assert s.eval("=SUM(SEQUENCE(1000,1000))")=="500000500000"
+    assert s.eval("=INDEX(SEQUENCE(1000,1000),2,9)")=="1009"
+    assert s.eval("=INDEX(SEQUENCE(1000,1000,7,-2),1000,999)")=="-1999989"
+    assert s.eval("=INDEX(SEQUENCE(1024,1024),1024,1024)")=="1048576"
+    assert s.eval("=COUNTA(SEQUENCE(1024,1024,10,0))")=="1048576"
+    assert s.eval("=COUNTBLANK(SEQUENCE(1000,1000))")=="0"
+    assert s.eval("=AVERAGE(SEQUENCE(1000,512,-1,2))")=="511998"
+    assert s.eval("=MAX(SEQUENCE(1000,512,5,-2))")=="5"
+    assert s.eval("=MIN(SEQUENCE(1000,512,5,-2))")=="-1023993"
+    assert s.eval("=VAR.P(SEQUENCE(1000,1000))")=="83333333333.25"
+    assert s.allocated<16384
+}
+
+test "sumproduct combines rectangular sequences without treating a generated row as a constant suffix" {
+    let s=Sheet.from_tsv("2\t3\n4\t5")?
+    assert s.eval("=SUMPRODUCT(SEQUENCE(250000,2))")=="125000250000"
+    assert s.eval("=SUMPRODUCT(SEQUENCE(250000,2),A1:B250000)")=="40"
+    assert s.eval("=SUMPRODUCT(SEQUENCE(250000,2),SEQUENCE(250000,2,2,0))")=="250000500000"
+    assert s.eval("=SUMPRODUCT(SEQUENCE(150001,2,-150001),SEQUENCE(150001,2,1,0))")=="-150001"
+    assert s.eval("=SUMPRODUCT(SEQUENCE(200000,2),SEQUENCE(200000,3))")=="#VALUE!"
+    assert s.eval("=SUM(SEQUENCE(900,900)*SEQUENCE(900,900))")=="#SIZE!"
+}
+
+test "a sequence that cannot spill preserves its footprint without claiming grid cells" {
+    let grid=calculate_book("T\tPlan\n0\t=SEQUENCE(1000,1001)\n1\t=10+20\n2\t=SEQUENCE(10000,10000)\n3\t=SEQUENCE(500000)\n4\t=SUM(SEQUENCE(500000))",0.0)?
+    assert grid.contains("0\t16\t1\t1\t#SPILL!\n0\t27\t1001\t1000\t\n")
+    assert grid.contains("1\t1\t1\t1\t30\n")
+    assert grid.contains("2\t16\t1\t1\t#SPILL!\n")
+    assert grid.contains("3\t16\t1\t1\t#SPILL!\n3\t27\t1\t500000\t\n")
+    assert grid.contains("4\t1\t1\t1\t125000250000\n")
+}
+
+test "numeric errors respect left coercion and matrix overflow returns a single error" {
+    let s=Sheet.from_tsv("2\t=NA()\ttext")?
+    assert group_grid(mut s,"A1:C1+1/0")?=="#DIV/0!|#N/A|#VALUE!"
+    assert group_grid(mut s,"1/0+A1:C1")?=="#DIV/0!|#DIV/0!|#DIV/0!"
+    assert group_grid(mut s,"A1:C1&1/0")?=="#DIV/0!|#N/A|#DIV/0!"
+    assert s.eval("=\"unreadable\"+NA()")=="#VALUE!"
+    assert s.eval("=\"12\"+NA()")=="#N/A"
+    assert s.eval("=\"text\"=NA()")=="#N/A"
+    assert s.eval("=DATEVALUE(\"2019/01\")")=="#VALUE!"
+    assert s.eval("=DATEVALUE(\"2019/01/02\")")=="43467"
+    assert s.eval("=DATEVALUE(\"01/2019\")")=="43466"
+    let grid=calculate_book("T\tPlan\n0\t=MMULT({1,0;0,1E200},{1,0;0,1E200})",0.0)?
+    assert grid.contains("0\t16\t1\t1\t#NUM!\n")
+    assert !grid.contains("16385\t")
+}

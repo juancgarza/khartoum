@@ -1,0 +1,137 @@
+namespace khartoum
+
+priv struct TextBuffer {
+    body: str = "",
+    fields: u64 = 0,
+    legacy_join: bool,
+    units: bool=false,
+}
+
+priv fn join_limit(dest: TextBuffer) fails { Fault } {
+    if dest.units {
+        if dest.body.len()>(if dest.legacy_join { 2097152 } else { 131068 }) { fail Fault {code:if dest.legacy_join { "#SIZE!" } else { "#VALUE!" }} }
+    } else if dest.legacy_join {
+        if dest.body.len()>1048576 { fail Fault {code:"#SIZE!"} }
+    } else if dest.body.len()>98301 { fail Fault {code:"#VALUE!"} }
+}
+
+// Insert one delimiter per boundary, including boundaries of empty
+// fields. A vector of separators cycles in row-major order. Empty ranges
+// between populated cells only need their delimiters, never their values.
+priv fn join_boundaries(mut dest: TextBuffer,sep: Vec<str>,n: u64) fails { Fault } {
+    if n==0 { return }
+    let start=if dest.fields==0 { 0 } else { dest.fields-1 }
+    dest.fields+=n
+    if sep.is_empty() { return }
+    let count=dest.fields-1-start
+    if count==0 { return }
+    if count==1 {
+        dest.body.push(sep[start%sep.len()])
+        join_limit(dest)?
+        return
+    }
+    let offset=start%sep.len()
+    let cycle=std.num.min(count,sep.len())
+    let segment=""
+    for k in 0..cycle {
+        segment.push(sep[(offset+k)%sep.len()])
+        if segment.len()>1048576 { fail Fault {code:if dest.legacy_join { "#SIZE!" } else { "#VALUE!" }} }
+    }
+    if segment.is_empty() { return }
+    for _ in 0..count/cycle {
+        dest.body.push(segment)
+        join_limit(dest)?
+    }
+    for k in 0..count%cycle {
+        dest.body.push(sep[(offset+k)%sep.len()])
+        join_limit(dest)?
+    }
+}
+
+priv fn encode_separators(mut items: Vec<str>) {
+    for i in 0..items.len() { items[i]=version_one_units(items[i]) }
+}
+
+priv fn joined_values(mut sheet: Sheet,inputs: Vec<Operand>,separators: Vec<str>,encoded: bool,skip_empty: bool,legacy_join: bool,depth: u64) -> Value fails { Fault } {
+    let dest=TextBuffer {legacy_join,units:encoded}
+    let sep=separators.clone()
+    for src in inputs {
+        let n=src.area.size()
+        let limit=scan_size(sheet,src)
+        let visit=sparse_visit(mut sheet,src,limit)?
+        let cursor: u64=0
+        for slot in 0..visit.count {
+            let i=visit_offset(visit,slot)
+            let cell=fetch(mut sheet,src,i,depth)?
+            if !dest.units && !cell.units.is_empty() {
+                dest.body=version_one_units(dest.body)
+                encode_separators(mut sep)
+                dest.units=true
+            }
+            let value=if dest.units { value_units(cell) } else { formula_string(cell) }
+            if skip_empty && value.is_empty() { continue }
+            join_boundaries(mut dest,sep,if skip_empty { 1 } else { i+1-cursor })?
+            cursor=i+1
+            dest.body.push(value)
+            join_limit(dest)?
+        }
+        if !skip_empty { join_boundaries(mut dest,sep,n-cursor)? }
+    }
+    let result=if dest.units { limited_units(dest.body)? } else { string_value(dest.body) }
+    if !legacy_join && result.text.len()>32767 && utf16_length(result.text)>32767 { fail Fault {code:"#VALUE!"} }
+    result
+}
+
+priv fn join_text(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let start: u64=if op=="TEXTJOIN" { 2 } else if op=="JOIN" { 1 } else { 0 }
+    count_args(args,start+1,255)?
+    let separators: Vec<str>=[]
+    let encoded=false
+    if start>0 {
+        let source=operand(mut sheet,args[0],depth)?
+        let _=array_size(source.area.width(),source.area.height())?
+        let size: u64=0
+        for i in 0..source.area.size() {
+            let item=fetch(mut sheet,source,i,depth)?
+            if !item.units.is_empty() && !encoded {
+                encode_separators(mut separators)
+                encoded=true
+            }
+            let sep=if encoded { value_units(item) } else { formula_string(item) }
+            size+=sep.len()
+            if size>8388608 { fail Fault {code:"#SIZE!"} }
+            separators.push(sep)
+        }
+        if size==0 { separators=[] }
+    }
+    let flags=if start==2 && !args[1].is_empty() { element_operand(mut sheet,args[1],depth)? }
+        else { Operand {value:logical(start==2 || start==0)} }
+    let inputs: Vec<Operand>=[]
+    for i in start..args.len() {
+        let src=summary_source(mut sheet,args[i],depth)?
+        check_scan(src)?
+        inputs.push(src)
+    }
+    if flags.area.size()==1 {
+        let skip=truth(fetch(mut sheet,flags,0,depth)?)?
+        return joined_values(mut sheet,inputs,separators,encoded,skip,op=="JOIN",depth)?
+    }
+    // The flag can spill. Evaluate each input and each of the two
+    // possible combinations only once, even with thousands of flags.
+    let skip=try { joined_values(mut sheet,inputs,separators,encoded,true,false,depth)? }
+        catch { Fault {code} => Value {error:code} }
+    let keep=try { joined_values(mut sheet,inputs,separators,encoded,false,false,depth)? }
+        catch { Fault {code} => Value {error:code} }
+    let count=prefix_size(flags.area.width(),flags.area.height(),stored_rows(sheet,flags))?
+    let data: Vec<Value>=[]
+    let bytes: u64=0
+    for i in 0..count {
+        let v=try {
+            if truth(fetch(mut sheet,flags,i,depth)?)? { skip.clone() } else { keep.clone() }
+        } catch { Fault {code} => Value {error:code} }
+        bytes+=v.text.len()
+        if bytes>16777216 { fail Fault {code:"#SIZE!"} }
+        data.push(v)
+    }
+    matrix_rows(mut sheet,flags.area.width(),flags.area.height(),data)?
+}

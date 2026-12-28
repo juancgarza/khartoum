@@ -12,12 +12,12 @@ function loadModel() {
     env: {kh_sheet_request() {throw Error('Unexpected macro request')}}
   }).exports;
   engine.__wasm_call_ctors();
-  const scripts = ['dependencies.js', 'numeric.js', 'conditional.js', 'blood-model.js']
+  const scripts = ['table-references.js', 'references.js', 'function-spellings.js', 'formula-language.js', 'r1c1.js', 'dependencies.js', 'numeric.js', 'conditional.js', 'cube-expression.js', 'blood-model.js']
     .map(file => fs.readFileSync(path.resolve(__dirname, file), 'utf8'));
   const api = compileFunction([
-    'const maxCols=16384, maxRows=1048576, blockLimit=250000, book={sheets:[{name:"Data"}]};',
+    'const maxCols=16384, maxRows=1048576, blockLimit=250000, formulaHome=null, book={index:0,sheets:[{name:"Data"}]};',
     ...scripts,
-    'return {BloodWorkbook,runBloodWorkbook,bloodResults,supportedFunctions};'
+    'return {BloodWorkbook,runBloodWorkbook,bloodResults,supportedFunctions,compileMeasures,formulaR1C1,canonicalFormula,cycleEditorReference,book};'
   ].join('\n'), ['engine','Codec'])(engine,{SSF:require('ssf')});
   return {...api, engine, sha256:createHash('sha256').update(wasm).digest('hex')};
 }

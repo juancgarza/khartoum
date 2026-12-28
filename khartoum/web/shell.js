@@ -74,7 +74,8 @@ function commandChoices(items,value){
     [item.label,item.note,item.hint].join(" ").toLowerCase().includes(w)));
   if(q){
     choices.sort((a,b)=>Number(b.label.toLowerCase().startsWith(q))-Number(a.label.toLowerCase().startsWith(q)));
-    if(items.address&&/^[a-z]{1,3}[1-9]\d{0,6}(?::[a-z]{1,3}[1-9]\d{0,6})?$/i.test(q)){
+    if(items.address&&(/^[a-z]{1,3}[1-9]\d{0,6}(?::[a-z]{1,3}[1-9]\d{0,6})?$/i.test(q)||
+        items.r1c1&&new RegExp('^'+r1c1Word+'(?::'+r1c1Word+')?$','i').test(q))){
       const label=q.toUpperCase();
       choices.unshift({label:"Go to "+label,note:"Sheet",image:"Crosshair",run:()=>items.address(label)});
     }
@@ -157,13 +158,17 @@ function installNavigationKeys(){
     if(event.key==="F6"&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!bar.closest(".data-studio")){
       // Tab moves between cells. F6 provides a short route out of the grid
       // and back, even with the full formatting toolbar on screen.
-      const stops=[".workspace-bar","header","#tools","#bar",'[role="grid"]',"footer"]
-        .map(s=>document.querySelector("#app "+s))
+      const stops=[".workspace-bar","header","#tools","#bar","#chartStage",...splitFocusStops(),"#pivotFieldList","#navigationPane","#formulaExplanation","footer"]
+        .map(s=>typeof s==="string"?document.querySelector("#app "+s):s)
         .filter(el=>el?.getClientRects().length);
       const i=stops.findIndex(el=>el.contains(event.target));
       const next=stops[(i+(event.shiftKey?-1:1)+stops.length)%stops.length];
+      if(next.matches('.split-grid')){
+        event.preventDefault();event.stopPropagation();
+        attempt(()=>activateSplit(splitState.peers.find(peer=>peer.table===next)));return;
+      }
       const target=next.matches('[role="grid"]')?next:
-        next.querySelector(".workspace-nav .on,#tabs .on")||
+        next.querySelector(".workspace-nav .on,#tabs .on,#navigationSearch")||
         [...next.querySelectorAll("button:enabled,input:enabled,select:enabled")].find(el=>el.getClientRects().length);
       if(target){
         event.preventDefault();event.stopPropagation();target.focus({preventScroll:true});
@@ -171,7 +176,7 @@ function installNavigationKeys(){
       }
       return;
     }
-    if(event.key==="F1"||((event.metaKey||event.ctrlKey)&&event.shiftKey&&event.key.toLowerCase()==="p")){
+    if(event.key==="F1"&&!event.altKey||((event.metaKey||event.ctrlKey)&&event.shiftKey&&event.key.toLowerCase()==="p")){
       event.preventDefault();event.stopPropagation();bar.querySelector(".command-open").click();
     }else if(event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&/^Digit[1-4]$/.test(event.code)){
       event.preventDefault();event.stopPropagation();bar.querySelector(".workspace-nav").children[+event.code.slice(-1)-1].click();

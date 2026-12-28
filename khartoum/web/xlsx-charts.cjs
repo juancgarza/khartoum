@@ -8,7 +8,7 @@ require('./harness.cjs')('Excel chart interchange and static results',async({p,r
     const fixture=arg=>execFileSync(process.env.PYTHON||'python3',[path.join(__dirname,'chart_fixture.py'),arg,filename],{stdio:'inherit'});
     const expected=await run(()=>{
       const s=sheet("Barn's costs",[['Month','Budget','Actual'],['1','40','42'],['2','53','55'],['4','36','-8'],['8','72','65']]);
-      s.plots=plotKinds.map(([kind],i)=>({...defaultPlot,kind,l:0,t:0,r:2,d:4,x:i%2*4,y:6+Math.floor(i/2)*15,
+      s.plots=plotKinds.slice(0,8).map(([kind],i)=>({...defaultPlot,kind,l:0,t:0,r:2,d:4,x:i%2*4,y:6+Math.floor(i/2)*15,
         title:'Sales & quotas <'+i+'>',palette:'Orchard',labels:true,legend:i!==1,width:420,height:252}));
       s.notes={B2:'A note beside the chart'};
       loadBook({name:'Chart test',index:0,sheets:[s]});
@@ -20,8 +20,9 @@ require('./harness.cjs')('Excel chart interchange and static results',async({p,r
     assert.deepEqual(await run(()=>book.importWarnings||[]),[]);
     const result=await run(()=>current().plots);
     for(const [i,plot] of result.entries()){
-      if(i>=6)expected[i].r=1;
-      assert.deepEqual(plot,expected[i]);
+      if(plot.kind==='pie')expected[i].r=1;
+      // Excel's drawing name is distinct from the displayed chart title.
+      assert.deepEqual(plot,{...expected[i],objectName:'Chart '+(i+1)});
     }
     assert.equal(result.length,8);
     assert.equal(await run(()=>current().notes.B2),'A note beside the chart');

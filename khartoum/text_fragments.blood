@@ -1,0 +1,93 @@
+namespace khartoum
+
+// Most cells need only UTF-8. A legacy MID or REPLACE can leave one half
+// of a pair. Keep that exceptional value reversible without assigning any
+// reserved meaning to a literal character in the user's text.
+priv fn limited_units(units: str) -> Value fails { Fault } {
+    if units.len()>2097152 { fail Fault {code:"#SIZE!"} }
+    let v=restore_units(units)
+    if v.text.len()>1048576 { fail Fault {code:"#SIZE!"} }
+    v
+}
+
+// A case change, whitespace cleanup or normalization cannot introduce or
+// remove U+FFFD. Replay those positions in order, including real U+FFFDs.
+// Never case-fold the two internal token bands (one overlaps Deseret).
+priv fn remap_units(source: Value,edited: str) -> str {
+    if source.units.is_empty() { return version_one_units(edited) }
+    let replacements: Vec<u32>=[]
+    let high: u32=0
+    for ch in source.units.chars() {
+        let n=ch.to_u64().to_u32()
+        if high!=0 {
+            if n>=66560 { high=0
+                continue }
+            replacements.push(high)
+            high=0
+        }
+        if n>=66560 || n==65533 { replacements.push(n) }
+        else if n>=65536 { high=n }
+    }
+    if high!=0 { replacements.push(high) }
+    let out=""
+    let i: u64=0
+    for ch in version_one_units(edited).chars() {
+        if ch.to_u64()==65533 && i<replacements.len() {
+            std.text.push_scalar(mut out,replacements[i])
+            i+=1
+        } else { std.text.push_scalar(mut out,ch.to_u64().to_u32()) }
+    }
+    out
+}
+
+priv fn edited_text(source: Value,edited: str) -> Value {
+    if source.units.is_empty() { return string_value(edited) }
+    restore_units(remap_units(source,edited))
+}
+
+// LEFT and RIGHT use whole characters even in compatibility version 1.
+priv fn safe_slice(source: Value,input: str,start: u64,end: u64) -> Value {
+    if source.units.is_empty() { return string_value(input[start..end].clone()) }
+    let left=after_chars(source.units,0,utf16_length(input[..start]))
+    let right=after_chars(source.units,left,utf16_length(input[start..end]))
+    restore_units(source.units[left..right].clone())
+}
+
+// The transport is UTF-8. Use the existing field escape and exactly five
+// decimal digits for a surrogate. A literal escape was already quoted by
+// pack_field, so neither user input nor an OOXML escape can forge a tag.
+priv fn pack_units(units: str) -> str {
+    let start: u64=0
+    let at: u64=0
+    let out=""
+    while at<units.len() {
+        if units.byte(at)<240 { at+=1
+            continue }
+        let token=std.text.decode_char(units,at)
+        out.push(pack_field(units[start..at].clone()))
+        out.push("\x01u${token.c.to_u64()-65536+55296}")
+        at+=token.len
+        start=at
+    }
+    out.push(pack_field(units[start..].clone()))
+    out
+}
+
+priv fn unpack_units(text: str) -> Value fails { Fault } {
+    let invalid=Fault {code:"Invalid UTF-16 fragment"}
+    let pieces=text.split("\x01u")
+    let units=version_one_units(unpack_field(pieces[0]))
+    for i in 1..pieces.len() {
+        let part=pieces[i].clone()
+        if part.len()<5 { fail invalid }
+        let code: u32=0
+        for j in 0..5 {
+            if !digit(part.byte(j)) { fail invalid }
+            code=code*10+part.byte(j).to_u32()-48
+        }
+        if code<55296 || code>57343 { fail invalid }
+        std.text.push_scalar(mut units,code-55296+65536)
+        units.push(version_one_units(unpack_field(part[5..].clone())))
+    }
+    restore_units(units)
+}

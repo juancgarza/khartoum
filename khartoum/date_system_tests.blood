@@ -1,0 +1,108 @@
+namespace khartoum
+
+test "1904 serials round trip between worksheet values and calendar fields" {
+    let s = Sheet.new()
+    s.day_offset = 1462
+    s.now = 1463.5
+    assert s.eval("=DATE(1904,1,1)")=="0"
+    assert s.eval("=DATEVALUE(\"1904-01-01\")")=="0"
+    assert s.eval("=YEAR(0)")=="1904"
+    assert s.eval("=MONTH(0)")=="1"
+    assert s.eval("=DAY(0)")=="1"
+    assert s.eval("=WEEKDAY(0,2)")=="5"
+    assert s.eval("=TODAY()")=="1"
+    assert s.eval("=NOW()")=="1.5"
+    assert s.eval("=DATE(1904,2,29)")=="59"
+    assert s.eval("=DATE(1904,3,1)")=="60"
+    assert s.eval("=DATE(9999,12,31)")=="2957003"
+    assert s.eval("=YEAR(2957004)")=="#NUM!"
+    assert s.eval("=VALUE(\"1904-02-29 12:00\")")=="59.5"
+    assert s.eval("=TEXT(0,\"yyyy-mm-dd dddd\")")=="1904-01-01 Friday"
+    assert s.eval("=TEXT(59.5,\"yyyy-mm-dd hh:mm\")")=="1904-02-29 12:00"
+    assert s.eval("=TIME(12,0,0)")=="0.5"
+    assert s.eval("=TIMEVALUE(\"12:00\")")=="0.5"
+    assert s.eval("=HOUR(0.5)")=="12"
+    assert s.eval("=TEXT(0.5,\"0.00\")")=="0.50"
+    assert s.eval("=TEXT(0.5,\"hh:mm\")")=="12:00"
+    assert s.eval("=TEXT(DATE(2024,2,29),\"yyyy-mm-dd\")")=="2024-02-29"
+    s.day_offset = 0
+    assert s.eval("=DATE(1904,1,1)")=="1462"
+    assert s.eval("=TEXT(60,\"yyyy-mm-dd\")")=="1900-02-29"
+}
+
+test "calendar arithmetic changes epochs once and leaves durations intact" {
+    let s = Sheet.new()
+    s.day_offset = 1462
+    assert s.eval("=EDATE(30,1)")=="59"
+    assert s.eval("=EOMONTH(30,1)")=="59"
+    assert s.eval("=DAYS(60,0)")=="60"
+    assert s.eval("=DATEDIF(0,60,\"M\")")=="2"
+    assert s.eval("=WORKDAY(0,1)")=="3"
+    assert s.eval("=WORKDAY(0,1,{3,4})")=="5"
+    assert s.eval("=NETWORKDAYS(0,6,{3})")=="4"
+    assert s.eval("=YEARFRAC(0,366,1)")=="1"
+    assert s.eval("=COUPPCD(DATE(2024,2,29),DATE(2026,12,31),2)=DATE(2023,12,31)")=="TRUE"
+    assert s.eval("=COUPNCD(DATE(2024,2,29),DATE(2026,12,31),2)=DATE(2024,6,30)")=="TRUE"
+    let pattern = series_line(SeriesLine {mode:"month",seeds:[30.0],count:8,stop:"90",date1904:true})?
+    assert pattern.values.len()==3 && pattern.values[1]==59.0 && pattern.values[2]==90.0
+    let weekdays = series_line(SeriesLine {mode:"weekday",seeds:[0.0],count:2,date1904:true})?
+    assert weekdays.values[1]==3.0
+    let numeric = series_line(SeriesLine {mode:"growth",seeds:[2.0],step:2.0,count:2,date1904:true})?
+    assert numeric.values[1]==4.0
+}
+
+test "1904 worksheet literals, comparisons, text columns and forecast time steps" {
+    let out = calculate_book("T\tMac\nD4\t1904\n0\t1904-01-01\n1\t1904-02-29\n2\t=COUNTIF(A1:B1,\">=1904-02-01\")\n3\t=TODAY()\n4\t=YEAR(A1)\n5\t=B1+1\n6\t=DATE(1904,3,1)\n7\t12:00",1462.25)?
+    assert out.contains("0\t1\t1\t1\t0\n")
+    assert out.contains("1\t1\t1\t1\t59\n")
+    assert out.contains("2\t1\t1\t1\t1\n")
+    assert out.contains("3\t1\t1\t1\t0\n")
+    assert out.contains("4\t1\t1\t1\t1904\n")
+    assert out.contains("5\t1\t1\t1\t60\n")
+    assert out.contains("6\t1\t1\t1\t60\n")
+    assert out.contains("7\t1\t1\t1\t0.5\n")
+    assert text_cell("1904-02-29",TextLayout {date1904:true},0,0.0).value.number==59.0
+    assert text_cell("29/02/1904",TextLayout {date1904:true,kinds:["dmy"]},0,0.0).value.number==59.0
+    let points: Vec<Observation> = [Observation {time:0.0,value:1.0},Observation {time:31.0,value:3.0},Observation {time:60.0,value:5.0}]
+    let data = history(points,true,1462)?
+    assert data.months==1 && steps_ahead(data,91.0)?==1.0
+}
+
+test "month arithmetic skips the artificial leap day, while DATE retains it" {
+    let s = Sheet.new()
+    assert s.eval("=DATE(1900,2,29)")=="60"
+    assert s.eval("=EDATE(31,1)")=="59"
+    assert s.eval("=EOMONTH(0,1)")=="59"
+    assert s.eval("=EOMONTH(61,-1)")=="59"
+    assert s.eval("=EDATE(60,0)")=="59"
+    assert s.eval("=EOMONTH(60,0)")=="59"
+    assert s.eval("=EDATE(60,12)")=="425"
+    assert s.eval("=EDATE(0,1)")=="31"
+    assert group_grid(mut s,"EDATE({31;60},{0,1})")?=="31|59\n59|89"
+    assert s.eval("=EOMONTH(DATE(2000,2,1),0)=DATE(2000,2,29)")=="TRUE"
+    assert s.eval("=EOMONTH(DATE(2100,2,1),0)=DATE(2100,2,28)")=="TRUE"
+}
+
+test "DATEDIF ignores years in the calendar of the first date" {
+    let s = Sheet.new()
+    assert s.eval("=DATEDIF(DATE(2023,1,1),DATE(2024,7,1),\"yd\")")=="181"
+    assert s.eval("=DATEDIF(DATE(2024,1,1),DATE(2025,7,1),\"YD\")")=="182"
+    assert s.eval("=DATEDIF(DATE(2023,12,1),DATE(2026,3,1),\"YD\")")=="91"
+    assert s.eval("=DATEDIF(DATE(2024,2,29),DATE(2029,2,28),\"YD\")")=="365"
+    assert s.eval("=DATEDIF(DATE(2024,2,29),DATE(2028,2,29),\"YD\")")=="0"
+    assert s.eval("=DATEDIF(DATE(2024,2,29),DATE(2025,3,1),\"YD\")")=="0"
+    assert s.eval("=DATEDIF(DATE(2023,2,28),DATE(2024,3,1),\"YD\")")=="2"
+    assert s.eval("=DATEDIF(DATE(2025,12,31),DATE(2025,1,1),\"YD\")")=="#NUM!"
+}
+
+test "weekend selector errors do not mask dates, holidays or cycles" {
+    let s=Sheet.new()
+    assert s.eval("=WORKDAY.INTL(45000,3,#NAME?)")=="#NUM!"
+    assert s.eval("=NETWORKDAYS.INTL(45000,45006,#NAME?)")=="#VALUE!"
+    assert s.eval("=WORKDAY.INTL(#NAME?,3,1)")=="#NAME?"
+    assert s.eval("=NETWORKDAYS.INTL(45000,45006,1,#NAME?)")=="#NAME?"
+    assert group_grid(mut s,"NETWORKDAYS.INTL(45000,45006,{1,#NAME?,12})")?=="5|#VALUE!|6"
+    assert s.eval("=WORKDAY.INTL(45000,0,#NAME?)")=="45000"
+    s.set("A1","=NETWORKDAYS.INTL(45000,45006,A1)")?
+    assert s.get("A1")?=="#CYCLE!"
+}

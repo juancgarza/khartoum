@@ -1,0 +1,125 @@
+namespace khartoum
+
+// A workbook can bind KH_PriceHistory, KH_RealTime or KH_Phrasebook to a
+// header row and body, or name a table PriceHistory, RealTime or Phrasebook.
+// All lookups below read the current worksheet. No network or add-in calls.
+priv struct LocalFeed {
+    area: Region = Region { left: 0,right: 0,top: 0,bottom: 0 },
+    columns: Vec<str> = [],
+    rows: u64 = 0,
+    offset: u64 = 0,
+}
+
+priv fn local_feed(mut s: Sheet,name: str,depth: u64) -> LocalFeed fails { Fault } {
+    let binding = named(s,"KH_$name")
+    let key = case_key(binding)
+    let feed = LocalFeed {}
+    for t in s.tables {
+        if t.name!=key && !(key.is_empty() && t.name==name) && key!="${t.name}[#ALL]" { continue }
+        feed.columns = t.columns.clone()
+        feed.area = t.area
+        feed.offset = if t.header { 1 } else { 0 }
+        feed.rows = t.area.height()-feed.offset-(if t.totals { 1 } else { 0 })
+        break
+    }
+    if feed.columns.is_empty() {
+        if key.is_empty() { return feed }
+        let area = tab_region(s,binding)?
+        if area.width()>512 || area.size()>1048576 { fail Fault { code: "#SIZE!" } }
+        feed.area = area
+        feed.rows = area.height()-1
+        feed.offset = 1
+        for j in 0..area.width() {
+            let v = evaluate(mut s,area.key(j),depth+1)
+            if !v.error.is_empty() { fail Fault { code: v.error } }
+            feed.columns.push(case_key(display(v).trim()))
+        }
+    }
+    if feed.rows>250000 { fail Fault { code: "#SIZE!" } }
+    watch_region(mut s,feed.area)
+    feed
+}
+
+// Columns are one-based so an absent optional field can be represented by 0.
+priv fn feed_field(feed: LocalFeed,key: str) -> u64 {
+    for i in 0..feed.columns.len() {
+        if feed.columns[i]==key { return i+1 }
+    }
+    0
+}
+
+priv fn feed_value(mut s: Sheet,feed: LocalFeed,row: u64,col: u64,depth: u64) -> Value fails { Fault } {
+    if col==0 { return Value {} }
+    s.feed_reads += 1
+    if s.feed_reads>8000000 { fail Fault { code: "#SIZE!" } }
+    let id = feed.area.key((row+feed.offset)*feed.area.width()+col-1)
+    let v = evaluate(mut s,id,depth+1)
+    if !v.error.is_empty() { fail Fault { code: v.error } }
+    v
+}
+
+priv fn topic_value(mut s: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,3,255)?
+    let client = case_key(text_at(mut s,args,0,depth)?)
+    let server = if args[1].is_empty() { "" } else { case_key(text_at(mut s,args,1,depth)?) }
+    let feed = local_feed(mut s,"REALTIME",depth)?
+    let value = feed_field(feed,"VALUE")
+    let prog = feed_field(feed,"PROGID")
+    let host = feed_field(feed,"SERVER")
+    let fields: Vec<u64> = []
+    let topics: Vec<str> = []
+    let unavailable = Fault { code: "#N/A" }
+    if client.is_empty() || value==0 || (prog==0 && client!="KHARTOUM") || (host==0 && !server.is_empty()) { fail unavailable }
+    for i in 2..args.len() {
+        let j = i-1
+        let col = feed_field(feed,"TOPIC$j")
+        if col==0 && i==2 { col = feed_field(feed,"TOPIC") }
+        if col==0 { fail unavailable }
+        fields.push(col)
+        topics.push(text_at(mut s,args,i,depth)?)
+    }
+    let extra: Vec<u64> = []
+    for i in args.len()-1..=253 {
+        let col = feed_field(feed,"TOPIC$i")
+        if col==0 { break }
+        extra.push(col)
+    }
+    // A stream can contain multiple updates for a topic. Last matching row
+    // wins and the whole source rectangle remains a dependency.
+    for back in 0..feed.rows {
+        let row = feed.rows-back-1
+        if prog>0 && case_key(display(feed_value(mut s,feed,row,prog,depth)?))!=client { continue }
+        if host>0 && case_key(display(feed_value(mut s,feed,row,host,depth)?))!=server { continue }
+        let found = true
+        for i in 0..fields.len() {
+            if display(feed_value(mut s,feed,row,fields[i],depth)?)!=topics[i] {
+                found = false
+                break
+            }
+        }
+        if !found { continue }
+        for field in extra {
+            if !display(feed_value(mut s,feed,row,field,depth)?).is_empty() { found = false }
+        }
+        if found { return feed_value(mut s,feed,row,value,depth)? }
+    }
+    fail unavailable
+}
+
+priv fn phrase_result(mut s: Sheet,feed: LocalFeed,fields: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let text = feed_field(feed,"TEXT")
+    let source = feed_field(feed,"SOURCE")
+    let target = feed_field(feed,"TARGET")
+    let result = feed_field(feed,"TRANSLATION")
+    if text==0 || source==0 { return Value {} }
+    for i in 0..feed.rows {
+        if display(feed_value(mut s,feed,i,text,depth)?)!=fields[1] { continue }
+        let language = change_case(display(feed_value(mut s,feed,i,source,depth)?).trim(),"LOWER")
+        if language.is_empty() { continue }
+        if fields[0]=="DETECTLANGUAGE" { return string_value(language) }
+        if !fields[2].is_empty() && language!=fields[2] { continue }
+        if change_case(display(feed_value(mut s,feed,i,target,depth)?).trim(),"LOWER")!=fields[3] { continue }
+        if result>0 { return string_value(display(feed_value(mut s,feed,i,result,depth)?)) }
+    }
+    Value {}
+}

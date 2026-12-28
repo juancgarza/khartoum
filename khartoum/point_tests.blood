@@ -1,0 +1,148 @@
+namespace khartoum
+
+test "information arrays preserve scalar references, error text and row shape" {
+    let s=Sheet.from_tsv("kh\t2\n3\t=NA()")?
+    assert group_grid(mut s,"CELL({\"row\",\"col\",\"type\"},B2:C4)")?=="2|2|v"
+    assert group_grid(mut s,"CELL({\"bad\";\"address\"},B7)")?=="#VALUE!\n$$B$$7"
+    assert group_grid(mut s,"VALUETOTEXT(A1:B2,1)")?=="\"kh\"|2\n3|#N/A"
+    assert group_grid(mut s,"ISTEXT(VALUETOTEXT(A1:B2))")?=="TRUE|TRUE\nTRUE|TRUE"
+    assert group_grid(mut s,"ARRAYTOTEXT(A1:B2,{0;1;2})")?=="kh, 2, 3, #N/A\n{\"kh\",2;3,#N/A}\n#VALUE!"
+    assert group_grid(mut s,"ARABIC({\"MXMVII\";\"\";\"wrong\";\"LVII\"})")?=="1997\n0\n#VALUE!\n57"
+    assert group_grid(mut s,"ROMAN(1999,{0,1,2,3,4,5})")?=="MCMXCIX|MLMVLIV|MXMIX|MVMIV|MIM|#VALUE!"
+    assert group_grid(mut s,"MUNIT({1,2,0;3.2,100,TRUE})")?=="1|1|#VALUE!\n1|1|1"
+    assert s.eval("=VALUETOTEXT(0.000000007123456)")=="0.000000007123456"
+    assert s.eval("=ARABIC(\"-\")")=="#NUM!"
+    assert group_grid(mut s,"MUNIT(2)")?=="1|0\n0|1"
+}
+
+test "DAYS360 expands end dates and conventions independently" {
+    let s=Sheet.new()
+    assert group_grid(mut s,"DAYS360(DATE(2025,2,28),DATE(2025,{2;3},28),{FALSE,TRUE})")?=="-2|0\n28|30"
+    assert group_grid(mut s,"DAYS360({1,3},{31;61},0)")?=="30|28\n60|58"
+}
+
+test "regular expressions return matches across columns and map input ranges" {
+    let s=Sheet.from_tsv("a12\na34\nnone")?
+    assert group_grid(mut s,"REGEXEXTRACT(\"take 3 roll 27\", \"[0-9]+\",1)")?=="3|27"
+    assert group_grid(mut s,"REGEXEXTRACT(A1:A3,\"[0-9]+\")")?=="12\n34\n#N/A"
+    assert group_grid(mut s,"REGEXREPLACE(A1:A3,\"[0-9]+\",{\"#\",\"x\"})")?=="a#|ax\na#|ax\nnone|none"
+    assert group_grid(mut s,"REGEXTEST(A1:A3,{\"^A\",\"[\",\"^a\"},1)")?=="TRUE|#VALUE!|TRUE\nTRUE|#VALUE!|TRUE\nFALSE|#VALUE!|FALSE"
+    assert group_grid(mut s,"REGEXEXTRACT(\"ab56\",\"([a-z]+)([0-9]+)\",2)")?=="ab|56"
+}
+
+test "selector arrays share ranges, offsets and error shapes" {
+    let s=Sheet.from_tsv("1\t4\n2\t5\n3\t6")?
+    assert group_grid(mut s,"SUBTOTAL({1,2;3,4},A1:B3)")?=="3.5|6\n6|6"
+    assert group_grid(mut s,"AGGREGATE({9;1;4},,A1:A3,B1:B3)")?=="21\n3.5\n6"
+    assert group_grid(mut s,"AGGREGATE({9,0,9},0,A1:A3)")?=="6|#VALUE!|6"
+    assert group_grid(mut s,"SUBTOTAL({1,9},OFFSET(A1,{0;1},0,2))")?=="1.5|3\n2.5|5"
+    assert group_grid(mut s,"SUMIF(#REF!,{1;2},#REF!)")?=="#REF!\n#REF!"
+    assert group_grid(mut s,"COUNTIFS(A1:A3,1,B1:B2,{4,5})")?=="#VALUE!|#VALUE!"
+    assert group_grid(mut s,"SUMIF(OFFSET(A1,{0;1},0,2),{1,2},B1:B2)")?=="4|5\n0|4"
+}
+
+test "ranks and trimmed means share their observations across array requests" {
+    let s=Sheet.from_tsv("1\n2\n2\nfour\n4\n10")?
+    assert group_grid(mut s,"RANK.AVG({1;2;3;4},A1:A6,{0,1})")?=="5|1\n3.5|2.5\n#N/A|#N/A\n2|4"
+    assert group_grid(mut s,"RANK.EQ({1,2,3},A1:A6)")?=="5|3|#N/A"
+    assert group_grid(mut s,"TRIMMEAN({10,1,2,3,4},{0;0.4;0.9;1})")?=="4\n3\n3\n#NUM!"
+    assert group_grid(mut s,"TRIMMEAN({1,2,4,9},{0,0.6})")?=="4|3"
+    assert s.eval("=TRIMMEAN({TRUE,FALSE,\"x\"},0.1)")=="#NUM!"
+}
+
+test "linear forecasts use the same fit at every point and preserve large offsets" {
+    let s=Sheet.new()
+    assert group_grid(mut s,"FORECAST({0,\"x\";1,2},{2,5,8},{0,1,2})")?=="2|#VALUE!\n5|8"
+    assert group_grid(mut s,"FORECAST.LINEAR({10000000000001;10000000000002},{0,4},{10000000000000,10000000000002})")?=="2\n4"
+    assert s.eval("=COVARIANCE.P({10000000000001,10000000000002},{1,3})")=="0.5"
+}
+
+test "paired counts, tails, test kind and sigma expand independently" {
+    let s=Sheet.new()
+    assert group_grid(mut s,"ROUND(T.TEST({1;2;4},{2;4;1},{1;2},{1,2,3}),6)")?=="0.5|0.5|0.5\n1|1|1"
+    assert group_grid(mut s,"ROUND(Z.TEST({1;2;3},2,{0,-1,1,2}),6)")?=="#NUM!|#NUM!|0.5|0.5"
+    assert s.eval("=ROUND(CHISQ.TEST({1,2,3},{3;3;4}),9)")=="0.383531573"
+    assert s.eval("=CHISQ.TEST({1;2},{1;2;3})")=="#N/A"
+    assert s.eval("=CHISQ.TEST(A1:A2,B1:B2)")=="#DIV/0!"
+    assert s.eval("=CHISQ.TEST({1,TRUE},{FALSE,2})")=="1"
+    assert group_grid(mut s,"ROUND(PROB({2;1;1;3},{0.3;0.2;0.4;0.1},{1;2},{1,2,3}),6)")?=="0.6|0.9|1\n0|0.3|0.4"
+    assert s.eval("=ROUND(PROB({1;2},{1;1E-18},2)*1E18,8)")=="1"
+}
+
+test "N and T distinguish a reference from an array of computed values" {
+    let s=Sheet.from_tsv("2\tHello\n4\tWorld")?
+    assert group_grid(mut s,"N(A1:A2)")?=="2"
+    assert group_grid(mut s,"T(B1:B2)")?=="Hello"
+    assert group_grid(mut s,"N(A1:A2+1)")?=="3\n5"
+    assert group_grid(mut s,"T(B1:B2&\"!\")")?=="Hello!\nWorld!"
+    let r=calculate_book("T\tData\n0\t1\n16384\t2\nZX2\t1\t2\n2\t=N(A1:A2)\n3\t=PROB({1,2},{3,4},A2:A3)\nZX3\t0\t0",0.0)?
+    assert r.contains("16386\t1\t0\t0\t1\n")
+    assert r.contains("3\t16\t1\t1\t#VALUE!\n")
+}
+
+test "order positions are range checked before rounding and direct errors are not empty references" {
+    let s=Sheet.from_tsv("1\t4\t2\t4\n=NA()\t\t3\t4")?
+    assert group_grid(mut s,"LARGE(A1:D1,{0.5,1,2.5,3.1,4.1})")?=="#NUM!|4|2|1|#NUM!"
+    assert group_grid(mut s,"SMALL(A1:D1,{0.5,1,2.5,3.1,4.1})")?=="#NUM!|1|2|4|#NUM!"
+    assert s.eval("=COUNTBLANK(#REF!)")=="#REF!"
+    assert s.eval("=COUNTBLANK(A2:D2)")=="1"
+    assert s.eval("=LOG(100,)")=="#NUM!"
+    assert s.eval("=LOG(100)")=="2"
+    assert s.eval("=SQRTPI(TRUE)")=="#VALUE!"
+    assert s.eval("=SQRTPI(A1:B1)")=="#VALUE!"
+    assert s.eval("=COLUMNS(ISOWEEKNUM(A1:D1))")=="4"
+    assert s.eval("=WEEKNUM(-1,A2)")=="#NUM!"
+    assert s.eval("=WEEKNUM(-1,1/0)")=="#NUM!"
+    assert s.eval("=WEEKNUM(A1,A2)")=="#N/A"
+    assert s.eval("=WEEKNUM(A1:D1)")=="#VALUE!"
+}
+
+test "Excel trigonometric functions reject angles of magnitude 2^27 or more" {
+    let s=Sheet.new()
+    for op in ["SIN","COS","TAN","SEC","CSC","COT"] {
+        assert s.eval("=$op(2^27)")=="#NUM!"
+        assert s.eval("=$op(-134217728)")=="#NUM!"
+        assert s.eval("=ISNUMBER($op(134217727))")=="TRUE"
+    }
+    assert s.eval("=TANH(2^27)")=="1"
+    assert s.eval("=ISNUMBER(ATAN(2^27))")=="TRUE"
+}
+
+test "plain entire row formulas spill or intersect based on their formula destination" {
+    let out=calculate_book("T\tRun\n16387\t4\n16388\t5\nZX98307\t0\t0\n98307\t=2:2\nZX98308\t0\t0\n98308\t=2:$$2\n32770\t=1:1\n",0.0)?
+    assert out.contains("98307\t1\t1\t1\t4\n")
+    assert out.contains("98308\t1\t1\t1\t5\n")
+    assert out.contains("#SPILL!")
+}
+
+test "numeric-looking month, currency and nonfinite labels remain searchable as text" {
+    let s=Sheet.from_tsv("2025-01\t1\t<30d\tinf\n2025-02\t2\t>180d\tNaN\n2025-03\t3\t31-90d\tInf\n2025-04\t4\t\tNan")?
+    assert s.eval("=SUMIFS(B1:B4,A1:A4,\">=2025-01\",A1:A4,\"<=2025-03\")")=="6"
+    assert s.eval("=COUNTIF(C1:C3,\"<30d\")")=="2"
+    assert s.eval("=COUNTIF(C1:C3,\">180d\")")=="1"
+    assert s.eval("=COUNTIF(D1:D4,\"inf\")")=="2"
+    assert s.eval("=COUNTIF(D1:D4,\"NaN\")")=="2"
+    assert s.eval("=ISNUMBER(VALUE(\"inf\"))")=="FALSE"
+    assert s.eval("=1E400")=="#NUM!"
+    s.set("A1","'$$1")?
+    s.set("A2","'1$$")?
+    assert s.eval("=SUMIF(A1:A2,\"$$1\",B1:B2)")=="1"
+    assert s.eval("=SUMIF(A1:A2,\"1$$\",B1:B2)")=="2"
+    assert s.eval("=SUMIF(B1:B2,\"$$1\")")=="1"
+    assert s.eval("=SUMIF(B1:B2,\" $$ 1 \")")=="1"
+    s.set("C1","<25|Here")?
+    s.set("C2","25-34|Here")?
+    assert s.eval("=COUNTIF(C1:C2,\"<25|New\")")=="1"
+    assert s.eval("=\"25-34\"=\"2534\"")=="FALSE"
+}
+
+test "paired sums can have numeric data on both sides but no shared positions" {
+    let s=Sheet.from_tsv("1\tx\nx\t3\n2\t4\ny\tx")?
+    for op in ["SUMXMY2","SUMX2MY2","SUMX2PY2"] {
+        assert s.eval("=$op(A1:A2,B1:B2)")=="0"
+        assert s.eval("=$op(A2,B2)")=="#DIV/0!"
+    }
+    assert s.eval("=SUMXMY2(A1:A4,B1:B4)")=="4"
+    assert s.eval("=SUMX2MY2(A1:A4,B1:B4)")=="-12"
+    assert s.eval("=SUMX2PY2(A1:A4,B1:B4)")=="20"
+}

@@ -1,0 +1,179 @@
+namespace khartoum
+
+// The cache provides labels, never a GETPIVOTDATA answer. Each visible axis
+// entry identifies one row or column of *worksheet cells*. A subtotal has
+// a shorter list of fields, and the grand total has an empty list.
+priv struct PivotItem { field: str, key: str, label: str }
+priv struct PivotAxis { measure: u64, items: Vec<PivotItem> }
+priv struct PivotMeasure { caption: str, source: str }
+priv struct PivotView {
+    bounds: Region,
+    first: u64,
+    measures: Vec<PivotMeasure>,
+    rows: Vec<PivotAxis> = [],
+    columns: Vec<PivotAxis> = [],
+    pages: Vec<PivotItem> = [],
+}
+
+priv fn pivot_string(text: str) -> str {
+    case_key(unpack_field(text.replace("\x01t","\t")))
+}
+
+// V<corner> last dataOrigin (caption source)+
+// VR / VC   measure-or-zero (field item displayedLabel)*
+// VP        0 (filter selectedItem displayedLabel)*
+// A dash in place of a measure reserves a nondata row such as a spacer.
+priv fn pivot_record(mut sheet: Sheet,tag: str,line: str) fails { Fault } {
+    let bad = Fault { code: "Invalid pivot record" }
+    let parts = line.split("\t")
+    let count = sheet.pivots.len()
+    if tag!="VR" && tag!="VC" && tag!="VP" {
+        if count>=4096 || parts.len()<4 || parts.len()>514 || parts.len()%2!=0 { fail bad }
+        let start = std.num.parse_u64(tag[1..]) ?? { fail bad }
+        let last = std.num.parse_u64(parts[0]) ?? { fail bad }
+        let first = std.num.parse_u64(parts[1]) ?? { fail bad }
+        if last<start || start%16384>last%16384 || start/TAB_SIZE!=last/TAB_SIZE || last/TAB_SIZE>=sheet.tabs.len() { fail bad }
+        let bounds = Region { left: start%16384,top: start/16384,right: last%16384,bottom: last/16384 }
+        if !inside_area(bounds,first) { fail bad }
+        let measures: Vec<PivotMeasure> = []
+        for j in 1..parts.len()/2 {
+            let caption = pivot_string(parts[j*2])
+            let source = pivot_string(parts[j*2+1])
+            if caption.is_empty() || source.is_empty() { fail bad }
+            measures.push(PivotMeasure { caption, source })
+        }
+        sheet.pivots.push(PivotView { bounds, first, measures })
+        return
+    }
+    if count==0 || parts.len()%3!=1 || parts.len()>379 { fail bad }
+    let i = count-1
+    let measure: u64 = 257
+    if parts[0]!="-" {
+        measure = std.num.parse_u64(parts[0]) ?? { fail bad }
+        if measure>sheet.pivots[i].measures.len() { fail bad }
+    }
+    let items: Vec<PivotItem> = []
+    for j in 0..parts.len()/3 {
+        let field = pivot_string(parts[j*3+1])
+        let key = pivot_string(parts[j*3+2])
+        let label = pivot_string(parts[j*3+3])
+        if field.is_empty() { fail bad }
+        items.push(PivotItem { field,key,label })
+    }
+    if tag=="VR" {
+        if sheet.pivots[i].rows.len()+sheet.pivots[i].first/16384>sheet.pivots[i].bounds.bottom { fail bad }
+        sheet.pivots[i].rows.push(PivotAxis { measure,items })
+    } else if tag=="VC" {
+        if sheet.pivots[i].columns.len()+sheet.pivots[i].first%16384>sheet.pivots[i].bounds.right { fail bad }
+        sheet.pivots[i].columns.push(PivotAxis { measure,items })
+    } else {
+        if measure!=0 || !sheet.pivots[i].pages.is_empty() { fail bad }
+        sheet.pivots[i].pages = move items
+    }
+}
+
+priv fn pivot_measure(view: PivotView,name: str) -> u64 fails { Fault } {
+    let root: u64 = 0
+    for j in 0..view.measures.len() {
+        if view.measures[j].caption==name { return j+1 }
+        if root==0 && view.measures[j].source==name { root = j+1 }
+    }
+    if root==0 { fail Fault { code: "#REF!" } }
+    root
+}
+
+// A row or column can resolve several constraints at once. Prefer an
+// exact subtotal over a child. An abbreviated request must distinguish
+// one visible member, never a first match from several possible details.
+priv struct PivotSelection { index: u64, matched: u64 }
+
+priv fn pivot_position(axis: Vec<PivotAxis>,measure: u64,wanted: Map<str,str>) -> PivotSelection fails { Fault } {
+    let best = axis.len()
+    let matched: u64 = 0
+    let tie = false
+    let visible: u64 = 0
+    for j in 0..axis.len() {
+        if axis[j].measure!=0 && axis[j].measure!=measure { continue }
+        visible += 1
+        let count: u64 = 0
+        let conflict = false
+        for item in axis[j].items {
+            if wanted.get_view(item.field) is .Some(key) {
+                if key!=item.key && key!=item.label { conflict=true
+                    break }
+                count+=1
+            }
+        }
+        let n = axis[j].items.len()
+        if conflict || count<matched || (count==0 && n!=0) { continue }
+        if best<axis.len() && count==matched {
+            let prior = axis[best].items.len()
+            if prior==n { tie=true }
+            if prior<=n { continue }
+        }
+        best=j
+        matched=count
+        tie=false
+        if count==wanted.len() && n==count { break }
+    }
+    // A single detail row without totals is not sufficient evidence for
+    // an omitted subtotal level. There is no sibling to select against.
+    if best==axis.len() || tie || (visible==1 && matched<axis[best].items.len()) { fail Fault {code:"#REF!"} }
+    PivotSelection {index:best,matched}
+}
+
+priv fn pivot_lookup(view: PivotView,measure: u64,wanted: Map<str,str>) -> u64 fails { Fault } {
+    let row = pivot_position(view.rows,measure,wanted)?
+    let col = pivot_position(view.columns,measure,wanted)?
+    let matched = row.matched+col.matched
+    for item in view.pages {
+        if wanted.get_view(item.field) is .Some(key) {
+            if key!=item.key && key!=item.label { fail Fault {code:"#REF!"} }
+            matched+=1
+        }
+    }
+    if matched!=wanted.len() { fail Fault {code:"#REF!"} }
+    view.first+row.index*16384+col.index
+}
+
+priv fn pivot_index(sheet: Sheet,area: Region) -> u64 {
+    for i in 0..sheet.pivots.len() {
+        let at = sheet.pivots.len()-i-1
+        let p = sheet.pivots[at].bounds
+        if area.left<=p.right && area.right>=p.left && area.top<=p.bottom && area.bottom>=p.top { return at }
+    }
+    sheet.pivots.len()
+}
+
+priv fn pivot_reference(mut sheet: Sheet,arg: str,depth: u64) -> u64 {
+    if (try resolve_region(mut sheet,arg,depth)) is .Ok(area) { return pivot_index(sheet,area) }
+    sheet.pivots.len()
+}
+
+priv fn get_pivot_data(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,2,254)?
+    if args.len()%2!=0 { fail Fault {code:"#VALUE!"} }
+    let at = pivot_reference(mut sheet,args[1],depth)
+    if at==sheet.pivots.len() && args.len()==2 {
+        let index = pivot_reference(mut sheet,args[0],depth)
+        if index<sheet.pivots.len() {
+            let query = text_at(mut sheet,args,1,depth)?
+            let id = legacy_pivot_lookup(sheet.pivots[index],query)?
+            let result = read_cell(mut sheet,id,depth)?
+            return if blank(result) { number(0.0) } else { result }
+        }
+    }
+    let name = case_key(text_at(mut sheet,args,0,depth)?)
+    if at==sheet.pivots.len() { fail Fault {code:"#REF!"} }
+    let wanted: Map<str,str> = Map.new()
+    for j in 1..args.len()/2 {
+        let field = case_key(text_at(mut sheet,args,j*2,depth)?)
+        if field.is_empty() || wanted.contains(field) { fail Fault {code:"#REF!"} }
+        let item = case_key(text_at(mut sheet,args,j*2+1,depth)?)
+        wanted.insert(move field,move item)
+    }
+    let measure = pivot_measure(sheet.pivots[at],name)?
+    let id = pivot_lookup(sheet.pivots[at],measure,wanted)?
+    let result = read_cell(mut sheet,id,depth)?
+    if blank(result) { number(0.0) } else { result }
+}

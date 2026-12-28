@@ -1,0 +1,125 @@
+namespace khartoum
+
+// Power Query uses actual calendar days. Query dates otherwise travel
+// through Khartoum in 1900 serials, independently of the workbook epoch.
+priv fn civil_day(serial: i64) -> i64 { if serial>60 { serial-1 } else { serial } }
+priv fn civil_tag(n: i64) -> str {
+    if n<1 || n>2958464 { return "e#NUM!" }
+    if n>=60 { "d${n+1}" } else { "d$n" }
+}
+priv fn civil_month(year: i64,month: i64) -> i64 {
+    if year==1900 && month==2 { 28 } else { month_length(year,month) }
+}
+
+priv fn data_sequence(frame: DataFrame,step: DataStep) -> DataFrame fails { Fault } {
+    if frame.columns.len()!=1 || !frame.cells.is_empty() || step.count<0 || step.count>50000 || step.args.len()!=2 {
+        fail Fault { code: "Choose one series of up to 50,000 rows." }
+    }
+    let start = std.num.parse_f64(step.args[0]) ?? { fail Fault { code: "Choose a starting value." } }
+    let delta = std.num.parse_f64(step.args[1]) ?? { fail Fault { code: "Choose a step size." } }
+    if !std.f64.is_finite(start) || !std.f64.is_finite(delta) { fail Fault { code: "Use finite numbers." } }
+    let out = DataFrame { columns:frame.columns.clone() }
+    if step.mode=="dates" {
+        if start<1.0 || start>2958465.0 || start==60.0 || start!=std.f64.floor(start) || std.f64.abs(delta)>2958465.0 || delta!=std.f64.floor(delta) {
+            fail Fault { code: "Choose a real date and a whole number of days." }
+        }
+        let day = civil_day(start.to_i64())
+        for i in 0..step.count.to_u64() {
+            let raw = civil_tag(day+i.to_i64()*delta.to_i64())
+            if raw.starts_with("e") { fail Fault { code: "The date series is outside 1900–9999." } }
+            out.cells.push(move raw)
+        }
+    } else if step.mode=="numbers" {
+        for i in 0..step.count.to_u64() {
+            let v = start+i.to_f64()*delta
+            if !std.f64.is_finite(v) { fail Fault { code: "The number series is too large." } }
+            out.cells.push(data_number(v))
+        }
+    } else { fail Fault { code: "Choose dates or numbers." } }
+    out
+}
+
+priv fn civil_shift(date: CalendarDate,by: i64) -> str fails { Fault } {
+    let total = date.year*12+date.month-1+by
+    if total<1900*12 || total>=10000*12 { return "e#NUM!" }
+    let year = total/12
+    let month = total%12+1
+    let day = std.num.min(date.day,civil_month(year,month))
+    let result = date_serial(year,month,day)?
+    "d$result"
+}
+
+priv fn data_date_value(raw: str,op: str,n: i64) -> str fails { Fault } {
+    if raw.is_empty() || raw.starts_with("e") { return raw.clone() }
+    if !raw.starts_with("d") && !raw.starts_with("n") { return "e#VALUE!" }
+    let value = data_value(raw).number
+    if value<1.0 || value>=2958466.0 || value.to_i64()==60 { return "e#NUM!" }
+    let serial = value.to_i64()
+    let date = calendar(serial)?
+    let rank = civil_day(serial)
+    let jan = civil_day(jan_one(date.year))
+    let length = civil_month(date.year,date.month)
+    let quarter = (date.month-1)/3+1
+    if op=="Year" { return "n${date.year}" }
+    if op=="QuarterOfYear" { return "n$quarter" }
+    if op=="Month" { return "n${date.month}" }
+    if op=="Day" { return "n${date.day}" }
+    if op=="DayOfYear" { return "n${rank-jan+1}" }
+    if op=="DaysInMonth" { return "n$length" }
+    if op=="MonthName" || op=="ShortMonthName" {
+        let text = calendar_word("en",true,(date.month-1).to_u64(),if op=="MonthName" { 4 } else { 3 })
+        return "s$text"
+    }
+    if op=="DayOfWeekName" || op=="ShortDayName" {
+        let text = calendar_word("en",false,((rank+6)%7).to_u64(),if op=="DayOfWeekName" { 4 } else { 3 })
+        return "s$text"
+    }
+    if op=="StartOfYear" { return civil_tag(jan) }
+    if op=="EndOfYear" { return civil_tag(civil_day(jan_one(date.year+1))-1) }
+    if op=="StartOfMonth" { return civil_tag(rank-date.day+1) }
+    if op=="EndOfMonth" { return civil_tag(rank-date.day+length) }
+    if op=="StartOfQuarter" || op=="EndOfQuarter" {
+        let month = if op=="StartOfQuarter" { quarter*3-2 } else { quarter*3 }
+        let d = if op=="StartOfQuarter" { 1 } else { civil_month(date.year,month) }
+        let v = date_serial(date.year,month,d)?
+        return "d$v"
+    }
+    if op=="AddMonths" { return civil_shift(date,n)? }
+    if op=="AddQuarters" { return civil_shift(date,n*3)? }
+    if op=="AddYears" { return civil_shift(date,n*12)? }
+    if op=="AddWeeks" { return civil_tag(rank+n*7) }
+    if op=="AddDays" { return civil_tag(rank+n) }
+    if n<0 || n>6 { fail Fault { code: "Choose the first weekday." } }
+    let offset = (rank+7-n)%7
+    if op=="DayOfWeek" { return "n$offset" }
+    if op=="StartOfWeek" { return civil_tag(rank-offset) }
+    if op=="EndOfWeek" { return civil_tag(rank-offset+6) }
+    if op=="WeekOfYear" { return "n${(rank-jan+(jan+7-n)%7)/7+1}" }
+    if op=="WeekOfMonth" {
+        let start = rank-date.day+1
+        return "n${(date.day-1+(start+7-n)%7)/7+1}"
+    }
+    fail Fault { code: "Choose a date calculation." }
+}
+
+priv fn data_calendar(frame: DataFrame,fields: Vec<u64>,step: DataStep) -> DataFrame fails { Fault } {
+    let replace = step.labels.is_empty()
+    if fields.len()!=1 || step.labels.len()>1 || step.count< -2958465 || step.count>2958465 {
+        fail Fault { code: "Choose one source column and a valid offset." }
+    }
+    let w = frame.columns.len()
+    let out = DataFrame { columns:frame.columns.clone() }
+    if !replace { out.columns.push(step.labels[0].clone()) }
+    frame_budget(out.columns.len(),frame_rows(frame))?
+    let size: u64 = 0
+    for i in 0..frame_rows(frame) {
+        let input = frame.cells[i*w+fields[0]].clone()
+        let value = if step.op=="duplicate" { input.clone() } else { data_date_value(input,step.mode,step.count)? }
+        for j in 0..out.columns.len() {
+            let v = if j==w || (replace && fields[0]==j) { value.clone() } else { frame.cells[i*w+j].clone() }
+            data_cost(mut size,v)?
+            out.cells.push(move v)
+        }
+    }
+    out
+}

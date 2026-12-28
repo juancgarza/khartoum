@@ -1,0 +1,42 @@
+namespace khartoum
+
+@derive(Copy)
+priv enum Distribution { Discrete, Beta, Continuous }
+
+priv fn distribution_item(family: Distribution,op: str,args: Vec<Value>,rules: DateInput) -> Value fails { Fault } {
+    let answer = if family is .Discrete { discrete_function(op,args,rules)? }
+        else if family is .Beta { beta_function(op,args,rules)? }
+        else { probability_function(op,args,rules)? }
+    checked_number(answer)?
+}
+
+priv fn distribution(mut sheet: Sheet,family: Distribution,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,1,6)?
+    let rules = date_input(sheet)
+    if op.starts_with("ERF") {
+        // Analysis ToolPak error functions consume scalars, including
+        // when evaluated next to dynamic arrays.
+        let values: Vec<Value> = []
+        for arg in args { values.push(toolpak_value(mut sheet,arg,depth)?) }
+        return distribution_item(family,op,values,rules)?
+    }
+    let inputs = Inputs {}
+    for i in 0..args.len() {
+        if args[i].is_empty() {
+            if op=="BINOM.DIST.RANGE" && i==3 { break }
+            let high = op.starts_with("BETA") && i==(if op=="BETA.DIST" { 5 } else { 4 })
+            add_input(mut inputs,Operand {value:number(if high { 1.0 } else { 0.0 })})
+        } else { add_input(mut inputs,element_operand(mut sheet,args[i],depth)?) }
+    }
+    let size = element_count(sheet,inputs)?
+    if inputs.width*inputs.height==1 {
+        return distribution_item(family,op,input_values(mut sheet,inputs,0,depth)?,rules)?
+    }
+    let data: Vec<Value> = Vec.with_capacity(size)
+    for i in 0..size {
+        let v = try { distribution_item(family,op,input_values(mut sheet,inputs,i,depth)?,rules)? }
+            catch { Fault { code } => Value {error:code} }
+        data.push(v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
+}

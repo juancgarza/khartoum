@@ -1,0 +1,143 @@
+namespace khartoum
+
+// The investigator can ask for one more observation or stop. The host
+// supplies counts and flags only. No cell contents, formula text, addresses,
+// model instructions, file access or capability to edit enter this policy.
+@derive(std.Json)
+priv struct Finding {
+    action: str,
+    blocked: bool=false,
+    issues: u64=0,
+    spill: bool=false,
+    calendar: bool=false,
+    shared: bool=false,
+    looped: bool=false,
+    confirmed: bool=false,
+}
+
+@derive(std.Json)
+priv struct Inquiry {
+    budget: u64,
+    saved: bool=false,
+    test_dates: bool=false,
+    observations: Vec<Finding> = [],
+}
+
+@derive(std.Json)
+priv struct NextCheck {
+    action: str,
+    reason: str,
+    lead: str,
+    stop: str="",
+}
+
+priv struct Clues {
+    errors: bool=false,
+    error_path: bool=false,
+    spill: bool=false,
+    links: bool=false,
+    excel: bool=false,
+    differences: bool=false,
+    saved_path: bool=false,
+    dates: bool=false,
+    broken: bool=false,
+    needs_spill: bool=false,
+    mismatch: bool=false,
+    saved_issue: bool=false,
+    date_hint: bool=false,
+    limited: bool=false,
+    lead: str="none",
+    priority: u64=0,
+}
+
+// Prefer direct physical evidence to correlations. A setting that improves
+// agreement or a shared input is a lead for the operator, never a repair.
+priv fn inquiry_lead(mut c: Clues,kind: str,priority: u64) {
+    if priority>c.priority { c.lead=kind.clone(); c.priority=priority }
+}
+
+priv fn consider_finding(mut c: Clues,f: Finding) {
+    let has=!f.blocked && f.issues>0
+    if f.blocked { c.limited=true }
+    if f.action=="errors" {
+        c.errors=true
+        c.broken=has
+        if has { inquiry_lead(mut c,"errors",2) }
+        if has && f.shared { inquiry_lead(mut c,"input",6) }
+    }
+    if f.action=="error_path" { c.error_path=true }
+    if f.action=="spill" {
+        c.spill=true
+        if !f.blocked && f.confirmed { inquiry_lead(mut c,"spill",8) }
+    }
+    if f.action=="links" {
+        c.links=true
+        if has { inquiry_lead(mut c,"links",3) }
+    }
+    if f.action=="excel" {
+        c.excel=true
+        c.mismatch=has
+        if has { inquiry_lead(mut c,"saved",1) }
+    }
+    if f.action=="differences" {
+        c.differences=true
+        c.saved_issue=has
+        if has && f.shared { inquiry_lead(mut c,"saved_input",4) }
+    }
+    if f.action=="saved_path" { c.saved_path=true }
+    if f.action=="dates" {
+        c.dates=true
+        if !f.blocked && f.confirmed { inquiry_lead(mut c,"dates",5) }
+    }
+    if has {
+        if f.spill { c.needs_spill=true }
+        if f.calendar { c.date_hint=true }
+        if f.looped { inquiry_lead(mut c,"loop",7) }
+    }
+}
+
+priv fn next_check(c: Clues,saved: bool,test_dates: bool) -> NextCheck {
+    let lead=c.lead.clone()
+    if !c.errors { return NextCheck {action:"errors",reason:"start",lead} }
+    if c.broken && !c.error_path { return NextCheck {action:"error_path",reason:"errors_found",lead} }
+    if c.needs_spill && !c.spill { return NextCheck {action:"spill",reason:"spill_found",lead} }
+    if !c.links { return NextCheck {action:"links",reason:"external_inputs",lead} }
+    if saved && !c.excel { return NextCheck {action:"excel",reason:"saved_available",lead} }
+    if c.mismatch && !c.differences { return NextCheck {action:"differences",reason:"mismatch",lead} }
+    if c.saved_issue && !c.saved_path { return NextCheck {action:"saved_path",reason:"differences_found",lead} }
+    if c.mismatch && c.date_hint && test_dates && !c.dates {
+        return NextCheck {action:"dates",reason:"date_function",lead}
+    }
+    NextCheck {action:"",reason:"finished",lead,stop:if c.limited {"limited"} else {"complete"}}
+}
+
+priv fn investigate_next(q: Inquiry) -> NextCheck fails { Fault } {
+    if q.budget==0 || q.budget>8 || q.observations.len()>q.budget {
+        fail Fault {code:"Choose an investigation budget of 1 to 8 steps."}
+    }
+    let c=Clues {}
+    let next=next_check(c,q.saved,q.test_dates)
+    for f in q.observations {
+        if next.action=="" || f.action!=next.action {
+            fail Fault {code:"Unexpected observation in the investigation."}
+        }
+        consider_finding(mut c,f)
+        next=next_check(c,q.saved,q.test_dates)
+    }
+    if next.action!="" && q.observations.len()==q.budget { next.stop="budget" }
+    next
+}
+
+@export("investigate")
+pub fn investigate(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    if input.len()>4096 { return 0 }
+    let text=std.text.from_utf8_slice(input) ?? {return 0}
+    let result=try {
+        let q=std.json.decode<Inquiry>(text) ?? {fail Fault {code:"Expected workbook observations."}}
+        std.json.encode(investigate_next(q)?)
+    } catch {Fault {code} => "\x01$code"}
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

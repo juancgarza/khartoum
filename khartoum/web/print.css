@@ -38,6 +38,7 @@
 .paper-label{background:#efedeb;color:#5d5757;justify-content:center;font:11px var(--mono)}
 .ruled{outline:1px solid #d0cdcc}
 .ruled .paper-cell,.paper-label{border-right:1px solid #d0cdcc;border-bottom:1px solid #d0cdcc}
+.paper-plot{position:absolute;overflow:hidden;pointer-events:none}
 .paper-page .plot-svg{border:1px solid #dcd8d6;border-radius:3px}
 #printout{display:none}
 @media(max-width:750px){
@@ -55,4 +56,35 @@
  body.printing>#printout{display:block;position:static}
  #printout .paper-page{break-inside:avoid;break-after:page}
  #printout .paper-page:last-child{break-after:auto}
+}
+
+.paper-caption{position:absolute;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;white-space:pre-wrap;overflow:hidden;font:10pt/1.2 Arial,sans-serif;color:#17171a}
+.paper-caption>div{min-width:0;overflow:hidden;overflow-wrap:anywhere}
+.panel.page-options{width:min(520px,95%)}
+.page-options .page-fields:not([hidden]){display:flex;flex-direction:column;gap:13px}
+.page-options section>.row:first-child{gap:0;border-bottom:1px solid var(--edge)}
+.page-options button[aria-pressed]{flex:1;justify-content:center;padding:9px 4px;font-size:12px;border-radius:0;color:var(--muted);border-bottom:2px solid transparent}
+.page-options button[aria-pressed=true]{color:var(--accent);border-color:currentColor}
+.page-options .page-codes{flex-wrap:wrap;gap:5px}
+.page-options .page-codes button{padding:4px 8px;font-size:12px}
+.page-options textarea{height:60px;min-height:52px;padding:9px;display:block;font:12px/1.3 var(--mono);resize:vertical}
+.caption-sample{background:white;border:1px solid var(--line);border-radius:4px;padding:10px 13px}
+.caption-sample .paper-caption{position:relative;min-height:20px;max-height:80px}
+.caption-sample .paper-caption:first-child{padding-bottom:10px;border-bottom:1px dashed #dadada;margin-bottom:10px}
+@media(max-width:500px){
+ .panel.page-options{padding:12px}
+ .page-options button[aria-pressed]:nth-child(2){flex:1.6}
+ .page-options .page-fields .row{flex-wrap:wrap}
+ .page-options .check{font-size:11px}
+}
+.page-picture{vertical-align:middle}
+.caption-sample .page-picture{max-width:100%;max-height:53px;object-fit:contain}
+.page-picture-panel .remove-object{color:var(--danger)}
+.page-picture-panel .picture-preview{height:132px}
+.page-picture-panel .picture-preview img{max-height:130px}
+.page-picture-panel .remove-object[hidden]{display:none}
+@media(max-width:480px){
+  .page-picture-panel{padding:12px}
+  .page-picture-panel .remove-object svg{display:none}
+  .page-picture-panel form>.row:last-child button{font-size:12px;padding:6px}
 }

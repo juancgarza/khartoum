@@ -1,0 +1,235 @@
+namespace khartoum
+
+// Within a set tuples are alternatives. Separate arguments are intersected.
+// Only values from the same tuple can match a fact (A,1) OR (B,2) must
+// never include (A,2). Each hierarchy may occur once per intersection.
+priv struct CubeFilter {
+    axes: Vec<u64> = [], ids: Set<u64>, pairs: Set<str>,
+    members: Vec<u64> = [], first: Vec<u64> = [],
+}
+
+priv struct CubePlan {
+    metric: CubeMember = CubeMember {},
+    used: Vec<u64> = [],
+    filters: Vec<CubeFilter> = [],
+    empty: bool = false,
+    axis: u64 = 0, member: u64 = 0,
+}
+
+priv fn cube_add(mut tuple: CubeTuple,member: CubeMember) fails { Fault } {
+    if tuple.items.len()>=64 { fail Fault { code: "#SIZE!" } }
+    for old in tuple.items {
+        if old.axis==member.axis { fail Fault { code: "#N/A" } }
+    }
+    tuple.items.push(member.clone())
+}
+
+priv fn cube_compatible(a: CubeTuple,b: CubeTuple) -> bool {
+    if a.items.len()!=b.items.len() { return false }
+    for j in 0..a.items.len() { if a.items[j].axis!=b.items[j].axis { return false } }
+    true
+}
+
+priv fn cube_tuple_key(tuple: CubeTuple) -> str {
+    let key = ""
+    for member in tuple.items {
+        if member.axis==0 { key.push("M${case_key(member.label)};") }
+        else { key.push(":${member.id}") }
+    }
+    key
+}
+
+priv fn cube_row_key(sheet: Sheet,row: u64,axes: Vec<u64>) -> str {
+    let key = ""
+    for axis in axes { key.push(":${sheet.cube.axes[axis-1].rows[row]}") }
+    key
+}
+
+priv fn cube_filter(mut plan: CubePlan,selection: CubeSelection) fails { Fault } {
+    let n = selection.tuples.len()
+    if n==0 { plan.empty = true
+        return }
+    let filter = CubeFilter { ids: Set.new(),pairs: Set.new() }
+    let bad = Fault { code: "#N/A" }
+    for member in selection.tuples[0].items {
+        if plan.used.contains(member.axis) { fail bad }
+        plan.used.push(member.axis)
+        if member.axis==0 {
+            if n>1 { fail bad }
+            plan.metric = member.clone()
+        } else if member.id!=0 || n>1 {
+            if n==1 && plan.axis==0 { plan.axis = member.axis
+                plan.member = member.id }
+            filter.axes.push(member.axis)
+        }
+    }
+    if filter.axes.is_empty() { return }
+    for tuple in selection.tuples {
+        if !cube_compatible(selection.tuples[0],tuple) { fail bad }
+        let key = ""
+        let count = filter.members.len()
+        for member in tuple.items {
+            if member.axis==0 { continue }
+            if member.id==0 {
+                if n>1 && filter.axes.len()>1 { fail bad }
+                if n>1 { return }
+                continue
+            }
+            let at = filter.members.len()-count
+            if count==0 { filter.first.push(member.id) }
+            else if filter.first[at]!=member.id { filter.first[at] = 0 }
+            filter.members.push(member.id)
+            if filter.axes.len()==1 { let _ = filter.ids.insert(member.id) }
+            else { key.push(":${member.id}") }
+        }
+        if filter.axes.len()>1 { let _ = filter.pairs.insert(move key) }
+    }
+    plan.filters.push(move filter)
+}
+
+priv fn cube_match(sheet: Sheet,plan: CubePlan,row: u64) -> bool {
+    for f in plan.filters {
+        if f.axes.len()==1 {
+            let id = sheet.cube.axes[f.axes[0]-1].rows[row]
+            if !f.ids.contains(id) { return false }
+        } else if !f.pairs.contains(cube_row_key(sheet,row,f.axes)) { return false }
+    }
+    true
+}
+
+priv fn cube_result(op: str,s: Stats,rows: u64) -> Value fails { Fault } {
+    if rows==0 { return string_value("") }
+    if op=="COUNTROWS" { return number(rows.to_f64()) }
+    if op=="DISTINCTCOUNT" { return number(s.present.to_f64()) }
+    if op!="COUNT" && op!="COUNTA" && s.n==0 { return string_value("") }
+    summarize(op,s)?
+}
+
+// With a group set this is the sort vector for CUBESET or TOPCOUNT.
+// Without one it is a single CUBEVALUE. Scan the fact table just once
+// for the whole ranking, even for thousands of distinct members.
+priv fn cube_scan(mut sheet: Sheet,ctx: CubeContext,plan: CubePlan,groups: Vec<CubeTuple>,depth: u64) -> Vec<Value> fails { Fault } {
+    let metric = if plan.metric.op.is_empty() { cube_default(sheet,ctx)? } else { plan.metric.clone() }
+    if metric.op!="FORMULA" {
+        return cube_reduce(mut sheet,ctx,plan,groups,MeasureInput { op: metric.op.clone(),field: metric.id },depth)?
+    }
+    let math = sheet.model.measures[metric.id].math.clone()
+    let count = std.num.max(groups.len(),1)
+    if count*math.inputs.len()>1000000 { fail Fault { code: "#SIZE!" } }
+    let totals: Vec<Vec<Value>> = []
+    for j in 0..math.inputs.len() {
+        let input = math.inputs[j]
+        let all = input.clauses.len()==1 && input.clauses[0].mode=="A" && input.clauses[0].field==16384 && input.clauses[0].dimension==0
+        if all {
+            let hit = false
+            for saved in sheet.cube.totals {
+                if saved.metric!=metric.id || saved.input!=j { continue }
+                let row: Vec<Value> = []
+                for _ in 0..count { row.push(saved.value.clone()) }
+                totals.push(move row)
+                hit = true
+                break
+            }
+            if hit { continue }
+        }
+        let values = measure_aggregate(mut sheet,ctx,plan,groups,input,depth)?
+        if all { sheet.cube.totals.push(MeasureTotal { metric: metric.id,input: j,value: values[0].clone() }) }
+        totals.push(move values)
+    }
+    let result: Vec<Value> = []
+    for i in 0..count {
+        result.push(measure_eval(mut sheet,ctx,math.output,i,totals,depth)?)
+    }
+    result
+}
+
+priv fn cube_reduce(mut sheet: Sheet,ctx: CubeContext,plan: CubePlan,groups: Vec<CubeTuple>,metric: MeasureInput,depth: u64) -> Vec<Value> fails { Fault } {
+    let terms = metric.row.clone()
+    let table = measure_table(sheet,ctx,metric.dimension)?
+    let lookup = table!=ctx.fact
+    let origin = if lookup { table } else { BAND_BASE }
+    let matched: u64 = 0
+    if metric.op=="MATCHEDCOUNT" {
+        let target = measure_table(sheet,ctx,metric.field+1)?
+        matched = cube_edge(mut sheet,target,depth)?+1
+        if sheet.cube.edges[matched-1].source!=table { fail Fault { code: "#N/A" } }
+    } else if terms.is_empty() {
+        if metric.op!="COUNTROWS" && metric.field>=sheet.tables[table].columns.len() { fail Fault { code: "#N/A" } }
+    } else { measure_prepare(mut sheet,ctx,mut terms,depth)? }
+    let stats: Vec<Stats> = []
+    let matches: Vec<u64> = []
+    let axes: Vec<u64> = []
+    let ids: Map<u64,u64> = Map.new()
+    let pairs: Map<str,u64> = Map.new()
+    let distinct: Set<str> = Set.new()
+    let count = std.num.max(groups.len(),1)
+    if !groups.is_empty() {
+        for member in groups[0].items {
+            if member.axis==0 || (metric.clauses.is_empty() && plan.used.contains(member.axis)) { fail Fault { code: "#N/A" } }
+            axes.push(member.axis)
+        }
+        for j in 0..groups.len() {
+            if axes.len()==1 { ids.insert(groups[j].items[0].id,j) }
+            else { pairs.insert(cube_tuple_key(groups[j]),j) }
+        }
+    }
+    for _ in 0..count { stats.push(Stats {})
+        matches.push(0) }
+    let n = cube_length(sheet.tables[table])
+    let cursor: u64 = if lookup || plan.axis==0 { 1 } else { sheet.cube.axes[plan.axis-1].first[plan.member-1] }
+    while !plan.empty && cursor>0 && cursor<=n {
+        let row = cursor-1
+        cursor = if lookup || plan.axis==0 { cursor+1 } else { sheet.cube.axes[plan.axis-1].next[row] }
+        if !measure_visible(sheet,plan,row,origin) { continue }
+        let i: u64 = 0
+        if axes.len()==1 {
+            i = ids.get(measure_member(sheet,axes[0],row,origin)) ?? count
+        } else if axes.len()>1 {
+            let key = ""
+            for axis in axes { key.push(":${measure_member(sheet,axis,row,origin)}") }
+            i = pairs.get(key) ?? count
+        }
+        if i==count { continue }
+        if matched>0 {
+            let id = sheet.cube.edges[matched-1].positions[row]
+            if id==BAND_BASE || !distinct.insert("$i:$id") { continue }
+        }
+        matches[i] += 1
+        if metric.op=="COUNTROWS" || matched>0 { continue }
+        let v = if terms.is_empty() { cube_cell(mut sheet,table,row,metric.field,depth)? }
+            else { measure_eval(mut sheet,ctx,terms,row,[],depth)? }
+        if metric.op=="DISTINCTCOUNT" {
+            if distinct.insert("$i:${group_token(v)}") { stats[i].present += 1 }
+        } else if !blank(v) && (terms.is_empty() || v.numeric) {
+            stats[i].present += 1
+            if v.numeric { include_number(mut stats[i],v.number) }
+        }
+    }
+    let out: Vec<Value> = []
+    for i in 0..count { out.push(cube_result(if matched>0 { "COUNTROWS" } else { metric.op },stats[i],matches[i])?) }
+    out
+}
+
+priv fn cube_sort(mut sheet: Sheet,mut set: CubeSelection,order: i64,plan: CubePlan,depth: u64) fails { Fault } {
+    if order<0 || order>6 { fail Fault { code: "#VALUE!" } }
+    if order==0 || set.tuples.is_empty() { return }
+    let rows: Vec<GroupSortRow> = []
+    let scores: Vec<Value> = []
+    if order<=2 { scores = cube_scan(mut sheet,set.context,plan,set.tuples,depth)? }
+    let direction: i64 = if order%2==1 { 1 } else { -1 }
+    for i in 0..set.tuples.len() {
+        let items = set.tuples[i].items
+        let last = items[items.len()-1]
+        let key = Value {}
+        if order<=2 {
+            if scores[i].numeric { key = scores[i].clone() }
+        } else if order<=4 || last.axis==0 || last.id==0 {
+            key = string_value(cube_label(sheet,last))
+        } else { key = sheet.cube.axes[last.axis-1].labels[last.id-1].clone() }
+        rows.push(GroupSortRow { index: i,fields: [GroupSortField { key,direction }] })
+    }
+    rows.sort_by { a,b => group_compare(a,b) }
+    let out: Vec<CubeTuple> = []
+    for row in rows { out.push(set.tuples[row.index].clone()) }
+    set.tuples = move out
+}

@@ -1,0 +1,14 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "explain_change",
+      "args": {
+        "address": "Dispatch!E5",
+        "includeValues": true,
+        "includeCalendar": true,
+        "includeReplacement": true
+      }
+    }
+  ]
+}

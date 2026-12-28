@@ -1,6 +1,6 @@
 namespace khartoum
 
-priv const ACCRUAL: str = " DAYS360 YEARFRAC DOLLARDE DOLLARFR DB DDB FVSCHEDULE MIRR DISC PRICEDISC YIELDDISC INTRATE RECEIVED TBILLPRICE TBILLYIELD TBILLEQ AMORDEGRC AMORLINC VDB "
+priv const ACCRUAL: str = " YEARFRAC DOLLARDE DOLLARFR FVSCHEDULE DISC PRICEDISC YIELDDISC INTRATE RECEIVED TBILLPRICE TBILLYIELD TBILLEQ AMORDEGRC AMORLINC "
 
 priv fn thirty_days(start: CalendarDate,end: CalendarDate,european: bool) -> i64 {
     let a = std.num.min(start.day,30)
@@ -26,42 +26,69 @@ priv fn fraction_of_year(first: i64,last: i64,basis: i64) -> f64 fails { Fault }
     if basis==3 { return days/365.0 }
     let long = b.year-a.year>1 || (b.year!=a.year && (b.month>a.month || (b.month==a.month && b.day>a.day)))
     if long {
-        let length = jan_one(b.year+1)-jan_one(a.year)
+        // Include serial 60 in the elapsed days, but average the actual
+        // Gregorian year lengths for the Actual/Actual denominator.
+        let length = jan_one(b.year+1)-jan_one(a.year)-(if a.year==1900 { 1 } else { 0 })
         return days*(b.year-a.year+1).to_f64()/length.to_f64()
     }
-    let leap = (month_length(a.year,2)==29 && (a.year==b.year || a.month<=2)) ||
-        (month_length(b.year,2)==29 && (b.month>2 || (b.month==2 && b.day==29)))
+    let leap = (a.year!=1900 && month_length(a.year,2)==29 && (a.year==b.year || a.month<=2)) ||
+        (b.year!=1900 && month_length(b.year,2)==29 && (b.month>2 || (b.month==2 && b.day==29)))
     days/(if leap { 366.0 } else { 365.0 })
 }
 
+// DAYS360 rounds timestamps to the nearest second before taking the
+// date. Its US rule adjusts a February start but leaves a February
+// end alone, unlike the calendar used for coupon accrual.
+priv fn days360_value(x: Value,y: Value,euro: bool,rules: DateInput) -> f64 fails { Fault } {
+    let start = number(std.f64.round(number_in(x,rules)?*86400.0)/86400.0)
+    let finish = number(std.f64.round(number_in(y,rules)?*86400.0)/86400.0)
+    let a = calendar(date_number(start,rules)?)?
+    let b = calendar(date_number(finish,rules)?)?
+    if !euro && a.month==2 && a.day==month_length(a.year,2) { a.day=30 }
+    thirty_days(a,b,euro).to_f64()
+}
+
 priv fn date_finance(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
-    let dates = op=="DAYS360" || op=="YEARFRAC"
+    let dates = op=="YEARFRAC"
     let bill = op.starts_with("TBILL")
     count_args(args,if dates { 2 } else if bill { 3 } else { 4 },if dates || bill { 3 } else { 5 })?
-    let first = get_date(mut sheet,args[0],depth)?
-    let last = get_date(mut sheet,args[1],depth)?
-    if op=="DAYS360" { return thirty_days(calendar(first)?,calendar(last)?,option_at(mut sheet,args,2,false,depth)?).to_f64() }
-    if op=="YEARFRAC" { return fraction_of_year(std.num.min(first,last),std.num.max(first,last),int_at(mut sheet,args,2,0,depth)?)? }
+    if op=="YEARFRAC" {
+        let first = security_date(mut sheet,args[0],depth)?
+        let last = security_date(mut sheet,args[1],depth)?
+        let basis = if args.len()==3 { scalar(mut sheet,args[2],depth)? } else { number(0.0) }
+        if basis.logical { fail Fault {code:"#VALUE!"} }
+        return fraction_of_year(std.num.min(first,last),std.num.max(first,last),integer_value(basis,date_input(sheet))?)?
+    }
+    let first = security_date(mut sheet,args[0],depth)?
+    let last = security_date(mut sheet,args[1],depth)?
     if first>=last { fail Fault { code: "#NUM!" } }
-    let x = optional_number(mut sheet,args,2,0.0,depth)?
+    let x = toolpak_number(mut sheet,args[2],depth)?
     if x<=0.0 { fail Fault { code: "#NUM!" } }
     if bill {
-        if last-first>365 { fail Fault { code: "#NUM!" } }
+        if last-first>366 { fail Fault {code:"#NUM!"} }
+        if last-first==366 {
+            // Only an interval containing a leap day can span 366
+            // days and still mature within one calendar year.
+            let a = calendar(first)?
+            let b = calendar(last)?
+            if b.year>a.year && (b.month>a.month || (b.month==a.month && b.day>a.day)) { fail Fault {code:"#NUM!"} }
+        }
         let fraction = (last-first).to_f64()/360.0
         if op=="TBILLYIELD" { return (100.0-x)/x/fraction }
         let price = 100.0*(1.0-x*fraction)
-        if price<=0.0 { fail Fault { code: "#NUM!" } }
+        if price<0.0 { fail Fault { code: "#NUM!" } }
+        if price==0.0 { return 0.0 }
         if op=="TBILLEQ" {
-            let t = (last-first).to_f64()/365.0
+            let t = (last-first).to_f64()/(if last-first==366 { 366.0 } else { 365.0 })
             let gain = 100.0/price-1.0
             if last-first<=182 { return gain/t }
             return 2.0*gain/(t+std.f64.sqrt(t*t+2.0*(t-0.5)*gain))
         }
         return price
     }
-    let y = optional_number(mut sheet,args,3,0.0,depth)?
+    let y = toolpak_number(mut sheet,args[3],depth)?
     if y<=0.0 { fail Fault { code: "#NUM!" } }
-    let span = fraction_of_year(first,last,int_at(mut sheet,args,4,0,depth)?)?
+    let span = fraction_of_year(first,last,security_basis(mut sheet,args,4,depth)?)?
     if span==0.0 { fail Fault { code: "#DIV/0!" } }
     if op=="PRICEDISC" { return y*(1.0-x*span) }
     if op=="RECEIVED" {
@@ -72,75 +99,32 @@ priv fn date_finance(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 
     (y-x)/x/span
 }
 
-priv fn schedule(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
-    if op=="FVSCHEDULE" {
-        count_args(args,2,2)?
-        let value = as_number(scalar(mut sheet,args[0],depth)?)?
-        let rates = operand(mut sheet,args[1],depth)?
-        for i in 0..rates.area.size() {
-            let v = fetch(mut sheet,rates,i,depth)?
-            if !blank(v) && !v.numeric { fail Fault { code: "#VALUE!" } }
-            value *= 1.0+v.number
-        }
-        return value
+priv fn schedule(mut sheet: Sheet,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
+    count_args(args,2,2)?
+    let value = toolpak_number(mut sheet,args[0],depth)?
+    if args[1].is_empty() { fail Fault {code:"#N/A"} }
+    let rates = operand(mut sheet,args[1],depth)?
+    for i in 0..scan_size(sheet,rates) {
+        let v = fetch(mut sheet,rates,i,depth)?
+        if !blank(v) && !v.numeric { fail Fault { code: "#VALUE!" } }
+        value *= 1.0+v.number
     }
-    count_args(args,3,3)?
-    let flows = operand(mut sheet,args[0],depth)?
-    let cost = 1.0+optional_number(mut sheet,args,1,0.0,depth)?
-    let rate = 1.0+optional_number(mut sheet,args,2,0.0,depth)?
-    if cost<=0.0 || rate<=0.0 { fail Fault { code: "#NUM!" } }
-    let future: f64 = 0.0
-    let present: f64 = 0.0
-    let factor: f64 = 1.0
-    let count: f64 = 0.0
-    for i in 0..flows.area.size() {
-        let v = fetch(mut sheet,flows,i,depth)?
-        if !v.numeric { continue }
-        future *= rate
-        if v.number>=0.0 { future += v.number }
-        else { present -= v.number/factor }
-        factor *= cost
-        count += 1.0
-    }
-    if count<2.0 || present==0.0 || future==0.0 { fail Fault { code: "#DIV/0!" } }
-    std.f64.pow(future/present,1.0/(count-1.0))-1.0
+    value
 }
 
 priv fn accrual_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
-    if op=="VDB" || op.starts_with("AMOR") { return depreciation(mut sheet,op,args,depth)? }
-    if op=="FVSCHEDULE" || op=="MIRR" { return schedule(mut sheet,op,args,depth)? }
-    if !matches(" DOLLARDE DOLLARFR DB DDB ",op) { return date_finance(mut sheet,op,args,depth)? }
-    let dollars = op.starts_with("DOLLAR")
-    count_args(args,if dollars { 2 } else { 4 },if dollars { 2 } else { 5 })?
-    let amount = optional_number(mut sheet,args,0,0.0,depth)?
-    let b = optional_number(mut sheet,args,1,0.0,depth)?
-    if dollars {
-        let base = std.f64.trunc(b)
-        if b<0.0 { fail Fault { code: "#NUM!" } }
-        if base==0.0 { fail Fault { code: "#DIV/0!" } }
-        let factor = std.f64.pow(10.0,std.f64.ceil(std.f64.log10(base)))
-        let whole = std.f64.trunc(amount)
-        return whole+(amount-whole)*(if op=="DOLLARDE" { factor/base } else { base/factor })
-    }
-    let life = int_at(mut sheet,args,2,0,depth)?
-    let period = int_at(mut sheet,args,3,0,depth)?
-    if amount<0.0 || b<0.0 || life<1 || period<1 || period>life+1 || life>1000000 { fail Fault { code: "#NUM!" } }
-    if op=="DDB" {
-        let factor = optional_number(mut sheet,args,4,2.0,depth)?
-        if factor<=0.0 || period>life { fail Fault { code: "#NUM!" } }
-        let rate = std.f64.min(1.0,factor/life.to_f64())
-        let beginning = amount*std.f64.pow(1.0-rate,(period-1).to_f64())
-        return std.f64.max(0.0,std.f64.min(rate*beginning,beginning-b))
-    }
-    let months = int_at(mut sheet,args,4,12,depth)?
-    if months<1 || months>12 || (months==12 && period>life) { fail Fault { code: "#NUM!" } }
-    if amount==0.0 { return 0.0 }
-    let rate = std.f64.round((1.0-std.f64.pow(b/amount,1.0/life.to_f64()))*1000.0)/1000.0
-    let first = amount*rate*months.to_f64()/12.0
-    if period==1 { return first }
-    let charge = (amount-first)*std.f64.pow(1.0-rate,(period-2).to_f64())*rate
-    if period>life { return charge*(12-months).to_f64()/12.0 }
-    charge
+    if op.starts_with("AMOR") { return amor_depreciation(mut sheet,op,args,depth)? }
+    if op=="FVSCHEDULE" { return schedule(mut sheet,args,depth)? }
+    if !op.starts_with("DOLLAR") { return date_finance(mut sheet,op,args,depth)? }
+    count_args(args,2,2)?
+    let amount = toolpak_number(mut sheet,args[0],depth)?
+    let b = toolpak_number(mut sheet,args[1],depth)?
+    let base = std.f64.trunc(b)
+    if b<0.0 { fail Fault { code: "#NUM!" } }
+    if base==0.0 { fail Fault { code: "#DIV/0!" } }
+    let factor = std.f64.pow(10.0,std.f64.ceil(std.f64.log10(base)))
+    let whole = std.f64.trunc(amount)
+    whole+(amount-whole)*(if op=="DOLLARDE" { factor/base } else { base/factor })
 }
 
 test "cash flows, day counts, schedules and declining balances" {
@@ -154,36 +138,16 @@ test "cash flows, day counts, schedules and declining balances" {
     assert s.eval("=TBILLPRICE(1000,1180,0.04)")=="98"
 }
 
-priv fn depreciation(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
-    count_args(args,if op=="VDB" { 5 } else { 6 },7)?
-    let cost = optional_number(mut sheet,args,0,0.0,depth)?
-    let salvage = optional_number(mut sheet,args,if op=="VDB" { 1 } else { 3 },0.0,depth)?
+priv fn amor_depreciation(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
+    count_args(args,6,7)?
+    let cost = toolpak_number(mut sheet,args[0],depth)?
+    let purchase = security_date(mut sheet,args[1],depth)?
+    let end = security_date(mut sheet,args[2],depth)?
+    let salvage = toolpak_number(mut sheet,args[3],depth)?
+    let period = security_integer(mut sheet,args[4],depth)?
+    let rate = toolpak_number(mut sheet,args[5],depth)?
+    let basis = security_basis(mut sheet,args,6,depth)?
     if cost<0.0 || salvage<0.0 || salvage>cost { fail Fault { code: "#NUM!" } }
-    if op=="VDB" {
-        let life = optional_number(mut sheet,args,2,0.0,depth)?
-        let start = optional_number(mut sheet,args,3,0.0,depth)?
-        let end = optional_number(mut sheet,args,4,0.0,depth)?
-        let factor = optional_number(mut sheet,args,5,2.0,depth)?
-        let fixed = option_at(mut sheet,args,6,false,depth)?
-        if life<=0.0 || start<0.0 || start>end || end>life || factor<=0.0 || end>1000000.0 { fail Fault { code: "#NUM!" } }
-        let total = 0.0
-        let book = cost
-        for i in 0..std.f64.ceil(end).to_u64() {
-            let t = i.to_f64()
-            let charge = std.f64.min(book-salvage,book*factor/life)
-            if !fixed { charge = std.f64.max(charge,(book-salvage)/(life-t)) }
-            let part = std.f64.max(0.0,std.f64.min(t+1.0,end)-std.f64.max(t,start))
-            total += part*charge
-            book -= charge
-            if book<=salvage { break }
-        }
-        return total
-    }
-    let purchase = get_date(mut sheet,args[1],depth)?
-    let end = get_date(mut sheet,args[2],depth)?
-    let period = int_at(mut sheet,args,4,0,depth)?
-    let rate = optional_number(mut sheet,args,5,0.0,depth)?
-    let basis = int_at(mut sheet,args,6,0,depth)?
     if purchase>end || period<0 || period>100000 || rate<=0.0 || basis==2 { fail Fault { code: "#NUM!" } }
     let life = 1.0/rate
     let part = fraction_of_year(purchase,end,basis)?
@@ -221,4 +185,13 @@ test "variable and prorated depreciation, discount yield and coupon calendar" {
     assert s.eval("=ROUND(ACCRINTM(39508,39569,0.1,1000,0),4)")=="16.6667"
     assert s.eval("=ROUND(ODDLPRICE(DATE(2008,2,7),DATE(2008,6,15),DATE(2007,10,15),0.0375,0.0405,100,2),2)")=="99.88"
     assert s.eval("=COUPDAYS(40000,40001,3)")=="#NUM!"
+}
+
+test "US DAYS360 calendar and Actual Actual across Excel's leap day" {
+    let s = Sheet.new()
+    assert s.eval("=DAYS360(DATE(2024,2,29),DATE(2025,2,28))")=="358"
+    assert s.eval("=DAYS360(DATE(2025,2,28),DATE(2025,2,28))")=="-2"
+    assert s.eval("=DAYS360(DATE(2025,2,28),DATE(2025,2,28),TRUE)")=="0"
+    assert s.eval("=DAYS360(45992.000001,46000.999999)")=="9"
+    assert s.eval("=YEARFRAC(0,365,1)")=="1"
 }

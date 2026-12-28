@@ -1,0 +1,28 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "check_cells",
+      "args": {
+        "checks": [
+          {
+            "address": "Dispatch!C10",
+            "expected": 6
+          },
+          {
+            "address": "Dispatch!C8",
+            "expected": 2
+          },
+          {
+            "address": "Dispatch!E5",
+            "expected": 46389.25
+          },
+          {
+            "address": "Dispatch!C5",
+            "expected": 46389.25
+          }
+        ]
+      }
+    }
+  ]
+}

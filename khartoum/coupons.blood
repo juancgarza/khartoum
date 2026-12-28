@@ -19,6 +19,8 @@ priv fn coupon_date(anchor: CalendarDate, months: i64) -> i64 fails { Fault } {
     let month = index%12+1
     let last = month_length(year,month)
     let day = if anchor.day==month_length(anchor.year,anchor.month) { last } else { std.num.min(anchor.day,last) }
+    // COUPPCD cannot return a negative worksheet date.
+    if year==1899 { return 0 }
     date_serial(year,month,day)?
 }
 
@@ -52,32 +54,91 @@ priv fn periods(a: i64,b: i64,anchor: i64,freq: i64,basis: i64) -> f64 fails { F
     first.remaining/first.length+(first.count-last.count-1).to_f64()+last.elapsed/last.length
 }
 
+// Index coupon dates from the original first-interest day, keeping a
+// month-end anchor. A settlement on a coupon is the end of that period.
+priv fn coupon_index(origin: CalendarDate,day: i64,step: i64,strict: bool) -> i64 fails { Fault } {
+    let target = calendar(day)?
+    let n = ((target.year-origin.year)*12+target.month-origin.month)/step
+    let date = coupon_date(origin,n*step)?
+    if date>day || (strict && date==day) { n-=1 }
+    n
+}
+
+// ACCRINT measures the settlement stub against the normal period ending
+// at first interest. The issue stub uses its own period length. In between,
+// count complete periods directly, without stepping through every coupon.
+// This is different from the proration used to price an odd first coupon.
+priv fn accrued_periods(issue: i64,interest: i64,settle: i64,freq: i64,basis: i64,full: bool) -> f64 fails { Fault } {
+    check_basis(freq,basis)?
+    if issue<=0 || issue==60 || interest==60 || settle==60 || settle<=issue { fail Fault {code:"#NUM!"} }
+    let origin = calendar(interest)?
+    let step = 12/freq
+    let end = if full && settle>interest { coupon_index(origin,settle,step,true)? } else { -1 }
+    let boundary = coupon_date(origin,end*step)?
+    let standard = (if basis==3 { 365.0 } else { 360.0 })/freq.to_f64()
+    let length = if basis==1 { (interest-coupon_date(origin,-step)?).to_f64() } else { standard }
+    let sum = coupon_days(std.num.max(issue,boundary),settle,basis)?/length
+    if issue>=boundary { return sum }
+    let start = coupon_index(origin,issue,step,false)?
+    let first = coupon_date(origin,start*step)?
+    if first==0 { fail Fault {code:"#NUM!"} }
+    let complete = end-start
+    if issue>first {
+        let next = coupon_date(origin,(start+1)*step)?
+        let denom = if basis==1 { (next-first).to_f64() } else { standard }
+        sum += coupon_days(issue,next,basis)?/denom
+        complete -= 1
+    }
+    if full { sum += complete.to_f64() }
+    sum
+}
+
+priv fn security_date(mut sheet: Sheet,arg: str,depth: u64) -> i64 fails { Fault } {
+    let v = toolpak_value(mut sheet,arg,depth)?
+    date_number(v,date_input(sheet))?
+}
+
+priv fn security_integer(mut sheet: Sheet,arg: str,depth: u64) -> i64 fails { Fault } {
+    as_integer(number(toolpak_number(mut sheet,arg,depth)?))?
+}
+
+priv fn security_basis(mut sheet: Sheet,args: Vec<str>,i: u64,depth: u64) -> i64 fails { Fault } {
+    if i>=args.len() || args[i].is_empty() { return 0 }
+    let basis = security_integer(mut sheet,args[i],depth)?
+    if basis<0 || basis>4 { fail Fault {code:"#NUM!"} }
+    basis
+}
+
 priv fn coupon_interest(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
     let accrues = op=="ACCRINT"
     let maturity = op=="ACCRINTM"
     count_args(args,if accrues { 6 } else if maturity { 3 } else { 5 },
         if accrues { 8 } else if maturity { 5 } else { 6 })?
-    let first = get_date(mut sheet,args[0],depth)?
-    let second = get_date(mut sheet,args[1],depth)?
+    let first = security_date(mut sheet,args[0],depth)?
+    let second = security_date(mut sheet,args[1],depth)?
     let index: u64 = if maturity { 2 } else { 3 }
-    let rate = optional_number(mut sheet,args,index,0.0,depth)?
-    let value = optional_number(mut sheet,args,index+1,1000.0,depth)?
-    let basis = int_at(mut sheet,args,if accrues { 6 } else { index+2 },0,depth)?
-    if rate<0.0 || value<0.0 || first>=second || basis<0 || basis>4 { fail Fault { code: "#NUM!" } }
+    let rate = toolpak_number(mut sheet,args[index],depth)?
+    let value = if (maturity || accrues) && (args.len()<=index+1 || args[index+1].is_empty()) { 1000.0 }
+        else { toolpak_number(mut sheet,args[index+1],depth)? }
+    let basis = security_basis(mut sheet,args,if accrues { 6 } else { index+2 },depth)?
+    if rate<0.0 || value<0.0 || first>second || first==second && !maturity { fail Fault {code:"#NUM!"} }
     if maturity || accrues {
         if value==0.0 || rate==0.0 { fail Fault { code: "#NUM!" } }
         if maturity { return value*rate*fraction_of_year(first,second,basis)? }
-        let settle = get_date(mut sheet,args[2],depth)?
-        if settle<=first { fail Fault { code: "#NUM!" } }
-        let freq = int_at(mut sheet,args,5,0,depth)?
-        let start = if settle>second && !option_at(mut sheet,args,7,true,depth)? { second } else { first }
-        return value*rate*periods(start,settle,second,freq,basis)?/freq.to_f64()
+        let settle = security_date(mut sheet,args[2],depth)?
+        let freq = security_integer(mut sheet,args[5],depth)?
+        let full = option_at(mut sheet,args,7,true,depth)?
+        return value*rate*accrued_periods(first,second,settle,freq,basis,full)?/freq.to_f64()
     }
-    let issue = get_date(mut sheet,args[2],depth)?
-    if issue>first { fail Fault { code: "#NUM!" } }
-    let accrued = rate*fraction_of_year(issue,first,basis)?
-    let final = 1.0+rate*fraction_of_year(issue,second,basis)?
-    let time = fraction_of_year(first,second,basis)?
+    let issue = security_date(mut sheet,args[2],depth)?
+    if issue>first || first==0 || first==60 || second==60 { fail Fault {code:"#NUM!"} }
+    // For a security paying interest at maturity the actual/actual
+    // denominator is the length of the settlement year for all three legs.
+    let year = calendar(first)?.year
+    let base = if basis==1 { (jan_one(year+1)-jan_one(year)).to_f64() } else if basis==3 { 365.0 } else { 360.0 }
+    let accrued = rate*coupon_days(issue,first,basis)?/base
+    let final = 1.0+rate*coupon_days(issue,second,basis)?/base
+    let time = coupon_days(first,second,basis)?/base
     if time==0.0 { fail Fault { code: "#DIV/0!" } }
     if op=="PRICEMAT" { return 100.0*(final/(1.0+value*time)-accrued) }
     if value<=0.0 { fail Fault { code: "#NUM!" } }
@@ -136,36 +197,40 @@ priv fn coupon_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f
     let odd_last = op.starts_with("ODDL")
     let index: u64 = if days { 2 } else if duration { 4 } else if odd_first { 7 } else if odd_last { 6 } else { 5 }
     count_args(args,index+1,index+2)?
-    let settle = get_date(mut sheet,args[0],depth)?
-    let maturity = get_date(mut sheet,args[1],depth)?
-    if maturity<=settle { fail Fault { code: "#NUM!" } }
-    let freq = int_at(mut sheet,args,index,0,depth)?
-    let basis = int_at(mut sheet,args,index+1,0,depth)?
+    let settle = security_date(mut sheet,args[0],depth)?
+    let maturity = security_date(mut sheet,args[1],depth)?
+    let freq = security_integer(mut sheet,args[index],depth)?
+    let basis = security_basis(mut sheet,args,index+1,depth)?
+    if maturity<=settle || !days && (settle==0 || settle==60 || maturity==60) { fail Fault {code:"#NUM!"} }
     let dates = period_at(settle,maturity,freq,basis)?
     if days {
         if op=="COUPDAYBS" { return dates.elapsed }
         if op=="COUPDAYS" { return dates.length }
         if op=="COUPDAYSNC" { return dates.remaining }
-        if op=="COUPNCD" { return dates.next.to_f64() }
-        if op=="COUPPCD" { return dates.prev.to_f64() }
+        if op=="COUPNCD" { return worksheet_day(dates.next,sheet.day_offset)? }
+        if op=="COUPPCD" { return worksheet_day(dates.prev,sheet.day_offset)? }
+        if dates.prev==0 { fail Fault {code:"#NUM!"} }
         return dates.count.to_f64()
     }
     let offset: u64 = if odd_first { 4 } else if odd_last { 3 } else { 2 }
-    let rate = optional_number(mut sheet,args,offset,0.0,depth)?
-    let value = optional_number(mut sheet,args,offset+1,0.0,depth)?
-    let face = if duration { 100.0 } else { optional_number(mut sheet,args,offset+2,100.0,depth)? }
+    let rate = toolpak_number(mut sheet,args[offset],depth)?
+    let value = toolpak_number(mut sheet,args[offset+1],depth)?
+    let face = if duration { 100.0 } else { toolpak_number(mut sheet,args[offset+2],depth)? }
     if rate<0.0 || value<0.0 || face<=0.0 { fail Fault { code: "#NUM!" } }
     let r = value/freq.to_f64()
     let c = 100.0*rate/freq.to_f64()
     let bond = Bond { redemption: face,coupon: c,first: c,accrued: c*dates.elapsed/dates.length,
-        time: dates.remaining/dates.length,count: dates.count }
+        // Discount over the unelapsed fraction of a coupon period. For
+        // actual/360 and actual/365 this differs from COUPDAYSNC / E.
+        time: 1.0-dates.elapsed/dates.length,count: dates.count }
     if duration {
+        if dates.prev==0 { fail Fault {code:"#NUM!"} }
         let d = bond_duration(bond,r,freq.to_f64())
         return if op=="MDURATION" { d/(1.0+r) } else { d }
     }
     if odd_first {
-        let issue = get_date(mut sheet,args[2],depth)?
-        let first = get_date(mut sheet,args[3],depth)?
+        let issue = security_date(mut sheet,args[2],depth)?
+        let first = security_date(mut sheet,args[3],depth)?
         if issue>=settle || first<=settle || first>=maturity { fail Fault { code: "#NUM!" } }
         let regular = period_at(first,maturity,freq,basis)?
         if regular.prev!=first { fail Fault { code: "#NUM!" } }
@@ -175,13 +240,44 @@ priv fn coupon_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f
         bond.count = regular.count+1
     }
     if odd_last {
-        let last = get_date(mut sheet,args[2],depth)?
-        if last>=settle { fail Fault { code: "#NUM!" } }
-        bond.first = c*periods(last,maturity,last,freq,basis)?
-        bond.accrued = c*periods(last,settle,last,freq,basis)?
-        bond.time = periods(settle,maturity,last,freq,basis)?
+        let last = security_date(mut sheet,args[2],depth)?
+        if last==0 || last==60 || last>=settle { fail Fault {code:"#NUM!"} }
+        // Odd final coupons split into quasi-periods, each with its
+        // own actual length for every actual-day basis.
+        let convention = if basis==2 || basis==3 { 1 } else { basis }
+        bond.first = c*periods(last,maturity,last,freq,convention)?
+        bond.accrued = c*periods(last,settle,last,freq,convention)?
+        bond.time = periods(settle,maturity,last,freq,convention)?
         bond.count = 1
     }
     if op.ends_with("YIELD") { return bond_rate(bond,value)?*freq.to_f64() }
     bond_price(bond,r)
+}
+
+test "accrued interest uses distinct issue and settlement stubs around the first coupon" {
+    let s = Sheet.new()
+    assert s.eval("=ACCRINT(DATE(2020,12,1),DATE(2021,12,1),DATE(2021,9,1),0.05,1000,2,0,TRUE)")=="37.5"
+    assert s.eval("=ACCRINT(DATE(2020,12,1),DATE(2021,12,1),DATE(2021,9,1),0.05,1000,2,0,FALSE)")=="12.5"
+    assert s.eval("=ACCRINT(DATE(2021,6,1),DATE(2021,12,1),DATE(2022,3,1),0.05,1000,2,1)=25*(1+90/183)")=="TRUE"
+    assert s.eval("=ACCRINT(DATE(2021,6,1),DATE(2021,12,1),DATE(2022,3,1),0.05,1000,2,2,FALSE)=25*273/180")=="TRUE"
+    assert s.eval("=ACCRINT(DATE(2019,8,31),DATE(2020,8,31),DATE(2020,5,1),0.1,1000,2,1)=50*(1+62/184)")=="TRUE"
+    assert s.eval("=ACCRINT(FALSE,39691,39569,0.1,1000,2)")=="#VALUE!"
+    assert s.eval("=ACCRINT(39508,39691,39508,0.1,1000,2)")=="#NUM!"
+}
+
+test "fixed income discounts by elapsed coupon fraction, even across leap years" {
+    let s = Sheet.new()
+    assert s.eval("=ROUND(PRICE(DATE(2020,3,1),DATE(2030,3,1),0.04,0.05,155,2,2),6)")=="125.770321"
+    assert s.eval("=ROUND(MDURATION(DATE(2001,1,1),DATE(2006,1,1),0.08,0.09,2,2),6)")=="4.018065"
+    assert s.eval("=ROUND(ODDLPRICE(DATE(1999,2,7),DATE(1999,6,15),DATE(1998,10,15),0.0375,0.0405,100,2,2),6)")=="99.879661"
+    assert s.eval("=ROUND(PRICEMAT(DATE(2008,11,11),DATE(2021,3,1),DATE(2008,10,15),0.0785,0.0625,1),6)")=="110.86278"
+    assert s.eval("=ROUND(TBILLEQ(0,366,0.0914),8)")=="0.09994538"
+    assert s.eval("=TBILLPRICE(0,180,2)")=="0"
+    assert s.eval("=TBILLPRICE(0,367,0.01)")=="#NUM!"
+    assert s.eval("=TBILLPRICE(DATE(2024,3,15),DATE(2025,3,16),0.01)")=="#NUM!"
+    assert s.eval("=ROUND(TBILLPRICE(DATE(2024,1,15),DATE(2025,1,15),0.01),6)")=="98.983333"
+    assert s.eval("=COUPNUM(1,365,2,1)")=="#NUM!"
+    assert s.eval("=DOLLARFR(1.25,TRUE)")=="#VALUE!"
+    assert s.eval("=DISC(41000,41200,,100)")=="#N/A"
+    assert s.eval("=COUPNCD(41200,42000,TRUE)")=="#VALUE!"
 }

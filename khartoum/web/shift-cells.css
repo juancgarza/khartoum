@@ -1,0 +1,16 @@
+.panel.shift-dialog{width:min(500px,95vw)}
+.shift-target{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12px}
+.shift-target b{font:600 13px var(--mono);color:var(--accent)}
+.shift-choices{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.shift-choices label{display:flex;gap:8px;align-items:center;padding:10px;border-radius:4px;
+ border:1px solid var(--edge);font-size:13px;cursor:pointer}
+.shift-choices label:has(input:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.shift-choices input[type=radio]{accent-color:var(--accent);margin:0;width:15px;height:15px;flex:0 0 15px}
+.shift-preview table{border-collapse:collapse;width:100%;table-layout:fixed;font:12px var(--mono)}
+.shift-preview :is(th,td){border:1px solid var(--line);padding:6px 5px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shift-preview th{font-size:11px;font-weight:400;color:var(--muted);text-align:center}
+.shift-preview tr>th:first-child{width:14%}
+.shift-preview .shifted{color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.shift-preview .inserted{background:repeating-linear-gradient(135deg,transparent 0 4px,color-mix(in srgb,var(--accent) 32%,transparent) 4px 5px)}
+.shift-caption{font-size:12px;line-height:1.45}
+@media(max-width:490px){.shift-choices label{gap:5px;font-size:12px;padding:9px 6px}.shift-preview :is(th,td){padding:5px 2px}}

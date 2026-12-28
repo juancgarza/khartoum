@@ -1,0 +1,20 @@
+
+#grid .outline-rail{position:absolute;left:0;top:0;display:block;background:var(--ground);color:var(--muted)}
+#grid .outline-rail.y{height:100%;border-right:1px solid var(--line)}
+#grid .outline-rail.x{width:100%;border-bottom:1px solid var(--line)}
+#grid .outline-stem{position:absolute;background:var(--quiet)}
+#grid .y .outline-stem{width:1px;top:0;bottom:0}
+#grid .x .outline-stem{height:1px;left:0;right:0}
+#grid .y .outline-stem.start{top:50%}
+#grid .y .outline-stem.end{bottom:50%}
+#grid .x .outline-stem.start{left:50%}
+#grid .x .outline-stem.end{right:50%}
+#grid .outline-control{position:absolute;display:flex;align-items:center;justify-content:center;width:17px;min-width:0;height:17px;min-height:0;padding:0;border-radius:3px;border:1px solid var(--edge);background:var(--surface);color:var(--ink);cursor:pointer;z-index:1}
+#grid .outline-control:hover,#grid .outline-control:focus-visible{background:var(--accent);color:var(--surface);outline:0}
+#grid .y .outline-control{top:calc(50% - 8px)}
+#grid .x .outline-control{left:calc(50% - 8px)}
+#grid .outline-depth{font:600 10px var(--mono)}
+#grid .outline-depth.y{bottom:5px}
+#grid .outline-depth.x{right:13px}
+#grid .outline-rail .outline-control:before,#grid .outline-rail .expand:after{content:"";height:1px;width:9px;background:currentColor;position:absolute}
+#grid .outline-rail .expand:after{transform:rotate(90deg)}

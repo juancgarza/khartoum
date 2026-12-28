@@ -1,0 +1,102 @@
+namespace khartoum
+
+// Keep quoted and escaped literals distinct from fields. In particular an
+// escaped comma is punctuation, while a comma after a digit scales a number.
+priv struct MaskField { code: str, text: str }
+
+priv fn mask_slot(code: str) -> bool { code=="0" || code=="#" || code=="?" }
+
+priv fn mask_fields(mask: str) -> Vec<MaskField> fails { Fault } {
+    let fields: Vec<MaskField> = []
+    let fmt = uppercase(mask)
+    let at: u64 = 0
+    while at<fmt.len() {
+        let start = at
+        let c = fmt.byte(at)
+        at += std.text.decode_char(mask,at).len
+        if c==34 {
+            let end = fmt.find_from("\"",at) ?? { fail Fault { code: "#VALUE!" } }
+            fields.push(MaskField { code: "",text: mask[at..end].clone() })
+            at = end+1
+            continue
+        }
+        if c==92 || c==95 || c==42 {
+            if at==fmt.len() { fail Fault { code: "#VALUE!" } }
+            let end = at+std.text.decode_char(mask,at).len
+            if c==92 { fields.push(MaskField { code: "",text: mask[at..end].clone() }) }
+            // Underscore reserves a character. A fill star has no
+            // width to fill when TEXT produces a scalar string.
+            if c==95 { fields.push(MaskField { code:"",text:" " }) }
+            at = end
+            continue
+        }
+        let code = fmt[start..at].clone()
+        if c==91 {
+            let end = fmt.find_from("]",at) ?? { fail Fault { code: "#VALUE!" } }
+            let tag = fmt[at..end].clone()
+            code = if tag=="H" || tag=="HH" { "[H]" }
+                else if tag=="M" || tag=="MM" { "[M]" }
+                else if tag=="S" || tag=="SS" { "[S]" }
+                else { fail Fault { code: "#VALUE!" } }
+            at = end+1
+        } else if c==66 && at<fmt.len() && fmt.byte(at)==49 {
+            // B1 requests the default Gregorian calendar. A plain b is
+            // the Thai year field. Quoted and escaped b stay literal.
+            at+=1
+            continue
+        } else if c==65 && fmt[start..].starts_with("AM/PM") {
+            code = "AM/PM"
+            at += 4
+        } else if c==65 && fmt[start..].starts_with("A/P") {
+            code = "A/P"
+            at += 2
+        } else if c==65 || code=="Å" || code=="å" {
+            // AAA/AAAA are weekday aliases in Excel format codes.
+            // Count scalars here so a multibyte alias takes one place.
+            let end=at
+            while end<fmt.len() && fmt[end..].starts_with(code) { end+=code.len() }
+            let count=(end-start)/code.len()
+            if count==3 || count==4 {
+                at=end
+                code="D"
+            }
+        } else if c==69 && at<fmt.len() && (fmt.byte(at)==43 || fmt.byte(at)==45) {
+            at += 1
+            code = "exp"
+        } else if c==66 || c==69 || c==89 || c==68 || c==77 || c==72 || c==83 {
+            while at<fmt.len() && fmt.byte(at)==c { at += 1 }
+        }
+        fields.push(MaskField { code,text: mask[start..at].clone() })
+    }
+    fields
+}
+
+priv fn mask_literal(fields: Vec<MaskField>,start: u64,end: u64) -> str {
+    let result = ""
+    for i in start..end { result.push(fields[i].text) }
+    result
+}
+
+priv fn is_calendar_field(code: str) -> bool {
+    matches(" Y E B D M H S [H] [M] [S] AM/PM A/P ",code) && !code.is_empty() && code!=" "
+}
+
+// A plain m is a month. It means minutes after hours or before seconds,
+// including when literals separate the fields as in h" hours "mm.
+priv fn minute_field(fields: Vec<MaskField>,i: u64) -> bool {
+    if fields[i].text.len()>2 { return false }
+    let j = i
+    while j>0 {
+        j -= 1
+        let c = fields[j].code.clone()
+        if is_calendar_field(c) {
+            if c=="H" || c=="[H]" { return true }
+            break
+        }
+    }
+    for k in i+1..fields.len() {
+        let c = fields[k].code.clone()
+        if is_calendar_field(c) { return c=="S" || c=="[S]" }
+    }
+    false
+}

@@ -1,0 +1,39 @@
+namespace khartoum
+
+test "Unicode comparisons and aggregations keep original labels" {
+    let s = Sheet.from_tsv("Ítem\tCantidad\nCafé\t2\nCAFÉ\t5\ncafe\t8\nΚαφές\t11")?
+    s.add_table("Órdenes","A1:B5",false)?
+    assert s.eval("=UPPER(\"México · Αθήνα · мир\")")=="MÉXICO · ΑΘΉΝΑ · МИР"
+    assert s.eval("=LOWER(\"JALAPEÑO · ÅNGSTRÖM\")")=="jalapeño · ångström"
+    assert s.eval("=PROPER(\"árbol-del NIÑO · élève 8horses\")")=="Árbol-Del Niño · Élève 8Horses"
+    assert s.eval("=PROPER(\"áRBOL\")")=="ÁRbol"
+    assert s.eval("=PROPER(\"árBOL\")")=="Árbol"
+    assert s.eval("=PROPER(\"müller\")")=="MüLler"
+    assert s.eval("=EXACT(\"café\",\"CAFÉ\")")=="FALSE"
+    assert s.eval("=COUNTIF(órdenes[íTEM],\"CAFÉ\")")=="2"
+    assert s.eval("=SUMIF(ÓRDENES[ítem],\"cAfÉ\",Órdenes[Cantidad])")=="7"
+    assert s.eval("=XLOOKUP(\"καφές\",A2:A5,B2:B5)")=="11"
+    assert s.eval("=ROWS(UNIQUE(A2:A5))")=="3"
+    assert s.eval("=COUNTIF(A2:A5,\"*É\")")=="2"
+}
+
+test "text functions never slice a code point when case changes byte width" {
+    let s = Sheet.from_tsv("1")?
+    assert s.eval("=SEARCH(\"I\",\"🐴ıZ\",2)")=="2"
+    assert s.eval("=SEARCH(\"Z\",\"ı🐴Z\",2)")=="3"
+    assert s.eval("=TEXTBEFORE(\"aı🐴İ\",\"I\",1,1)")=="a"
+    assert s.eval("=TEXTAFTER(\"aı🐴İ\",\"I\",1,1)")=="🐴İ"
+    assert s.eval("=TEXTAFTER(\"aı🐴İ\",\"ı\",1,1)")=="🐴İ"
+    assert s.eval("=TEXTBEFORE(\"ıelèveß🐴\",\"🐴\",1,1)")=="ıelèveß"
+    assert s.eval("=INDEX(TEXTSPLIT(\"🐴é,🌱\",\",\"),1,2)")=="🌱"
+    assert s.eval("=INDEX(TEXTSPLIT(\"🐴ıa,bIş\",\"I\",\",\",FALSE,1),2,2)")=="ş"
+    assert s.eval("=INDEX(TEXTSPLIT(\"🐴ıa,bIş\",\"I\",\",\",FALSE,1),1,1)")=="🐴"
+}
+
+test "function calls and table identifiers may share a spelling" {
+    let s = Sheet.from_tsv("Amount\tUnits\n1\t3\n5\t6")?
+    s.add_table("Sum","A1:A3",false)?
+    s.add_table("\\Counts","B1:B3",false)?
+    assert s.eval("=SUM(Sum[Amount])+SUM (\\Counts[Units])")=="15"
+    assert s.eval("=SUM(Sum)")=="6"
+}

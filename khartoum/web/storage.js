@@ -144,7 +144,7 @@ function restoreRecord(record,initial=false){
   const next=validateWorkbook(decodeBook(JSON.parse(record.data)));
   next._id=record.id;storageState.heads.set(record.id,record.revision);
   if(initial){
-    book=next;a={x:0,y:0};b={...a};
+    book=next;a=initialGridPoint(current());b={...a};
     compute();render();storageState.latest=record;
     markSaved('Saved locally',true);
   }else loadBook(next,record.id);
@@ -188,7 +188,7 @@ function startWorkbook(){
   }
   if(initial?.broken){recover();ready();return}
   try{
-    if(initial?.initial){book=initial.initial;a={x:0,y:0};b={...a}}
+    if(initial?.initial){book=initial.initial;a=initialGridPoint(current());b={...a}}
     compute();render();
     if(!initial||initial.legacy)save();
     else{
@@ -203,15 +203,47 @@ function startWorkbook(){
     }
   }catch{recover()}
   ready();
+  if(initial?.legacy&&originalSnapshot&&!storageState.broken){
+    const intro=document.getElementById('kh-program');
+    if(book.name==='Matinee'&&intro?.hasAttribute('data-ask-tour')&&tableByName('BoxOffice')){
+      goTo('Orders!E3');
+      agentWorkbench('questions',{receiptGuide:true});
+    }else if(book.name==='Matinee-Revised'&&intro?.hasAttribute('data-changes-tour')&&tableByName('BoxOffice')){
+      goTo('Orders!E22');
+      agentWorkbench('versions',{versionBefore:comparisonBook('Original Matinee',matineeWorkbook())});
+    }else if(book.name==='Nightfall'&&intro?.hasAttribute('data-nightfall-tour')){
+      goTo('Dispatch!E5');agentWorkbench('changes',{nightfall:true});
+    }else if(book.name==='Standby'&&intro?.hasAttribute('data-spills-tour')){
+      goTo('Standby!A7');inspectSpill();
+    }else if(book.name==='Intermission'&&intro?.hasAttribute('data-investigate-tour')){
+      goTo('Statement!E5');agentWorkbench('investigate',{investigationTour:true});
+    }else if(book.name==='Intermission'&&intro?.hasAttribute('data-issues-tour')){
+      goTo('Statement!E5');agentWorkbench('issues',{issueTour:true});
+    }else if(book.name==='Encore-Earlier'&&intro?.hasAttribute('data-history-tour')){
+      goTo('Settlement!E5');showChanges({example:true});
+    }else if(book.name==='Encore'&&intro?.hasAttribute('data-range-tour')){
+      goTo('Settlement!A5:E8');
+      agentWorkbench('rangeCompare',{rangeTour:true});
+    }else if(book.name==='Encore'&&(intro?.hasAttribute('data-encore-tour')||intro?.hasAttribute('data-target-tour'))){
+      goTo('Settlement!E5');
+      agentWorkbench('changes',{encore:true,targetTour:intro.hasAttribute('data-target-tour')});
+    }else if(book.name==='Marquee'&&intro?.hasAttribute('data-sources-tour')&&workbookSnapshots.has(book)){
+      checkImportedResults();
+      goTo('Settlement!E5');
+      agentWorkbench('sources',{marquee:true});
+    }else if(book.name==='Penny'&&intro?.hasAttribute('data-precision-tour')&&tableByName('Charges')){
+      goTo('Tickets!D5');calculationPanel(true);
+    }else if(book.name==='Penny'&&intro?.hasAttribute('data-rounding-tour')&&tableByName('Charges')){
+      goTo('Tickets!E9:E11');
+      agentWorkbench('rounding',{rounding:{table:'Charges',field:'Fee',range:'E9:E11',target:'H5',places:'2',basis:'both'}});
+    }
+  }
   window.addEventListener('storage',e=>{
     if(e.key===headKey(book._id)&&e.newValue&&e.newValue!==storageState.heads.get(book._id)){
       markSaved('Newer copy in another tab',true);
     }
   });
 }
-window.addEventListener('beforeunload',e=>{
-  if(storageState.volatile||dirty){e.preventDefault();e.returnValue=''}
-});
 async function createVersion(label){
   const item=storageState.latest;
   if(!item||item.id!==docId())throw Error('Save this workbook first.');
@@ -235,7 +267,7 @@ async function restoreVersion(item){
   const next=validateWorkbook(decodeBook(JSON.parse(item.data)));
   next._id=id;
   await createVersion('Before restoring '+item.label);
-  change(()=>{book=next;a={x:0,y:0};b={...a};view.scrollTo(0,0)});
+  change(()=>{book=next;a=initialGridPoint(current());b={...a};view.scrollTo(0,0)});
   notice('Restored '+item.label+'. The previous version is in history.');
 }
 function duplicateWorkbook(){
@@ -273,6 +305,7 @@ function localLibrary(versions){
   p.footer.prepend(action(versions?'Save a version…':'Make a copy…',()=>{
     p.dialog.close();if(versions)versionPrompt();else duplicateWorkbook();
   },'outline',versions?'FileClock':'Copy'));
+  if(versions)p.footer.prepend(action('Show changes…',()=>{p.dialog.close();showChanges()},'outline','History'));
   if(!versions)p.footer.prepend(action('Versions',()=>{p.dialog.close();localLibrary(true)},'','History'));
   p.open(search);
   let items;
@@ -333,7 +366,16 @@ function localLibrary(versions){
   libraryEntries(versions).then(result=>{items=result;draw()}).catch(fail);
 }
 function validateSheetMetadata(s){
+  validateSplit(s);
+  if(s.excelGrid!=null){
+    const d=s.excelGrid;
+    if(typeof d!=='object'||Array.isArray(d)||d.customHeight!=null&&typeof d.customHeight!=='boolean'||
+       ['baseColWidth','defaultColWidth','defaultRowHeight'].some(k=>d[k]!=null&&(!Number.isFinite(d[k])||d[k]<=0))||
+       d.baseColWidth!=null&&!Number.isInteger(d.baseColWidth))throw Error('Invalid Excel sheet defaults.');
+  }
+  for(const o of [s,...(s.tables||[])]){validateSortState(o.sortState);validateSortState(o.filterSort)}
   if(s.query)validQuery(s.query);
+  if(s.consolidation)validConsolidation(s.consolidation);
   function checkRange(range){
     if(!Array.isArray(range)||range.length!==4)throw Error('Invalid worksheet range.');
     safeArea(...range,Number.MAX_SAFE_INTEGER);
@@ -341,7 +383,7 @@ function validateSheetMetadata(s){
   function validAddress(addr){
     const [x,y]=position(addr);if(x>=maxCols||y>=maxRows)throw Error('Invalid address '+addr);
   }
-  for(const [key,max] of [['hiddenRows',maxRows],['hiddenCols',maxCols]]){
+  for(const [key,max] of [['hiddenRows',maxRows],['hiddenCols',maxCols],['savedFilterRows',maxRows]]){
     if(s[key]&&(!Array.isArray(s[key])||s[key].some(i=>!Number.isInteger(i)||i<0||i>=max)))throw Error('Invalid hidden coordinates.');
   }
   for(const [key,max] of [['widths',maxCols],['heights',maxRows]]){
@@ -357,6 +399,7 @@ function validateSheetMetadata(s){
   for(const range of s.merges||[])checkRange(range);
   for(const rule of s.rules||[]){
     checkRange(rule.range);
+    if(rule.also!=null){if(!Array.isArray(rule.also))throw Error('Invalid formatting range list.');for(const area of rule.also)checkRange(area)}
     if(!rule.rule||typeof rule.rule.type!=='string')throw Error('Invalid conditional formatting.');
   }
   for(const item of s.validations||[]){
@@ -364,12 +407,18 @@ function validateSheetMetadata(s){
     if(!validationKinds.some(([k])=>k===item.kind))throw Error('Invalid data validation.');
     if(item.kind==='list'&&(!Array.isArray(item.options)||item.options.some(v=>typeof v!=='string')))throw Error('Invalid list options.');
     if(item.kind==='range'&&typeof item.source!=='string')throw Error('Invalid source range.');
+    if(item.kind==='custom'&&typeof item.predicate!=='string')throw Error('Invalid validation formula.');
+    for(const key of ['firstFormula','secondFormula','message','errorTitle','prompt','promptTitle'])
+      if(item[key]!=null&&typeof item[key]!=='string')throw Error('Invalid validation settings.');
+    if(item.alert!=null&&!['stop','warning','information','off'].includes(item.alert))throw Error('Invalid validation alert.');
   }
   if(s.pivot){
     checkRange(s.pivot.range);
     safeArea(0,0,s.pivot.width-1,s.pivot.height-1);
   }
-  for(const f of activeFilters(s)){
+  validatePivotMetadata(s);
+  if(s.advanced)validateAdvanced(s);
+  for(const f of columnFilters(s)){
     if(!Number.isInteger(f.x)||f.x<0||f.x>=maxCols||f.include&&!Array.isArray(f.include))throw Error('Invalid column filter.');
   }
   if(s.autoFilter)checkRange(s.autoFilter);
@@ -379,12 +428,20 @@ function validateSheetMetadata(s){
   for(const [addr,link] of Object.entries(s.links||{})){
     validAddress(addr);if(!linkAllowed(link))throw Error('Invalid cell link.');
   }
-  for(const st of Object.values(s.styles||{})){
+  for(const formats of [s.styles,s.rowStyles,s.columnStyles])for(const st of Object.values(formats||{}))validateCellFormat(st);
+}
+function validateCellFormat(st){
     if(!st||typeof st!=='object'||Array.isArray(st))throw Error('Invalid style.');
     if(st.size&&(!Number.isFinite(+st.size)||+st.size<1||+st.size>500))throw Error('Invalid font size.');
     if(st.font&&(typeof st.font!=='string'||st.font.length>128))throw Error('Invalid font.');
     if(st.numFmt&&(typeof st.numFmt!=='string'||st.numFmt.length>512))throw Error('Invalid number format.');
+    if(st.rotation!=null&&(!Number.isInteger(st.rotation)||st.rotation!==255&&Math.abs(st.rotation)>90))throw Error('Invalid text orientation.');
+    if(st.indent!=null&&(!Number.isInteger(st.indent)||st.indent<0||st.indent>255))throw Error('Invalid indent.');
+    if(st.direction&&!['rtl','ltr'].includes(st.direction))throw Error('Invalid text direction.');
+    if(st.fillPattern&&!fillPatterns.some(([key])=>key===st.fillPattern))throw Error('Invalid fill pattern.');
     if(st.bar)delete st.bar;
     if(st.glyph)delete st.glyph;
-  }
+    if(st.styleName!=null&&(typeof st.styleName!=='string'||!st.styleName.trim()||st.styleName.length>255))throw Error('Invalid cell style name.');
+    if(st.styleOverrides!=null&&(!Array.isArray(st.styleOverrides)||st.styleOverrides.length>6||
+      !st.styleOverrides.every(v=>cellStyleKeys.includes(v))))throw Error('Invalid cell style override.');
 }

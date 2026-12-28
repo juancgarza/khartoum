@@ -4,50 +4,144 @@ priv const MEASURES: str = " AVEDEV DEVSQ GEOMEAN HARMEAN SKEW SKEW.P KURT MODE 
 priv const INCLUSIVE_STATS: str = " AVERAGEA MAXA MINA STDEVA STDEVPA VARA VARPA "
 priv const ORDER_STATS: str = " QUARTILE QUARTILE.INC QUARTILE.EXC PERCENTILE.EXC RANK.AVG "
 
-priv fn ordered_numbers(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Vec<f64> fails { Fault } {
+priv fn sample_numbers(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Vec<f64> fails { Fault } {
     let values: Vec<f64> = []
+    let modes = op.starts_with("MODE")
     for arg in args {
-        let src = operand(mut sheet,arg,depth)?
-        for i in 0..src.area.size() {
-            let v = fetch(mut sheet,src,i,depth)?
+        let src = summary_source(mut sheet,arg,depth)?
+        check_scan(src)?
+        let count = if modes && src.area.size()==1 { 1 } else { scan_size(sheet,src) }
+        let visit=sparse_visit(mut sheet,src,count)?
+        for i in 0..visit.count {
+            let v = fetch(mut sheet,src,visit_offset(visit,i),depth)?
             if v.numeric { values.push(v.number) }
-            else if !src.range && !blank(v) { values.push(as_number(v)?) }
+            else if modes {
+                if src.area.size()==1 && blank(v) { fail Fault {code:"#VALUE!"} }
+                // Text and booleans never participate, including literals.
+                // Continue looking for a subsequent worksheet error.
+                continue
+            }
+            else if !src.range { values.push(number_in(v,date_input(sheet))?) }
         }
     }
-    values.sort_by { a,b => if a<b { std.Ordering.Less } else if a>b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    if !modes { values.sort_by { a,b => if a<b { std.Ordering.Less } else if a>b { std.Ordering.Greater } else { std.Ordering.Equal } } }
     values
 }
 
+// Tied modes retain encounter order. Sorting before counting would change
+// MODE.SNGL and the order of the spill returned by MODE.MULT.
 priv fn mode_value(mut sheet: Sheet,op: str,values: Vec<f64>) -> Value fails { Fault } {
+    let counts: Map<str,u64> = Map.new()
+    let first: Vec<u64> = []
     let best: u64 = 2
-    let i: u64 = 0
-    let out: Vec<Value> = []
-    while i<values.len() {
-        let start = i
-        i += 1
-        while i<values.len() && values[i]==values[start] { i += 1 }
-        if i-start>best {
-            best = i-start
-            out = []
-        }
-        if i-start==best { out.push(number(values[start])) }
+    for i in 0..values.len() {
+        let key = group_token(number(values[i]))
+        let count = counts.get(key) ?? 0
+        if count==0 { first.push(i) }
+        counts.insert(move key,count+1)
+        best = std.num.max(best,count+1)
     }
-    if out.is_empty() { fail Fault { code: "#N/A" } }
-    if op=="MODE.MULT" { return matrix(mut sheet,1,out)? }
-    out[0].clone()
+    let out: Vec<Value> = []
+    for i in first {
+        let v = number(values[i])
+        let count = counts.get(group_token(v)) ?? 0
+        if count==best {
+            if op!="MODE.MULT" { return v }
+            out.push(v)
+        }
+    }
+    if out.is_empty() { fail Fault { code:"#N/A" } }
+    matrix(mut sheet,1,out)?
 }
 
-priv fn percent_rank(values: Vec<f64>,x: f64,places: i64,exclusive: bool) -> Value fails { Fault } {
-    if places<1 || places>15 { fail Fault { code: "#NUM!" } }
-    if x<values[0] || x>values[values.len()-1] { fail Fault { code: "#N/A" } }
-    let i: u64 = 0
-    while i<values.len() && values[i]<x { i += 1 }
-    let rank = i.to_f64()
-    if values[i]!=x { rank -= (values[i]-x)/(values[i]-values[i-1]) }
+// Sort the observations once. A list of targets or precisions can then
+// be ranked with one binary search per result, including the first tie.
+priv fn percent_rank(values: Vec<f64>,args: Vec<Value>,exclusive: bool,rules: DateInput) -> Value fails { Fault } {
+    let x = number_in(args[0],rules)?
+    let digits = optional_numeric(args,1,3.0,rules)?
+    if values.is_empty() || x<values[0] || x>values[values.len()-1] { fail Fault {code:"#N/A"} }
+    if values.len()==1 { return number(1.0) }
+    if digits<1.0 { fail Fault {code:"#NUM!"} }
+    let low=rank_limit(values,x,false)
+    let rank = low.to_f64()
+    if values[low]!=x { rank -= (values[low]-x)/(values[low]-values[low-1]) }
     let n = values.len().to_f64()
-    let fraction = if exclusive { (rank+1.0)/(n+1.0) } else if n==1.0 { 0.0 } else { rank/(n-1.0) }
-    let factor = std.f64.pow(10.0,places.to_f64())
-    number(std.f64.trunc(fraction*factor)/factor)
+    let fraction = if exclusive { (rank+1.0)/(n+1.0) } else { rank/(n-1.0) }
+    let factor = std.f64.pow(10.0,std.f64.min(15.0,std.f64.trunc(digits)))
+    number(std.f64.trunc(whole_at_precision(fraction*factor))/factor)
+}
+
+// [lower,upper) is the complete run of repeated observations. The
+// input vector is shared by every rank target and every sort direction.
+priv fn rank_limit(values: Vec<f64>,x: f64,after: bool) -> u64 {
+    let low: u64=0
+    let high=values.len()
+    while low<high {
+        let mid=low+(high-low)/2
+        if values[mid]<x || (after && values[mid]==x) { low=mid+1 } else { high=mid }
+    }
+    low
+}
+
+// Add the centre first, then a pair of endpoints at a time. All the
+// possible symmetric trimmed means cost one pass over the sorted data.
+priv fn trimmed_means(values: Vec<f64>) -> Vec<f64> {
+    let means: Vec<f64>=[]
+    let stats=Stats {}
+    let cut=values.len()/2
+    if values.len()%2==1 {
+        include_number(mut stats,values[cut])
+        means.push(stats.mean)
+    }
+    while cut>0 {
+        cut-=1
+        include_number(mut stats,values[cut])
+        include_number(mut stats,values[values.len()-1-cut])
+        means.push(stats.mean)
+    }
+    means
+}
+
+priv fn order_request(op: str,values: Vec<f64>,means: Vec<f64>,args: Vec<Value>,rules: DateInput) -> Value fails { Fault } {
+    if op.starts_with("PERCENT") { return percent_rank(values,args,op.ends_with(".EXC"),rules)? }
+    let x=number_in(args[0],rules)?
+    if op=="TRIMMEAN" {
+        if x<0.0 || x>=1.0 || values.is_empty() { fail Fault {code:"#NUM!"} }
+        let cut=std.f64.floor(values.len().to_f64()*x/2.0).to_u64()
+        if cut>=means.len() { fail Fault {code:"#NUM!"} }
+        return checked_number(means[means.len()-1-cut])?
+    }
+    let ascending=optional_numeric(args,1,0.0,rules)?!=0.0
+    let low=rank_limit(values,x,false)
+    if low==values.len() || values[low]!=x { fail Fault {code:"#N/A"} }
+    let high=rank_limit(values,x,true)
+    let earlier=if ascending { low } else { values.len()-high }
+    let tie=if op=="RANK.AVG" { (high-low-1).to_f64()/2.0 } else { 0.0 }
+    number(earlier.to_f64()+1.0+tie)
+}
+
+priv fn order_requests(mut sheet: Sheet,op: str,values: Vec<f64>,args: Vec<str>,depth: u64,slot: u64) -> Value fails { Fault } {
+    let inputs = Inputs {}
+    let index: u64=if op.starts_with("RANK") { 0 } else { 1 }
+    add_input(mut inputs,element_operand(mut sheet,args[index],depth)?)
+    if args.len()>2 && !args[2].is_empty() { add_input(mut inputs,element_operand(mut sheet,args[2],depth)?) }
+    let count = element_count(sheet,inputs)?
+    let rules = date_input(sheet)
+    let means: Vec<f64> = []
+    if op=="TRIMMEAN" { means=trimmed_means(values) }
+    if inputs.width*inputs.height==1 {
+        let request=input_values(mut sheet,inputs,0,depth)?
+        return selected_rank(sheet,slot,op,values,means,request,rules)?
+    }
+    let out: Vec<Value> = Vec.with_capacity(count)
+    for i in 0..count {
+        let v = try {
+            let request=input_values(mut sheet,inputs,i,depth)?
+            selected_rank(sheet,slot,op,values,means,request,rules)?
+        } catch { Fault {code} => Value {error:code} }
+        out.push(v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,out)?
 }
 
 priv fn measure_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
@@ -60,35 +154,17 @@ priv fn measure_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> 
         if b.number==0.0 { fail Fault { code: "#DIV/0!" } }
         return checked_number(a.number/b.number)?
     }
-    let values = if extra { ordered_numbers(mut sheet,[args[0].clone()],depth)? } else { ordered_numbers(mut sheet,args,depth)? }
+    if op=="FREQUENCY" { return frequency(mut sheet,args,depth)? }
+    let values = if extra { sample_numbers(mut sheet,op,[args[0].clone()],depth)? } else { sample_numbers(mut sheet,op,args,depth)? }
     let n = values.len().to_f64()
-    if op=="FREQUENCY" {
-        let bins = ordered_numbers(mut sheet,[args[1].clone()],depth)?
-        let out: Vec<Value> = []
-        let pos: u64 = 0
-        for edge in bins {
-            let prev = pos
-            while pos<values.len() && values[pos]<=edge { pos += 1 }
-            out.push(number((pos-prev).to_f64()))
-        }
-        out.push(number((values.len()-pos).to_f64()))
-        return matrix(mut sheet,1,out)?
-    }
     if op.starts_with("MODE") { return mode_value(mut sheet,op,values)? }
-    if n==0.0 { fail Fault { code: "#DIV/0!" } }
-    if percent {
-        let x = as_number(scalar(mut sheet,args[1],depth)?)?
-        let places = int_at(mut sheet,args,2,3,depth)?
-        return percent_rank(values,x,places,op.ends_with(".EXC"))?
+    if percent || op=="TRIMMEAN" { return order_requests(mut sheet,op,values,args,depth,0)? }
+    if n==0.0 {
+        if op=="HARMEAN" { fail Fault {code:"#N/A"} }
+        if op=="DEVSQ" || op=="AVEDEV" || op=="GEOMEAN" { fail Fault {code:"#NUM!"} }
+        fail Fault {code:"#DIV/0!"}
     }
     let stats = Stats {}
-    if op=="TRIMMEAN" {
-        let trim = optional_number(mut sheet,args,1,0.0,depth)?
-        if trim<0.0 || trim>=1.0 { fail Fault { code: "#NUM!" } }
-        let cut = std.f64.floor(n*trim/2.0).to_u64()
-        for j in cut..values.len()-cut { include_number(mut stats,values[j]) }
-        return number(stats.mean)
-    }
     let total: f64 = 0.0
     for value in values {
         if op=="GEOMEAN" || op=="HARMEAN" {
@@ -114,4 +190,108 @@ priv fn measure_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> 
         return checked_number(n*(n+1.0)*total/((n-1.0)*(n-2.0)*(n-3.0))-3.0*(n-1.0)*(n-1.0)/((n-2.0)*(n-3.0)))?
     }
     checked_number(if population { total/n } else { n*total/((n-1.0)*(n-2.0)) })?
+}
+
+@derive(Copy)
+priv struct FrequencyBin { edge: f64, position: u64 }
+
+// A direct argument error is different from an error in a referenced cell.
+// Resolve both argument shapes before visiting the first data cell. Excel
+// accepts a union for either input, but rejects a vector of bin references.
+priv fn frequency_sources(mut sheet: Sheet,arg: str,bins: bool,depth: u64) -> Vec<Operand> fails { Fault } {
+    if arg.is_empty() { fail Fault {code:"#VALUE!"} }
+    let sources: Vec<Operand> = []
+    if composite_reference(mut sheet,arg,depth) {
+        let areas = address_set(mut sheet,arg,depth)?
+        for area in areas {
+            watch_region(mut sheet,area)
+            sources.push(Operand {range:true,area})
+        }
+        return sources
+    }
+    if bins && arg.ends_with(")") {
+        let at: u64 = 0
+        let kind = word(arg,mut at)
+        if (kind=="OFFSET" || kind=="INDIRECT") && take(arg,mut at,40) {
+            let parts = arguments(arg,mut at)?
+            if at==arg.len() {
+                let g = if kind=="OFFSET" { offset_inputs(mut sheet,parts,depth)? } else { indirect_inputs(mut sheet,parts,depth)? }
+                for src in g.inputs.sources {
+                    if src.value.matrix!=0 || src.value.singleton || src.area.size()>1 { fail Fault {code:"#VALUE!"} }
+                }
+                let area=reference_at(mut sheet,g,0,0,depth)?
+                watch_region(mut sheet,area)
+                sources.push(Operand {range:true,area})
+                return sources
+            }
+        }
+    }
+    // Preserve the one-element array marker even when its sole entry
+    // is an error. A direct scalar error would instead stop the call.
+    let src = if arg.starts_with("{") && arg.ends_with("}") {
+        let at: u64 = 0
+        let value = expr(mut sheet,arg,mut at,0,depth)?
+        if at!=arg.len() { fail Fault {code:"#PARSE!"} }
+        as_operand(sheet,value)
+    } else { summary_source(mut sheet,arg,depth)? }
+    if !src.range && !src.value.singleton && !src.value.error.is_empty() { fail Fault {code:src.value.error} }
+    if bins && src.value.matrix!=0 && sheet.arrays[src.value.matrix-1].references { fail Fault {code:"#VALUE!"} }
+    sources.push(src)
+    sources
+}
+
+// Count against ascending thresholds, then restore the original bin
+// positions. The first of two equal thresholds receives the observations.
+priv fn frequency(mut sheet: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let data = frequency_sources(mut sheet,args[0],false,depth)?
+    let edges = frequency_sources(mut sheet,args[1],true,depth)?
+    let values: Vec<f64> = []
+    let bins: Vec<FrequencyBin> = []
+    let visited: u64 = 0
+    for src in data {
+        check_scan(src)?
+        let visit = sparse_visit(mut sheet,src,scan_size(sheet,src))?
+        visited += visit.count
+        if visited>3*TAB_ROWS { fail Fault {code:"#SIZE!"} }
+        for i in 0..visit.count {
+            let v=fetch(mut sheet,src,visit_offset(visit,i),depth)?
+            if v.numeric { values.push(v.number) }
+        }
+    }
+    values.sort_by { a,b => if a<b { std.Ordering.Less } else if a>b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    for src in edges {
+        check_scan(src)?
+        let visit = sparse_visit(mut sheet,src,scan_size(sheet,src))?
+        visited += visit.count
+        if visited>3*TAB_ROWS { fail Fault {code:"#SIZE!"} }
+        for i in 0..visit.count {
+            let v = item(mut sheet,src,visit_offset(visit,i),depth)
+            if !v.error.is_empty() {
+                // Ignore a worksheet error inside a bin range but keep
+                // cycles, structural faults and calculation limits visible.
+                let _ = expression_error(v.error)?
+                continue
+            }
+            if v.numeric {
+                let position = bins.len()
+                if position>=249999 { fail Fault {code:"#SIZE!"} }
+                bins.push(FrequencyBin { edge:v.number,position })
+            }
+        }
+    }
+    if bins.is_empty() { bins.push(FrequencyBin {edge:0.0,position:0}) }
+    bins.sort_by { a,b =>
+        if a.edge<b.edge || (a.edge==b.edge && a.position<b.position) { std.Ordering.Less }
+        else if a.position==b.position { std.Ordering.Equal } else { std.Ordering.Greater }
+    }
+    let out: Vec<Value> = Vec.with_capacity(bins.len()+1)
+    for _ in 0..bins.len() { out.push(number(0.0)) }
+    let pos: u64 = 0
+    for bin in bins {
+        let start = pos
+        while pos<values.len() && values[pos]<=bin.edge { pos += 1 }
+        out[bin.position] = number((pos-start).to_f64())
+    }
+    out.push(number((values.len()-pos).to_f64()))
+    matrix(mut sheet,1,out)?
 }

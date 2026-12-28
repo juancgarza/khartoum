@@ -4,42 +4,105 @@ pub struct Fault { code: str }
 
 pub struct Sheet {
     priv cells: Map<u64, str>,
+    // A literal containing a split UTF-16 pair still has a valid display string.
+    priv literal_units: Map<u64,str>,
+    // Optional editor notation for FORMULATEXT. Evaluation and dependency
+    // tracking always use the original cell and its canonical references.
+    priv formula_labels: Map<u64,str>,
     priv cache: Map<u64, Value>,
     priv deps: Map<u64, Region.SoA>,
     priv reverse: Map<u64, Set<u64>>,
     priv spill_owners: Map<u64,u64>,
     priv prior_spills: Map<u64,u64>,
     priv new_spill: bool = false,
-    priv active: u64 = 2199023255552,
+    priv grid: NativeGrid = NativeGrid {},
+    priv active: u64 = BAND_BASE,
+    priv chain: CellChain = CellChain {},
+    priv criteria: CriteriaCache = CriteriaCache {},
+    priv probe: ProbeColumns,
     priv tabs: Vec<str> = [],
     priv tab_rows: Vec<u64> = [],
+    priv tab_cols: Vec<u64> = [],
     priv names: Vec<Definition> = [],
+    priv name_context: NameContext = NameContext {},
+    priv tables: Vec<SheetTable> = [],
+    priv merges: Vec<MergeSpan> = [],
+    priv model: CubeModel = CubeModel {},
+    priv cube: CubeCache = CubeCache {},
+    priv pivots: Vec<PivotView> = [],
+    priv what_if: Vec<Region> = [],
+    priv iteration: Iteration,
+    priv trial: bool = false,
+    priv trial_reads: u64 = 0,
+    priv solver_memo: bool = false,
+    priv solver_stamp: u64 = 0,
+    priv solver_constants: Map<u64,Value>,
+    priv filtered_rows: Set<u64>,
+    priv hidden_rows: Set<u64>,
+    priv cell_info: Map<u64,u64>,
     priv arrays: Vec<Matrix> = [],
+    priv array_targets: Map<u64,ArrayTarget>,
+    priv implicit: bool = false,
+    priv keep_arrays: bool = false,
+    priv records: Vec<CellRecord> = [],
+    priv last_fit: ForecastCache = ForecastCache {},
+    priv formats: Map<u64,str>,
+    priv precision: DisplayPrecision,
+    priv record_bytes: u64 = 0,
+    priv readings: Map<u64,Vec<Reading>>,
+    priv pictures: Map<u64,str>,
+    priv image_sources: Map<str,str>,
+    priv image_requests: Vec<str> = [],
+    priv feed_reads: u64 = 0,
+    priv system_language: str = "en",
+    priv files: Map<str,TextFile>,
+    priv file_bytes: u64 = 0,
+    priv text_scanned: u64 = 0,
+    priv responses: Map<str,Value>,
+    priv saved_prices: Map<str,PriceSnapshot>,
+    priv price_count: u64 = 0,
+    priv requests: Vec<str> = [],
     priv allocated: u64 = 0,
+    priv matrix_work: u64 = 0,
     priv seed: u64 = 1,
     priv trace: bool = false,
+    // Private scenario reads must never authorize incremental edits.
+    priv observe: bool = false,
+    priv audit: FormulaAudit = FormulaAudit {},
     priv needs_full: bool = false,
     priv edges: Vec<Dependency> = [],
     priv scope: u64 = 0,
     priv bindings: Vec<Binding> = [],
     priv now: f64 = -1.0,
+    priv day_first: bool = false,
+    priv day_offset: i64 = 0,
+    priv calendar_language: str = "en",
+    priv formula_locale: str = "en-US",
+    priv legacy_text: bool = false,
     priv rows: u64 = 0,
     priv cols: u64 = 0,
 }
 
 priv struct Value {
     matrix: u64 = 0,
+    singleton: bool = false,
+    blocked_extent: u64 = 0,
+    record: u64 = 0,
+    cube: u64 = 0,
+    entity: bool = false,
     link: str = "",
     number: f64 = 0.0,
     numeric: bool = false,
     logical: bool = false,
     string: bool = false,
     text: str = "",
+    // Set only when text cannot represent the source's exact UTF-16 units.
+    units: str = "",
     error: str = "",
 }
 
 pub fn Sheet.new() -> Sheet {
-    Sheet { cells: Map.new(), cache: Map.new(), spill_owners: Map.new(), prior_spills: Map.new(), reverse: Map.new(), deps: Map.new() }
+    Sheet { probe:ProbeColumns {absent:Set.new()}, array_targets:Map.new(), formula_labels: Map.new(),solver_constants: Map.new(),iteration: Iteration { seen: Set.new(),previous: Map.new() },cells: Map.new(), literal_units: Map.new(), formats: Map.new(), precision:DisplayPrecision {bands:Map.new(),rules:Map.new()}, readings: Map.new(), pictures: Map.new(), image_sources: Map.new(), files: Map.new(), responses: Map.new(), saved_prices: Map.new(), cache: Map.new(), filtered_rows: Set.new(), hidden_rows: Set.new(), cell_info: Map.new(), spill_owners: Map.new(), prior_spills: Map.new(), reverse: Map.new(), deps: Map.new() }
 }
 
 priv fn upper(c: u8) -> u8 {
@@ -71,10 +134,21 @@ priv fn address(s: str) -> u64 fails { Fault } {
 
 pub fn Sheet.set(mut sheet: Sheet, name: str, raw: str) fails { Fault } {
     let id = address(name)?
-    if (sheet.cells.get(id) ?? "") != raw {
+    let picture = sheet.pictures.contains(id)
+    if picture { let _ = sheet.pictures.remove(id) }
+    if picture || sheet.literal_units.contains(id) || (sheet.cells.get(id) ?? "") != raw {
+        if !sheet.literal_units.is_empty() { let _ = sheet.literal_units.remove(id) }
+        if sheet.criteria.positions>0 { sheet.criteria = CriteriaCache {} }
         if raw.is_empty() { let _ = sheet.cells.remove(id) }
         else { sheet.cells.insert(id, raw.clone()) }
-        if !sheet.cache.is_empty() || !sheet.reverse.is_empty() { invalidate(mut sheet, id) }
+        if sheet.grid.enabled { sheet.grid.dirty=true }
+        else if sheet.cube.used {
+            // A member handle references the dictionaries of this calculation.
+            sheet.cube = CubeCache {}
+            sheet.cache = Map.new()
+            sheet.reverse = Map.new()
+            sheet.deps = Map.new()
+        } else if !sheet.cache.is_empty() || !sheet.reverse.is_empty() { invalidate(mut sheet, id) }
     }
     sheet.rows = std.num.max(sheet.rows, id / 16384 + 1)
     sheet.cols = std.num.max(sheet.cols, id % 16384 + 1)
@@ -85,7 +159,9 @@ priv fn number(n: f64) -> Value {
     Value { numeric: true, number: n }
 }
 
-priv fn literal(raw: str) -> Value {
+priv fn literal(raw: str) -> Value { input_literal(raw,DateInput {}) }
+
+priv fn input_literal(raw: str, rules: DateInput) -> Value {
     // Most imported quantities are ordinary decimal literals. Their grammar
     // is unambiguous and they need no case folding or date/time detection.
     if !raw.is_empty() && (digit(raw.byte(0)) || raw.byte(0)==45 || raw.byte(0)==46) &&
@@ -100,47 +176,130 @@ priv fn literal(raw: str) -> Value {
     } else if raw.starts_with("$$") || raw.starts_with("-$$") {
         let text = raw.replace("$$","").replace(",","")
         result = try { number(std.num.parse_f64(text)?) } catch { std.Malformed { .. } => string_value(raw) }
-    } else if raw.len()>=8 && (raw.contains("/") || raw.contains("-")) && (try date_text(raw)) is .Ok(serial) {
-        result = number(serial.to_f64())
-    } else if raw.contains(":") && (try time_text(raw)) is .Ok(time) {
-        result = number(time)
-    } else if raw.starts_with("#") && matches(" #DIV/0! #N/A #NAME? #NULL! #NUM! #REF! #VALUE! #SPILL! #CALC! ",raw) {
+    } else if (raw.contains(":") || (raw.len()>=8 && (raw.contains("/") || raw.contains("-")))) &&
+        (try date_time(raw,rules)) is .Ok(stamp) {
+        result = number(serial_value(stamp))
+    } else if raw.starts_with("#") && matches(" #DIV/0! #N/A #NAME? #NULL! #FIELD! #NUM! #REF! #VALUE! #SPILL! #CALC! #CONNECT! #BLOCKED! #UNKNOWN! #GETTING_DATA #BUSY! ",raw) {
         result = Value { error: raw.clone() }
     } else if raw.ends_with("%") {
         result = try { number(std.num.parse_f64(raw[..raw.len()-1])? / 100.0) } catch { std.Malformed { .. } => string_value(raw) }
     } else {
-        result = try { number(std.num.parse_f64(raw)?) } catch { std.Malformed { .. } => string_value(raw) }
+        // The runtime also accepts IEEE spellings such as "inf" and
+        // "NaN". In worksheet cells those are ordinary text labels.
+        result = try {
+            let n = std.num.parse_f64(raw)?
+            if std.f64.is_finite(n) { number(n) } else { string_value(raw) }
+        } catch { std.Malformed { .. } => string_value(raw) }
     }
     result
 }
 
 priv fn evaluate(mut sheet: Sheet, id: u64, depth: u64) -> Value {
-    if sheet.cache.lookup(id) is .Some(v) { return v }
-    if depth > 128 { return Value { error: "#DEPTH!" } }
+    if !sheet.chain.suspended.is_empty() { return Value { error: "#DEPTH!" } }
+    if sheet.trial {
+        sheet.trial_reads += 1
+        if sheet.trial_reads>4000000 { return Value { error: "#SIZE!" } }
+        if sheet.solver_memo && !sheet.needs_full {
+            if sheet.solver_constants.lookup(id) is .Some(v) { return v }
+        }
+    }
+    let iterative = sheet.iteration.limit>0 && !sheet.trial
+    if iterative { sheet.iteration.reads += 1 }
+    if sheet.cache.lookup(id) is .Some(v) {
+        // Every changing cell is preloaded in the per-trial cache. A hit
+        // here transmits dependence through nested or repeated references.
+        if sheet.solver_memo { sheet.solver_stamp += 1 }
+        if iterative && v.error=="#CYCLE!" { return back_edge(mut sheet.iteration,id) }
+        return v
+    }
+    if depth > 128 && (sheet.trial || !sheet.chain.busy) {
+        if sheet.solver_memo { sheet.solver_stamp += 1 }
+        return Value { error: "#DEPTH!" }
+    }
     let raw = sheet.cells.get(id) ?? ""
     if raw.is_empty() {
+        if sheet.probe.literals!=0 { require_column(mut sheet,id) }
         if sheet.prior_spills.lookup(id) is .Some(anchor) {
+            if sheet.solver_memo { sheet.solver_stamp += 1 }
             let root = evaluate(mut sheet,anchor,depth+1)
             if root.error=="#CYCLE!" || root.error=="#DEPTH!" { return root }
             return sheet.cache.get(id) ?? Value {}
         }
         return Value {}
     }
+    // Yield at a cell boundary, never in the middle of an expression.
+    // The first unfinished caller owns the continuation stack.
+    if depth>=64 && sheet.chain.busy && !sheet.trial &&
+        (depth>128 || raw.starts_with("=") || raw.starts_with("+") || raw.starts_with("@")) {
+        sheet.chain.suspended.push(id)
+        return Value { error: "#DEPTH!" }
+    }
+    let outer = !sheet.chain.busy
+    sheet.chain.busy = true
+    let arrays = sheet.arrays.len()
+    let edges = sheet.edges.len()
+    let stamp = sheet.solver_stamp
     // A second visit before completion is a back edge in the formula graph.
+    if iterative { sheet.iteration.path.push(id) }
     sheet.cache.insert(id, Value { error: "#CYCLE!" })
     let parent = sheet.active
+    let prior_mode = sheet.implicit
+    let prior_arrays = sheet.keep_arrays
+    sheet.keep_arrays = false
     sheet.active = id
+    let target = if sheet.array_targets.is_empty() { ArrayTarget {width:0,height:1} }
+        else { sheet.array_targets.get(id) ?? ArrayTarget {width:0,height:1} }
+    sheet.implicit = target.height==0
     let result = Value {}
     if raw.starts_with("@") {
         let formula = visicalc_expression(raw)
         result = calculate(mut sheet, formula, 0, depth)
     } else if raw.starts_with("=") || raw.starts_with("+") {
         result = calculate(mut sheet, raw, 1, depth)
-    } else { result = literal(raw) }
-    if result.matrix > 0 && !sheet.tabs.is_empty() {
+    } else if !sheet.pictures.is_empty() && sheet.pictures.contains(id) {
+        let key = sheet.pictures.get(id) ?? ""
+        let text = if raw.starts_with("'") { raw[1..].clone() } else { raw.clone() }
+        result = try { picture_cell(mut sheet,PictureInfo { key },text)? } catch { Fault { code } => Value { error: code } }
+    } else {
+        result = input_literal(raw,DateInput { day_first: sheet.day_first, offset:sheet.day_offset })
+        if result.string && !sheet.literal_units.is_empty() && sheet.literal_units.lookup(id) is .Some(units) {
+            result.units=units
+        }
+    }
+    sheet.implicit = prior_mode
+    sheet.keep_arrays = prior_arrays
+    if sheet.chain.suspended.is_empty() && (target.height==0 || target.width>0) {
+        result = try { array_target_value(mut sheet,target,result,depth)? }
+            catch { Fault { code } => Value { error: code } }
+    }
+    if sheet.chain.suspended.is_empty() && result.matrix > 0 && (!sheet.tabs.is_empty() || sheet.grid.enabled) {
         result = place_spill(mut sheet,id,result)
+    } else if sheet.precision.enabled && result.matrix==0 {
+        round_cell(mut sheet,id,mut result)
     }
     sheet.active = parent
+    if iterative { let _ = sheet.iteration.path.pop() ?? id }
+    if outer { sheet.chain.busy = false }
+    if !sheet.chain.suspended.is_empty() ||
+        (!outer && depth>0 && !sheet.trial && result.error=="#DEPTH!") {
+        release_matrices(mut sheet,arrays)
+        suspend_cell(mut sheet,id,edges)
+        if outer { return finish_chain(mut sheet) }
+        return Value { error: "#DEPTH!" }
+    }
+    if sheet.arrays.len()>arrays {
+        finish_matrices(mut sheet,arrays,mut result)
+    }
+    if sheet.solver_memo && stamp==sheet.solver_stamp {
+        // Only pure scalar results reached without a trial cache read
+        // survive the next point. Spills, random functions, records and
+        // dynamic service calls must be evaluated again.
+        if !sheet.needs_full && result.matrix==0 && result.text.len()<=256 &&
+            result.record==0 && result.cube==0 && result.link.is_empty() && result.error.is_empty() &&
+            sheet.solver_constants.len()<100000 {
+            sheet.solver_constants.insert(id,result.clone())
+        } else { sheet.solver_stamp += 1 }
+    }
     sheet.cache.insert(id, result.clone())
     result
 }
@@ -158,16 +317,21 @@ priv fn display(v: Value) -> str {
     if !v.error.is_empty() { return v.error.clone() }
     if v.logical { return if v.number != 0.0 { "TRUE" } else { "FALSE" } }
     if !v.numeric { return v.text.clone() }
+    if v.number==0.0 { return "0" }
     let text = "${v.number}"
     if text.ends_with(".0") { return text[..text.len() - 2].clone() }
     text
 }
 
 pub fn Sheet.get(mut sheet: Sheet, name: str) -> str fails { Fault } {
+    prepare_grid(mut sheet)?
     display(evaluate(mut sheet, address(name)?, 0))
 }
 
 pub fn Sheet.eval(mut sheet: Sheet, expression: str) -> str {
+    if (try prepare_grid(mut sheet)) is .Err(Fault {code}) { return code }
+    let arrays = sheet.arrays.len()
+    defer { release_matrices(mut sheet,arrays) }
     if expression.starts_with("@") { return display(calculate(mut sheet,visicalc_expression(expression),0,0)) }
     display(calculate(mut sheet,expression,if expression.starts_with("=") { 1 } else { 0 },0))
 }

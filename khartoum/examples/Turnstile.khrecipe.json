@@ -1,0 +1,30 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "reconcile_tables",
+      "args": {
+        "left": {
+          "table": "Bookings",
+          "keys": [
+            "Receipt",
+            "Venue"
+          ],
+          "amount": "Gross"
+        },
+        "right": {
+          "table": "Settled",
+          "keys": [
+            "Receipt",
+            "Venue"
+          ],
+          "amount": "Paid"
+        },
+        "text": "exact",
+        "duplicates": "group",
+        "tolerance": 0,
+        "decimals": 2
+      }
+    }
+  ]
+}

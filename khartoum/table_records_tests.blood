@@ -1,0 +1,54 @@
+namespace khartoum
+
+test "a record has one exact identity across sorts, collisions and duplicate entries" {
+    let q=RecordLookup {frame:DataFrame {columns:["Desk","Ref"],cells:[
+        "sab","sc","sa","sbc","sA","sbc","sa","sbc ","sa","sBC","sá","sbc"
+    ]},key:["sa","sbc"]}
+    let hit=find_record(q)?
+    assert hit.row==2 && hit.matches==1
+    q.frame.cells=["sa","sbc","sa","sBC"]
+    assert find_record(q)?.row==1
+    q.frame.cells=["sa","sbc","sa","sBC","sa","sbc","sa","sbc"]
+    let many=find_record(q)?
+    assert many.row==0 && many.matches==3
+    q.key[0]="sZ"
+    let none=find_record(q)?
+    assert none.row==0 && none.matches==0
+}
+
+test "typed keys compare raw numbers without rounding, date serials, booleans and literal text separately" {
+    let q=RecordLookup {frame:DataFrame {columns:["ID"],cells:[
+        "n1.0","s1","d1","b1","t1","s01","","s","e#N/A","n1.00000000000001","s=1","b0"
+    ]},key:["n1"]}
+    assert find_record(q)?.row==1
+    q.key=["s1"]
+    assert find_record(q)?.row==2
+    q.key=["d1.00"]
+    assert find_record(q)?.row==3
+    q.key=["b1"]
+    assert find_record(q)?.row==4
+    q.key=["t1"]
+    assert find_record(q)?.row==5
+    q.key=["s01"]
+    assert find_record(q)?.row==6
+    q.key=["s=1"]
+    assert find_record(q)?.row==11
+    q.key=["b0"]
+    assert find_record(q)?.row==12
+}
+
+test "reject malformed, blank, repeated and over-wide record keys" {
+    let q=RecordLookup {frame:DataFrame {columns:["ID"],cells:[]},key:["n1"]}
+    assert find_record(q)?.matches==0
+    for raw in ["","s","s   ","nmissing","b2","e#REF!","z"] {
+        q.key=[raw.clone()]
+        assert (try find_record(q)) is .Err(_)
+    }
+    q.key=["n1","n2"]
+    assert (try find_record(q)) is .Err(_)
+    q.frame.columns=["id","ID"]
+    assert (try find_record(q)) is .Err(_)
+    q.frame.columns=["a","b","c","d","e"]
+    q.key=["n1","n2","n3","n4","n5"]
+    assert (try find_record(q)) is .Err(_)
+}

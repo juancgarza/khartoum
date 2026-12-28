@@ -1,0 +1,40 @@
+namespace khartoum
+
+test "Excel returns VALUE for a closed reference in criteria functions and countblank" {
+    let s=Sheet.from_tsv("1\t3\n2\t5")?
+    for ref in ["[1]Data!A1:A2","'[2]Old data'!$$A$$1:$$A$$2","'C:\\Reports\\[Book.xlsx]O''Brien'!A1:A2"] {
+        assert s.eval("=COUNTIF($ref,1)")=="#VALUE!"
+        assert s.eval("=COUNTIFS(A1:A2,1,$ref,2)")=="#VALUE!"
+        assert s.eval("=SUMIF($ref,1)")=="#VALUE!"
+        assert s.eval("=SUMIF(A1:A2,1,$ref)")=="#VALUE!"
+        assert s.eval("=SUMIFS($ref,A1:A2,1)")=="#VALUE!"
+        assert s.eval("=SUMIFS(B1:B2,$ref,2)")=="#VALUE!"
+        assert s.eval("=COUNTBLANK($ref)")=="#VALUE!"
+        assert s.eval("=IFERROR(COUNTBLANK($ref),7)")=="7"
+        assert s.eval("=ROWS($ref)")=="2"
+    }
+    assert s.eval("=COUNTIFS([1]Other!A:A,1)")=="#VALUE!"
+    assert s.eval("=SUMIF([1]Other!A1,1)")=="#VALUE!"
+    assert group_grid(mut s,"COUNTIF([1]Other!A1:A2,{1,2})")?=="#VALUE!|#VALUE!"
+    assert s.eval("=COUNTIF(A1:A2,\"[1]Data!A1:A2\")")=="0"
+    assert s.eval("=SUMIF(A1:A2,1,B1:B2)")=="3"
+    assert s.eval("=COUNTBLANK(A1:A2)")=="0"
+    assert s.eval("=COUNTBLANK(#REF!)")=="#REF!"
+    assert s.eval("=COUNTIF(#REF!,1)")=="#REF!"
+    assert s.eval("=SUMIF(Deleted!A1:A2,1)")=="#REF!"
+    assert s.eval("=SUM([1]Other!A1:A2)")=="#REF!"
+    assert s.eval("=[1]Other!A1+7")=="#REF!"
+    assert s.eval("=IFERROR([1]Other!A1,8)")=="8"
+    assert s.eval("=IFERROR([1]!Things[Qty],10)")=="10"
+    assert s.eval("=COUNTBLANK([1]Other!XFE1)")=="#REF!"
+    assert s.eval("=IF(FALSE,COUNTBLANK([1]Data!A1),9)")=="9"
+}
+
+test "normal worksheet references still resolve for the five functions" {
+    let link="'Ticket desk'!A1:A2"
+    let text="T\tTotals\nT\tTicket desk\n0\t=COUNTIF($link,5)\n1\t=COUNTIFS($link,5)\n2\t=SUMIF($link,5)\n3\t=SUMIFS($link,$link,5)\n4\t=COUNTBLANK($link)\n17179869184\t5"
+    let result=calculate_book(text,0.0)?
+    for row in ["0\t1\t1\t1\t1","1\t1\t1\t1\t1","2\t1\t1\t1\t5","3\t1\t1\t1\t5","4\t1\t1\t1\t1"] {
+        assert result.contains(row)
+    }
+}

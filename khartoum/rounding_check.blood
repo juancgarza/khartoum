@@ -1,0 +1,131 @@
+namespace khartoum
+
+// Compare two explicit accounting policies without changing the worksheet's
+// precision. Rendering and access control belong to the caller. Hidden here
+// means a visible cell whose label the number format or a rule suppresses.
+@derive(std.Json)
+priv struct RoundingRequest {
+    cells: Vec<str>,
+    places: u64 = 2,
+    hidden: str = "",
+    target: str = "",
+    basis: str = "both",
+}
+
+@derive(std.Json)
+priv struct RoundingReport {
+    numbers: u64 = 0,
+    blanks: u64 = 0,
+    changed: Vec<u64> = [],
+    hidden: Vec<u64> = [],
+    invalid: Vec<u64> = [],
+    errors: Vec<u64> = [],
+    lines: str = "",
+    once: str = "",
+    delta: str = "",
+    target: str = "",
+    target_changed: bool = false,
+    sheet_lines: str = "",
+    sheet_once: str = "",
+    drift: bool = false,
+    matches: str = "incomplete",
+    passed: bool = false,
+}
+
+// Worksheet ROUND makes the decision at 15 significant digits. Beyond
+// that point the result cannot distinguish every successive unit. Never
+// advertise a verdict there, even if big charges would later cancel.
+priv fn rounding_units(n: f64,places: f64,scale: f64) -> f64 fails { Fault } {
+    let units=std.f64.round(decimal_round("ROUND",n,places)?*scale)
+    if !std.f64.is_finite(units) || std.f64.abs(units)>=1e15 {
+        fail Fault {code:"Use smaller amounts or fewer places to stay within 15 digits."}
+    }
+    units
+}
+
+priv fn rounding_number(raw: str) -> f64 fails { Fault } {
+    let bad=Fault {code:"Expected a finite numeric amount."}
+    if !raw.starts_with("n") || raw.len()<2 { fail bad }
+    let n=std.num.parse_f64(raw[1..]) ?? {fail bad}
+    if !std.f64.is_finite(n) { fail bad }
+    n
+}
+
+priv fn rounding_report(q: RoundingRequest) -> RoundingReport fails { Fault } {
+    let size=q.cells.len()
+    if size==0 || size>100000 || q.places>6 || (!q.hidden.is_empty() && q.hidden.len()!=size) {
+        fail Fault {code:"Choose 1 to 100,000 amounts and zero to six decimal places."}
+    }
+    if q.basis!="both" && (q.target.is_empty() || (q.basis!="lines" && q.basis!="once")) {
+        fail Fault {code:"Compare both methods or provide a recorded total and select lines or once."}
+    }
+    let places=q.places.to_f64()
+    let scale=std.f64.pow(10.0,places)
+    let result=RoundingReport {}
+    let target=0.0
+    if !q.target.is_empty() {
+        let n=rounding_number(q.target)?
+        target=rounding_units(n,places,scale)?
+        result.target=data_number(target/scale)
+        result.target_changed=!same_number(n,target/scale)
+    }
+    let sum=StableSum {}
+    let lines=0.0
+    let sheet_lines=0.0
+    for i in 0..size {
+        let raw=q.cells[i].clone()
+        if raw.is_empty() { result.blanks+=1; continue }
+        if raw.starts_with("e") { result.errors.push(i+1); continue }
+        if !raw.starts_with("n") { result.invalid.push(i+1); continue }
+        let n=rounding_number(raw)?
+        let units=rounding_units(n,places,scale)?
+        result.numbers+=1
+        if !q.hidden.is_empty() && q.hidden.byte(i)==49 { result.hidden.push(i+1) }
+        if !same_number(n,units/scale) { result.changed.push(i+1) }
+        add_term(mut sum,n)
+        lines+=units
+        sheet_lines+=units/scale
+        if std.f64.abs(lines)>=1e15 {
+            fail Fault {code:"Use smaller amounts or fewer places to stay within 15 digits."}
+        }
+    }
+    // Do not publish partial amounts or a successful comparison if no
+    // numbers were supplied or an input would silently be ignored by SUM.
+    if result.numbers==0 || !result.invalid.is_empty() || !result.errors.is_empty() { return result }
+    let once=rounding_units(sum_result(sum),places,scale)?
+    let raw=rounding_units(sum.value,places,scale)?
+    let billed=rounding_units(sheet_lines,places,scale)?
+    if raw!=once || billed!=lines {
+        result.drift=true
+        result.sheet_once=data_number(raw/scale)
+        result.sheet_lines=data_number(billed/scale)
+    }
+    result.lines=data_number(lines/scale)
+    result.once=data_number(once/scale)
+    result.delta=data_number((lines-once)/scale)
+    if q.target.is_empty() {
+        result.matches=if lines==once { "equal" } else { "different" }
+        result.passed=lines==once
+    } else {
+        result.matches=if lines==target && once==target { "both" }
+            else if lines==target { "lines" }
+            else if once==target { "once" }
+            else { "neither" }
+        result.passed=result.matches=="both" || result.matches==q.basis
+    }
+    if result.drift { result.passed=false }
+    result
+}
+
+@export("check_rounding")
+pub fn check_rounding(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text=std.text.from_utf8_slice(input) ?? { return 0 }
+    let result=try {
+        let request=std.json.decode<RoundingRequest>(text) ?? {fail Fault {code:"Expected a list of amounts."}}
+        std.json.encode(rounding_report(request)?)
+    } catch {Fault {code} => "\x01$code"}
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

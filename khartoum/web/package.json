@@ -7,9 +7,10 @@
     "preview": "vite preview",
     "build:offline": "node bundle.cjs && node pack.cjs",
     "test:site": "node react/test-site.mjs",
-    "test": "node suite.cjs",
+    "test": "node cube-check.cjs && node measure-check.cjs && node stock-check.cjs && node transform-check.cjs && node column-profile-check.cjs && node issue-graph-check.cjs && node analysis-check.cjs && node table-checks-check.cjs && node table-suggestions-check.cjs && node reconcile-check.cjs && node record-changes-check.cjs && node rounding-check.cjs && node formula-patterns-check.cjs && node sheet-links-check.cjs && node flash-check.cjs && node series-check.cjs && node reference-check.cjs && node import-check.cjs && node solver-check.cjs && node solver-smooth-check.cjs && node suite.cjs",
     "bench": "node bench.cjs",
-    "samples": "node samples.cjs",
+    "samples": "node samples.cjs && node tack-room.cjs --write && node row-cards.cjs --write && node grandstand.cjs --write && node forecast.cjs --write && node gatehouse.cjs --write && node silks.cjs --write && node steeplechase.cjs --write && node box-office.cjs --write && node playbill.cjs --write && node weekend.cjs --write && node matinee.cjs --write && node projector.cjs --write && node continuity.cjs --write && node premiere.cjs --write && node turnstile.cjs --write && node penny.cjs --write && node encore.cjs --write && node encore-minimum.cjs --write && node agent-range.cjs --write && node agent-issues.cjs --write && node standby.cjs --write && node agent-clock.cjs --write && node restore-target.cjs --write && node monthly-sales.cjs --write",
+    "samples:tack": "node tack-room.cjs --write",
     "build:cloudflare": "vite build --outDir dist-cloudflare && node react/cloudflare.mjs",
     "preview:cloudflare": "npm run build:cloudflare && npx --yes wrangler@4.177.0 dev --config wrangler.workers.jsonc --ip 127.0.0.1 --local",
     "deploy:cloudflare": "npm run build:cloudflare && npx --yes wrangler@4.177.0 deploy --config wrangler.workers.jsonc",
@@ -19,10 +20,12 @@
     "test:numeric": "node numeric-check.cjs"
   },
   "dependencies": {
-    "fflate": "0.8.2",
+    "@xmldom/xmldom": "0.9.12",
+    "fflate": "0.8.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "ssf": "0.11.2"
+    "ssf": "0.11.2",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@ironcalc/wasm-xlsx": "0.9.1",

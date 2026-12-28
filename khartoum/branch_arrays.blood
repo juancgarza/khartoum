@@ -1,0 +1,90 @@
+namespace khartoum
+
+priv fn choice_index(value: Value,count: u64) -> u64 fails { Fault } {
+    let i = as_integer(value)?
+    if i<1 || i>=count.to_i64() { fail Fault {code:"#VALUE!"} }
+    i.to_u64()
+}
+
+// IFS and SWITCH stop on the first match. A scalar selector keeps the
+// unused expressions lazy. With an array selector, evaluate each argument
+// once and read only the selected result at each output coordinate.
+priv fn branch_test(key: Value,test_value: Value,keyed: bool) -> bool fails { Fault } {
+    if !keyed { return truth(test_value)? }
+    if !key.error.is_empty() { fail Fault {code:key.error.clone()} }
+    if !test_value.error.is_empty() { fail Fault {code:test_value.error.clone()} }
+    compare(key,test_value)==0
+}
+
+priv fn branch_cell(mut sheet: Sheet,op: str,inputs: Inputs,x: u64,y: u64,depth: u64) -> Value fails { Fault } {
+    let keyed = op=="SWITCH"
+    let key = Value {}
+    let i: u64 = 0
+    if keyed || op=="CHOOSE" {
+        key = broadcast(mut sheet,inputs.sources[0],x,y,depth)
+        if !key.error.is_empty() { fail Fault {code:key.error.clone()} }
+        if op=="CHOOSE" {
+            let slot = choice_index(key,inputs.sources.len())?
+            return broadcast(mut sheet,inputs.sources[slot],x,y,depth)
+        }
+        i = 1
+    }
+    while i+1<inputs.sources.len() {
+        let test_value = broadcast(mut sheet,inputs.sources[i],x,y,depth)
+        if branch_test(key,test_value,keyed)? { return broadcast(mut sheet,inputs.sources[i+1],x,y,depth) }
+        i += 2
+    }
+    if i<inputs.sources.len() { return broadcast(mut sheet,inputs.sources[i],x,y,depth) }
+    fail Fault {code:"#N/A"}
+}
+
+priv fn branch_grid(mut sheet: Sheet,op: str,args: Vec<str>,mut inputs: Inputs,start: u64,depth: u64) -> Value fails { Fault } {
+    for i in start..args.len() {
+        let src = try { value_operand(mut sheet,args[i],depth)? }
+            catch { Fault {code} => Operand {value:Value {error:code}} }
+        add_input(mut inputs,src)
+    }
+    let n = element_count(sheet,inputs)?
+    let data: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = try { branch_cell(mut sheet,op,inputs,i%inputs.width,i/inputs.width,depth)? }
+            catch { Fault {code} => Value {error:code} }
+        data.push(move v)
+    }
+    matrix_rows(mut sheet,inputs.width,inputs.height,data)?
+}
+
+priv fn branch_result(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let keyed = op=="SWITCH"
+    let key = Value {}
+    let i: u64 = 0
+    if keyed || op=="CHOOSE" {
+        count_args(args,if keyed { 3 } else { 2 },255)?
+        key = scalar(mut sheet,args[0],depth)?
+        if key.matrix>0 {
+            let inputs = Inputs {}
+            add_input(mut inputs,as_operand(sheet,key))
+            return branch_grid(mut sheet,op,args,mut inputs,1,depth)?
+        }
+        if !key.error.is_empty() { fail Fault {code:key.error.clone()} }
+        if op=="CHOOSE" { return scalar(mut sheet,args[choice_index(key,args.len())?],depth)? }
+        i = 1
+    } else {
+        count_args(args,2,254)?
+        if args.len()%2!=0 { fail Fault {code:"#VALUE!"} }
+    }
+    while i+1<args.len() {
+        let test_value = scalar(mut sheet,args[i],depth)?
+        if test_value.matrix>0 {
+            // Earlier scalar tests already failed for every position.
+            let inputs = Inputs {}
+            if keyed { add_input(mut inputs,as_operand(sheet,key)) }
+            add_input(mut inputs,as_operand(sheet,test_value))
+            return branch_grid(mut sheet,op,args,mut inputs,i+1,depth)?
+        }
+        if branch_test(key,test_value,keyed)? { return scalar(mut sheet,args[i+1],depth)? }
+        i += 2
+    }
+    if i<args.len() { return scalar(mut sheet,args[i],depth)? }
+    fail Fault {code:"#N/A"}
+}

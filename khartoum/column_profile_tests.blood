@@ -1,0 +1,53 @@
+namespace khartoum
+
+test "column profile tracks the first problem and computes sample statistics by type" {
+    let data = DataFrame { columns: ["Seats","Date"],cells: [
+        "n2","d59",
+        "n4","d60",
+        "n6","d61",
+        "s","d59.0",
+        "e#DIV/0!","s=This is literal",
+        "","e#N/A"
+    ] }
+    let results = column_profiles(ProfileInput {frame:move data})?
+    let seats = results[0].clone()
+    assert seats.empty==2 && seats.empty_text==1 && seats.errors==1
+    assert seats.first_empty==4 && seats.first_error==5 && seats.first_repeat==0
+    assert seats.valid==3 && seats.distinct==3 && seats.unique==3
+    assert seats.minimum=="n2" && seats.maximum=="n6" && seats.total=="n12"
+    assert seats.average=="n4" && seats.deviation=="n2"
+    let days = results[1].clone()
+    assert days.valid==5 && days.dates==4 && days.texts==1
+    assert days.first_repeat==4 && days.distinct==4 && days.unique==3
+    assert days.minimum=="d59" && days.maximum=="d61" && days.total==""
+    assert days.common[0].row==1 && days.common[0].count==2
+    assert !std.json.encode(results).contains("This is literal")
+}
+
+test "profiles keep value types, merge numeric spellings and fold text only on request" {
+    let frame = DataFrame { columns: ["Mixed"],cells: [
+        "n-0.0","n0","b0","s0","d0","t0","sÉ","sé","sÉ","s👋"
+    ] }
+    let exact = column_profiles(ProfileInput {frame:frame.clone()})?
+    assert exact[0].valid==10 && exact[0].distinct==8 && exact[0].unique==6
+    assert exact[0].numbers==2 && exact[0].times==1 && exact[0].booleans==1
+    assert exact[0].texts==5 && exact[0].shortest==1 && exact[0].longest==2
+    assert exact[0].common[0].row==1 && exact[0].common[1].row==7
+    let fold = column_profiles(ProfileInput {frame:move frame,ignore_case:true})?
+    assert fold[0].distinct==7 && fold[0].unique==5
+    assert fold[0].common[0].row==7 && fold[0].common[0].count==3
+    assert fold[0].common[1].row==1 && fold[0].common[1].count==2
+}
+
+test "profiles handle empty columns and reject malformed snapshots" {
+    let empty = column_profiles(ProfileInput {frame:DataFrame {columns:["Name"]}})?
+    assert empty[0].valid==0 && empty[0].common.is_empty() && empty[0].average==""
+    let cells: Vec<str> = []
+    for i in 1..21 { cells.push("n$i") }
+    let many = column_profiles(ProfileInput {frame:DataFrame {columns:["N"],cells:move cells}})?
+    assert many[0].distinct==20 && many[0].common.len()==8 && many[0].common[7].row==8
+    let bad = ProfileInput {frame:DataFrame {columns:["N"],cells:["nNaN"]}}
+    assert (try column_profiles(bad)) is .Err(_)
+    let ragged = ProfileInput {frame:DataFrame {columns:["A","B"],cells:["s1"]}}
+    assert (try column_profiles(ragged)) is .Err(_)
+}

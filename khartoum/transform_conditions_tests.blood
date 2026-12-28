@@ -1,0 +1,25 @@
+namespace khartoum
+
+test "ordered conditional columns honor exact text, typed nulls and row-dependent outcomes" {
+    let data = DataFrame {columns:["Name","Visits"],cells:["sJazz","n2","sjazz","n1","sRock","n3","sOpera","n1","sNew",""]}
+    let rule = DataStep {op:"cases",fields:["Name","Visits"],labels:["Band"],
+        args:["Name","eq","sJazz","sFirst","Visits","ge","n2","cVisits","Name","begins","sO","cName","Visits","empty","","","sOther"]}
+    assert frame_text([data.clone()],[rule.clone()])?=="Name|Visits|Band\nsJazz|n2|sFirst\nsjazz|n1|sOther\nsRock|n3|n3\nsOpera|n1|sOpera\nsNew||"
+    rule.ignore_case = true
+    assert frame_text([data.clone()],[rule.clone()])?.contains("sjazz|n1|sFirst")
+    rule.args[7] = "cMissing"
+    assert !(try frame_text([data.clone()],[rule.clone()])).is_ok()
+    rule.args = ["Name","eq","sJazz","invalid",""]
+    assert !(try frame_text([data.clone()],[rule.clone()])).is_ok()
+}
+
+test "extract pieces from the beginning or end without treating a missing part as empty text" {
+    let data = DataFrame {columns:["Parts"],cells:["sA,\"B,C\",D","s=1+2","sZ,","","e#N/A"]}
+    let op = DataStep {op:"extract",fields:["Parts"],labels:["Selected"],args:[",","csv"],mode:"last",count:0}
+    assert frame_text([data.clone()],[op.clone()])?=="Parts|Selected\nsA,\"B,C\",D|sD\ns=1+2|s=1+2\nsZ,|s\n|\ne#N/A|e#N/A"
+    op.mode = "first"
+    op.count = 1
+    assert frame_text([data.clone()],[op.clone()])?=="Parts|Selected\nsA,\"B,C\",D|sB,C\ns=1+2|\nsZ,|s\n|\ne#N/A|e#N/A"
+    op.count = -1
+    assert !(try frame_text([data],[op])).is_ok()
+}

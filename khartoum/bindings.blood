@@ -6,8 +6,10 @@ priv struct Binding {
     name: str,
     owner: u64,
     parent: u64,
+    tab: u64 = MAX_TABS,
     source: Operand = Operand {},
     params: Vec<str> = [],
+    required: u64 = 0,
     body: str = "",
 }
 
@@ -23,13 +25,13 @@ priv fn bound_name(sheet: Sheet, name: str) -> u64 {
 }
 
 priv fn local_name(text: str) -> str fails { Fault } {
-    let name = uppercase(text)
+    let name = case_key(text)
     if name.is_empty() || name.len() > 255 || name == "TRUE" || name == "FALSE" || (try address(name)).is_ok() {
         fail Fault { code: "#NAME?" }
     }
     for i in 0..name.len() {
         let c = name.byte(i)
-        if !letter(c) && c != 95 && !(i > 0 && (digit(c) || c == 46)) { fail Fault { code: "#NAME?" } }
+        if !letter(c) && c<128 && c!=95 && !(i>0 && (digit(c) || c==46)) { fail Fault { code: "#NAME?" } }
     }
     name
 }
@@ -47,12 +49,19 @@ priv fn bind_operand(mut sheet: Sheet, name: str, src: Operand) {
 priv fn bind_lambda(mut sheet: Sheet, name: str, args: Vec<str>) -> u64 fails { Fault } {
     count_args(args,1,254)?
     let params: Vec<str> = []
+    let required: u64 = 0
     for i in 0..args.len()-1 {
-        let param = local_name(args[i])?
+        let input = args[i].clone()
+        let optional = input.starts_with("[") && input.ends_with("]")
+        if !optional {
+            if required!=i { fail Fault {code:"#VALUE!"} }
+            required += 1
+        }
+        let param = if optional { local_name(input[1..input.len()-1])? } else { local_name(input)? }
         if params.contains(param) { fail Fault { code: "#VALUE!" } }
         params.push(param)
     }
-    sheet.bindings.push(Binding { name: name.clone(), owner: sheet.active, parent: sheet.scope, params, body: args[args.len()-1].clone() })
+    sheet.bindings.push(Binding { name: name.clone(), owner: sheet.active, parent: sheet.scope, params, required, body: args[args.len()-1].clone() })
     sheet.scope = sheet.bindings.len()
     sheet.scope
 }
@@ -75,10 +84,10 @@ priv fn let_formula(mut sheet: Sheet, args: Vec<str>, depth: u64) -> Value fails
     while i + 1 < args.len() {
         let name = local_name(args[i])?
         let input = args[i+1].clone()
-        if uppercase(input).starts_with("LAMBDA(") {
+        if case_key(input).starts_with("LAMBDA(") {
             let _ = lambda_body(mut sheet,name,input)?
         } else {
-            let src = operand(mut sheet,input,depth)?
+            let src = retained_operand(mut sheet,input,depth)?
             bind_operand(mut sheet,name,src)
         }
         i += 2
@@ -86,22 +95,34 @@ priv fn let_formula(mut sheet: Sheet, args: Vec<str>, depth: u64) -> Value fails
     scalar(mut sheet,args[i],depth)?
 }
 
+priv fn lambda_accepts(def: Binding,arity: u64) -> bool {
+    !def.body.is_empty() && arity>=def.required && arity<=def.params.len()
+}
+
 priv fn apply_lambda(mut sheet: Sheet, slot: u64, params: Vec<Operand>, depth: u64) -> Value fails { Fault } {
     if depth > 128 { fail Fault { code: "#DEPTH!" } }
     if slot == 0 || sheet.bindings[slot-1].body.is_empty() { fail Fault { code: "#NAME?" } }
     let def = sheet.bindings[slot-1].clone()
-    if params.len() != def.params.len() { fail Fault { code: "#VALUE!" } }
+    if !lambda_accepts(def,params.len()) { fail Fault { code: "#VALUE!" } }
     let start = sheet.bindings.len()
     let old = sheet.scope
     defer { unbind(mut sheet,start,old) }
+    let context = sheet.name_context
+    defer { sheet.name_context = context }
+    if def.tab<MAX_TABS { sheet.name_context = NameContext { owner: sheet.active, tab: def.tab } }
     sheet.scope = slot
-    for i in 0..params.len() { bind_operand(mut sheet, def.params[i], params[i]) }
+    // Explicit empty slots and absent optional arguments have the same
+    // missing marker. A supplied zero or a reference to an empty cell does not.
+    for i in 0..def.params.len() {
+        if i<params.len() { bind_operand(mut sheet,def.params[i],params[i]) }
+        else { bind_operand(mut sheet,def.params[i],Operand { omitted:true }) }
+    }
     scalar(mut sheet,def.body,depth+1)?
 }
 
 priv fn invoke_local(mut sheet: Sheet, slot: u64, args: Vec<str>, depth: u64) -> Value fails { Fault } {
     let params: Vec<Operand> = []
-    for arg in args { params.push(if arg.is_empty() { Operand { omitted: true } } else { operand(mut sheet,arg,depth)? }) }
+    for arg in args { params.push(if arg.is_empty() { Operand { omitted: true } } else { retained_operand(mut sheet,arg,depth)? }) }
     apply_lambda(mut sheet,slot,params,depth)?
 }
 
@@ -120,11 +141,15 @@ priv fn reduce_formula(mut sheet: Sheet, args: Vec<str>, depth: u64) -> Value fa
     defer { unbind(mut sheet,start,old) }
     let acc = scalar(mut sheet,args[0],depth)?
     let src = operand(mut sheet,args[1],depth)?
-    let slot = bound_name(sheet,uppercase(args[2]))
-    if slot == 0 { slot = lambda_body(mut sheet,"",args[2])? }
-    for i in 0..src.area.size() {
-        let v = fetch(mut sheet,src,i,depth)?
-        let params: Vec<Operand> = [Operand { value: acc.clone() }, Operand { value: v }]
+    let slot = lambda_argument(mut sheet,args[2],2)?
+    let begin: u64 = 0
+    if args[0].is_empty() {
+        acc = item(mut sheet,src,0,depth)
+        begin = 1
+    }
+    for i in begin..src.area.size() {
+        let v = item(mut sheet,src,i,depth)
+        let params: Vec<Operand> = [as_operand(sheet,acc), Operand { value: v }]
         acc = apply_lambda(mut sheet,slot,params,depth)?
     }
     acc

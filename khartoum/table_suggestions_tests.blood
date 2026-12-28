@@ -1,0 +1,48 @@
+namespace khartoum
+
+test "rule suggestions count evidence for arithmetic and formulas independently" {
+    let q=TableSample {frame:DataFrame {columns:["Tickets","Price","Gross"],cells:[
+        "n2","n5","", "n1","n9","n9", "n12","n7","n84", "n8","n5","n40", "n7","n12","n84"
+    ]},formulas:"001001001001000"}
+    let hints=table_suggestions(q)?
+    assert hints.len()==2
+    assert hints[0].rule=="formula" && hints[0].matched==4 && hints[0].first==5
+    assert hints[1].rule=="product" && hints[1].matched==4 && hints[1].first==1
+    assert hints[1].field==3 && hints[1].left==1 && hints[1].right==2
+    q.frame.cells[2]="n10"
+    q.frame.cells[14]="n84.00000000001"
+    let all=table_suggestions(q)?
+    assert all[1].matched==5 && all[1].first==0
+    q.frame.cells[11]="s40"
+    q.frame.cells[14]="e#VALUE!"
+    assert table_suggestions(q)?.len()==1
+}
+
+test "rule suggestions reject ties, constant operands and small samples" {
+    let q=TableSample {frame:DataFrame {columns:["A","B","Copy","Total"],cells:[
+        "n2","n5","n5","n10", "n1","n9","n9","n9", "n12","n7","n7","n84", "n8","n5","n5","n40"
+    ]},formulas:"0000000000000000"}
+    assert table_suggestions(q)?.is_empty()
+    q.frame=DataFrame {columns:["A","B","Total"],cells:[
+        "n2","n5","n10", "n1","n5","n5", "n12","n5","n60", "n8","n5","n40"
+    ]}
+    q.formulas="000000000000"
+    assert table_suggestions(q)?.is_empty()
+    q.frame.cells=["n2","n5","n10", "n1","n9","n9", "n12","n7","n84"]
+    q.formulas="001001001"
+    assert table_suggestions(q)?.is_empty()
+    q.formulas="001"
+    assert (try table_suggestions(q)) is .Err(_)
+}
+
+test "rule suggestions retain the order of subtraction and ignore textual numbers" {
+    let q=TableSample {frame:DataFrame {columns:["Fee","Gross","Net"],cells:[
+        "n2","n5","n3", "n1","n9","n8", "n12","n7","n-5", "n8","n5","n-3"
+    ]},formulas:"000000000000"}
+    let hints=table_suggestions(q)?
+    assert hints.len()==1 && hints[0].rule=="difference" && hints[0].left==2 && hints[0].right==1
+    q.frame.cells[1]="s5"
+    assert table_suggestions(q)?.is_empty()
+    q.frame.cells=["n2","n5","n7", "n1","n9","n10", "n12","n7","n19", "n8","n5","n13"]
+    assert table_suggestions(q)?[0].rule=="sum"
+}

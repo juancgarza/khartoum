@@ -1,0 +1,178 @@
+namespace khartoum
+
+// Text dates use the workbook's interpretation of ambiguous day/month pairs.
+// Keep arithmetic on serials. No host locale, time zone or JavaScript parser.
+@derive(Copy)
+priv struct DateInput { day_first: bool = false, now: f64 = -1.0, offset: i64 = 0, amount: AmountFormat = .Dollar }
+
+priv fn date_input(sheet: Sheet) -> DateInput {
+    DateInput { day_first: sheet.day_first, now: sheet.now, offset:sheet.day_offset, amount:amount_format(sheet.formula_locale) }
+}
+
+priv const MONTH_NAMES: str = "January February March April May June July August September October November December"
+
+priv fn month_number(text: str) -> i64 fails { Fault } {
+    let names = MONTH_NAMES.split(" ")
+    for i in 0..names.len() {
+        let name = uppercase(names[i])
+        if text==name || text==name[..3] || (i==8 && text=="SEPT") { return i.to_i64()+1 }
+    }
+    fail Fault { code: "#VALUE!" }
+}
+
+priv fn input_year(text: str) -> i64 fails { Fault } {
+    let y = parse_part(text)?
+    if text.len()==4 && y>=1900 { return y }
+    if text.len()<=2 { return if y<30 { y+2000 } else { y+1900 } }
+    fail Fault { code: "#VALUE!" }
+}
+
+priv fn date_part(text: str, rules: DateInput) -> i64 fails { Fault } {
+    let invalid = Fault { code: "#VALUE!" }
+    if text.is_empty() || text.len()>80 { fail invalid }
+    // A change between letters and digits is also a boundary, as in 1Feb2024.
+    let parts: Vec<str> = []
+    let pos: u64 = 0
+    let named_month: u64 = 3
+    while pos<text.len() {
+        let start = pos
+        let name = letter(text.byte(pos))
+        if name {
+            if named_month!=3 { fail invalid }
+            named_month = parts.len()
+            while pos<text.len() && letter(text.byte(pos)) { pos += 1 }
+        } else {
+            while pos<text.len() && digit(text.byte(pos)) { pos += 1 }
+        }
+        if start==pos || parts.len()>=3 || (!name && pos-start>4) { fail invalid }
+        parts.push(uppercase(text[start..pos]))
+        skip(text,mut pos)
+        if pos==text.len() { break }
+        if text.byte(pos)==45 || text.byte(pos)==47 || text.byte(pos)==44 || text.byte(pos)==46 { pos += 1 }
+        skip(text,mut pos)
+        if pos==text.len() { fail invalid }
+    }
+    if parts.len()<2 || (named_month==3 && (text.contains(",") || (!rules.day_first && text.contains(".")))) { fail invalid }
+    let year: i64 = 0
+    let month: i64 = 0
+    let day: i64 = 1
+    if named_month<3 {
+        month = month_number(parts[named_month])?
+        if parts.len()==2 {
+            let part = parts[1-named_month].clone()
+            let n=parse_part(part)?
+            // January0 is a common way to construct a date from a
+            // month heading. Zero is not a day. Read it as year 00.
+            if part.len()==4 || n==0 || n>31 { year = input_year(part)? }
+            else { day = n }
+        } else if named_month==1 && parts[0].len()==4 {
+            year = input_year(parts[0])?
+            day = parse_part(parts[2])?
+        } else if named_month<2 {
+            year = input_year(parts[2])?
+            day = parse_part(parts[1-named_month])?
+        } else { fail invalid }
+    } else if parts[0].len()==4 {
+        // In month-first workbooks a year-first slash date needs a day.
+        // Keep ISO-style year-month headings distinct from those entries.
+        if parts.len()==2 && !rules.day_first && text.contains("/") { fail invalid }
+        year = input_year(parts[0])?
+        month = parse_part(parts[1])?
+        if parts.len()==3 { day = parse_part(parts[2])? }
+    } else if parts.len()==2 && (parts[1].len()==4 || parse_part(parts[1])?==0 || parse_part(parts[1])?>31) {
+        // Two-part month/year entries such as 12/99 use day one.
+        // Reject a month outside 1..12 in the common check below.
+        year = input_year(parts[1])?
+        month = parse_part(parts[0])?
+    } else {
+        let a = parse_part(parts[0])?
+        let b = parse_part(parts[1])?
+        // Use the workbook's ordering even when guessing the opposite
+        // order would turn an invalid month into a valid day.
+        if rules.day_first { day = a
+            month = b }
+        else { day = b
+            month = a }
+        if parts.len()==3 { year = input_year(parts[2])? }
+    }
+    if year==0 {
+        if rules.now<1.0 || rules.now>=2958466.0 { fail invalid }
+        year = calendar(std.f64.floor(rules.now).to_i64())?.year
+    }
+    if month<1 || month>12 || day<1 || day>month_length(year,month) { fail invalid }
+    let n = date_serial(year,month,day)?-rules.offset
+    if n<0 { fail invalid }
+    n
+}
+
+priv fn time_part(text: str) -> f64 fails { Fault } {
+    let invalid = Fault { code: "#VALUE!" }
+    let input = uppercase(text.trim())
+    let am = input.ends_with("AM")
+    let pm = input.ends_with("PM")
+    if am || pm {
+        if input.len()<4 || input.byte(input.len()-3)!=32 { fail invalid }
+        input = input[..input.len()-2].trim()
+    }
+    let parts = input.split(":")
+    if parts.len()<2 || parts.len()>3 { fail invalid }
+    let h = parse_part(parts[0])?
+    let m = parse_part(parts[1])?
+    let seconds = 0.0
+    if parts.len()==3 {
+        let part = parts[2].clone()
+        if part.is_empty() || !digit(part.byte(0)) || !digit(part.byte(part.len()-1)) { fail invalid }
+        for i in 0..part.len() {
+            if !digit(part.byte(i)) && part.byte(i)!=46 { fail invalid }
+        }
+        seconds = std.num.parse_f64(part) ?? { fail invalid }
+    }
+    if am || pm {
+        if h==0 || h>12 { fail invalid }
+        h = h%12
+        if pm { h += 12 }
+    }
+    if m>=60 || seconds>60.0 { fail invalid }
+    ((h*3600+m*60).to_f64()+seconds)/86400.0
+}
+
+@derive(Copy)
+priv struct ParsedDate { day: i64 = -1, time: f64 = 0.0, timed: bool = false }
+
+priv fn date_time(text: str, rules: DateInput) -> ParsedDate fails { Fault } {
+    let invalid = Fault { code: "#VALUE!" }
+    if text.len()>100 { fail invalid }
+    let input = text.trim().replace(" :",":").replace(": ",":")
+    if !input.contains(":") && (uppercase(input).ends_with(" AM") || uppercase(input).ends_with(" PM")) {
+        let end = input.len()-3
+        let clock = input[..end].clone()
+        clock.push(":00")
+        clock.push(input[end..])
+        input = move clock
+    }
+    if (try input.find(":")) is .Ok(colon) {
+        let i = colon
+        while i>0 && digit(input.byte(i-1)) { i -= 1 }
+        let fraction = time_part(input[i..])?
+        if i==0 { return ParsedDate { time: fraction, timed: true } }
+        if input.byte(i-1)!=32 && upper(input.byte(i-1))!=84 { fail invalid }
+        return ParsedDate { day: date_part(input[..i-1].trim(),rules)?, time: fraction, timed: true }
+    }
+    ParsedDate { day: date_part(input,rules)? }
+}
+
+priv fn serial_value(v: ParsedDate) -> f64 {
+    if v.day<0 { v.time } else { v.day.to_f64()+v.time }
+}
+
+// Only numeric consumers coerce strings. A reference to text is still text
+// for ISTEXT, concatenation, comparisons and range reductions such as SUM.
+priv fn text_number(value: str, rules: DateInput) -> f64 fails { Fault } {
+    let text = value.trim()
+    if text.is_empty() { fail Fault { code: "#VALUE!" } }
+    if (try regional_number(text,rules.amount)) is .Ok(n) { return n }
+    // A padded numeric literal is valid, but Excel's implicit date
+    // coercion rejects extra whitespace around a date literal.
+    if text.len()!=value.len() && (text.contains("-") || text.contains("/")) { fail Fault { code:"#VALUE!" } }
+    serial_value(date_time(text,rules)?)
+}

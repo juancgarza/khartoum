@@ -1,0 +1,132 @@
+namespace khartoum
+
+priv fn data_cost(mut bytes: u64,raw: str) fails { Fault } {
+    bytes += raw.len()
+    if bytes>16777216 || raw.len()>131069 || (raw.len()>32768 && chars_count(raw)>32768) {
+        fail Fault { code: "Reduce the result to 16 MiB and 32,767 characters per cell." }
+    }
+}
+
+priv fn data_cast(raw: str,mode: str,rules: DateInput) -> str {
+    if raw.is_empty() || raw.starts_with("e") { return raw.clone() }
+    if mode=="any" { return raw.clone() }
+    if mode=="text" { return "s${data_text(raw)}" }
+    // Empty CSV text survives in text fields but imports as a missing
+    // number. A literal zero stays numeric and malformed text still fails.
+    if raw=="s" && matches(" number integer currency ",mode) { return "" }
+    let v = data_value(raw)
+    if mode=="logical" {
+        if v.numeric || v.logical { return if v.number==0.0 { "b0" } else { "b1" } }
+        let text = case_key(v.text.trim())
+        if text=="TRUE" || text=="1" { return "b1" }
+        if text=="FALSE" || text=="0" { return "b0" }
+        return "e#VALUE!"
+    }
+    let n = try { number_in(v,rules)? } catch { Fault { .. } => { return "e#VALUE!" } }
+    if mode=="time" {
+        if !std.f64.is_finite(n) || n<0.0 { return "e#NUM!" }
+        let tag = data_number(n-std.f64.floor(n))
+        return "t${tag[1..]}"
+    }
+    if mode=="date" || mode=="datetime" {
+        if !std.f64.is_finite(n) || n<0.0 || n>=2958466.0 { return "e#NUM!" }
+        if mode=="datetime" {
+            let tag = data_number(n)
+            return "d${tag[1..]}"
+        }
+        return "d${n.to_i64()}"
+    }
+    if mode=="currency" {
+        // M Currency.From rounds fractional cents to four places with
+        // ties to even. At large magnitudes keep worksheet precision.
+        let amount = std.f64.abs(n)
+        if !std.f64.is_finite(amount) || amount>=922337203685477.625 { return "e#NUM!" }
+        if amount>=1e11 { return data_number(n) }
+        let scaled = amount*10000.0
+        let base = std.f64.floor(scaled)
+        let tie = base+0.5
+        let half = std.f64.abs(scaled-tie)<=scaled*2.3e-16
+        if (half && base.to_i64()%2==1) || (!half && scaled>tie) { base+=1.0 }
+        return data_number(if n<0.0 { -base/10000.0 } else { base/10000.0 })
+    }
+    if mode=="integer" {
+        // Power Query integer conversion rounds midpoint ties to even.
+        let base = std.f64.floor(n)
+        let delta = n-base
+        if std.f64.abs(n)>9007199254740991.0 { return "e#NUM!" }
+        return data_number(if delta<0.5 || (delta==0.5 && base.to_i64()%2==0) { base } else { base+1.0 })
+    }
+    data_number(n)
+}
+
+priv fn data_text_step(raw: str,step: DataStep) -> str fails { Fault } {
+    if raw.is_empty() || raw.starts_with("e") { return raw.clone() }
+    let text = data_text(raw)
+    let mode = step.mode.clone()
+    if mode=="trim" { return "s${text.trim()}" }
+    if mode=="clean" { return "s${transform_text("CLEAN",text)}" }
+    if mode=="length" { return "n${chars_count(text)}" }
+    if matches(" upper lower proper ",mode) { return "s${change_case(text,uppercase(mode))}" }
+    if step.args.is_empty() { fail Fault { code: "Enter a text value." } }
+    let extra = step.args[0].clone()
+    if mode=="prefix" { return "s$extra$text" }
+    if mode=="suffix" { return "s$text$extra" }
+    if (mode=="before" || mode=="after") && !extra.is_empty() {
+        let index = text.find(extra) ?? { return "e#VALUE!" }
+        return if mode=="before" { "s${text[..index]}" } else { "s${text[index+extra.len()..]}" }
+    }
+    fail Fault { code: "Choose a text operation and enter a delimiter if applicable." }
+}
+
+priv fn data_clean_item(raw: str,step: DataStep,rules: DateInput) -> str fails { Fault } {
+    if step.op=="type" { return data_cast(raw,step.mode,rules) }
+    if step.op=="text" { return data_text_step(raw,step)? }
+    if step.op=="errors" {
+        return if raw.starts_with("e") { step.args[0].clone() } else { raw.clone() }
+    }
+    if step.mode=="part" {
+        if !raw.starts_with("s") { return raw.clone() }
+        let old = data_text(step.args[0])
+        let next = data_text(step.args[1])
+        if old.is_empty() { fail Fault { code: "Enter the text to replace." } }
+        let text = raw[1..].clone()
+        if next.len()>old.len() {
+            let bytes = text.len()
+            let offset: u64 = 0
+            while offset<text.len() {
+                let pos = text[offset..].find(old) ?? { break }
+                offset += pos+old.len()
+                bytes += next.len()-old.len()
+                if bytes>131068 { fail Fault { code: "The replacement is too long." } }
+            }
+        }
+        return "s${text.replace(old,next)}"
+    }
+    if data_order(raw,step.args[0],step.ignore_case)==0 { return step.args[1].clone() }
+    raw.clone()
+}
+
+priv fn data_clean(frame: DataFrame,fields: Vec<u64>,step: DataStep,rules: DateInput) -> DataFrame fails { Fault } {
+    data_args(step,1,if step.op=="replace" { 2 } else if step.op=="errors" { 1 } else { 0 },0)?
+    if step.op=="type" && !matches(" text number integer logical date datetime time currency any ",step.mode) { fail Fault { code: "Choose a data type." } }
+    let result = frame.clone()
+    let n = frame_rows(frame)
+    let w = frame.columns.len()
+    let size: u64 = 0
+    for j in fields {
+        let prior = ""
+        for pos in 0..n {
+            let i = (if step.mode=="up" && step.op=="fill" { n-pos-1 } else { pos })*w+j
+            if step.op=="fill" {
+                if !frame.cells[i].is_empty() { prior = frame.cells[i].clone() }
+                data_cost(mut size,prior)?
+                result.cells[i] = prior.clone()
+            } else {
+                let v = data_clean_item(frame.cells[i],step,rules)?
+                data_cost(mut size,v)?
+                result.cells[i] = move v
+            }
+        }
+    }
+    result
+}

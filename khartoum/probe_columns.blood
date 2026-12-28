@@ -1,0 +1,53 @@
+namespace khartoum
+
+// During a scalar read on a literal-only workbook the host may send a
+// column's last occupied cell and size instead of all its data. Bounds and
+// scan decisions still describe the entire worksheet. A read from such a
+// column invalidates *all* tentative answers. Return only the requested
+// column keys so the caller can start again with the same clock and seed.
+priv struct ProbeColumns {
+    absent: Set<u64>, requested: Vec<u64> = [], literals: u64 = 0,
+}
+
+priv fn probe_column(id: u64) -> u64 { id/TAB_SIZE*16384 + id%16384 }
+
+priv fn defer_column(mut s: Sheet,field: str,raw: str) fails { Fault } {
+    let bad=Fault {code:"Invalid deferred column"}
+    let id=std.num.parse_u64(field[2..]) ?? { fail bad }
+    let count=std.num.parse_u64(raw) ?? { fail bad }
+    if id/TAB_SIZE>=s.tabs.len() || count==0 || count>id%TAB_SIZE/16384+1 ||
+        s.probe.absent.len()>=16384 || s.probe.absent.contains(probe_column(id)) { fail bad }
+    mark_row(mut s,id)
+    s.probe.literals+=count
+    let _=s.probe.absent.insert(probe_column(id))
+}
+
+priv fn require_column(mut s: Sheet,id: u64) {
+    if s.probe.absent.is_empty() { return }
+    let column=probe_column(id)
+    if s.probe.absent.remove(column) { s.probe.requested.push(column) }
+}
+
+priv fn column_request(s: Sheet) -> str {
+    let out="\x02"
+    for key in s.probe.requested { out.push("$key\n") }
+    out
+}
+
+test "probe reads discover dynamic addresses even if a tentative blank would hide the dependency" {
+    let input="T\tA\nT\tB\n0\tB!D3\nZP17179901955\t2\nUS1\tIFERROR(INDIRECT(A1),0)"
+    assert calculate_book(input,0.0)?=="\x0216387\n"
+    assert calculate_book("T\tA\nZP2\t1\nUS0\t1+1",0.0)?.contains("\t1\t1\t1\t2\n")
+    assert (try calculate_book("T\tA\nZP2\t1\n0\t=1",0.0)) is .Err(_)
+    assert (try calculate_book("T\tA\nZP2\t1\n0\t=1\nUS0\t1",0.0)) is .Err(_)
+    assert (try calculate_book("T\tA\nZP2\t2\nUS0\t1",0.0)) is .Err(_)
+    assert (try calculate_book("T\tA\nZP2\t1\nZP16386\t2\nUS0\t1",0.0)) is .Err(_)
+}
+
+test "sparse reductions and database criteria cannot skip deferred columns" {
+    let prefix="T\tA\nZP17179852801\t2\nZP17179852803\t1\n"
+    assert calculate_book("${prefix}US0\tSUM(A:B)",0.0)?=="\x021\n"
+    assert calculate_book("${prefix}US0\tSUMPRODUCT(B:B,D:D)",0.0)?=="\x021\n3\n"
+    let db="T\tA\n0\tItem\n1\tPrice\n16384\tA\n16385\t2\n3\tCheck\nZP16387\t1\n"
+    assert calculate_book("${db}US4\tDSUM(A1:B2,2,D1:D2)",0.0)?=="\x023\n"
+}

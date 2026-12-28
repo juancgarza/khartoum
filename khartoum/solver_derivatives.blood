@@ -1,0 +1,211 @@
+namespace khartoum
+
+// Work in scaled changing cells. Direct worksheet bounds are kept as
+// hard limits, including while taking numerical derivatives. Remaining
+// user conditions use residuals <= 0 or == 0. A target objective becomes
+// an additional equality with a zero optimization cost.
+priv struct SmoothDomain {
+    lower: Vec<f64> = [],
+    upper: Vec<f64> = [],
+    scale: Vec<f64> = [],
+    indices: Vec<u64> = [],
+    signs: Vec<f64> = [],
+    equal: Vec<bool> = [],
+    weights: Vec<f64> = [],
+    cost: f64 = 1.0,
+    slope_floor: f64 = 0.0,
+}
+
+priv fn smooth_domain(sheet: Sheet,req: SolverRequest,start: Vec<f64>) -> SmoothDomain fails { Fault } {
+    let n = start.len()
+    if n>64 || req.rules.len()>512 { fail Fault { code: "Use at most 64 changing cells and 512 comparisons for smooth problems." } }
+    let dom = SmoothDomain {}
+    for j in 0..n {
+        if req.domains[j]!=0 { fail Fault { code: "The nonlinear method needs continuous variables. Remove or relax integer and binary constraints." } }
+        dom.lower.push(if req.nonnegative { 0.0 } else { -1e60 })
+        dom.upper.push(1e60)
+    }
+    for i in 0..req.rules.len() {
+        let rule = req.rules[i]
+        let column = n
+        let fixed = rule.right==BAND_BASE
+        let value = rule.number
+        if !fixed {
+            let text = sheet.cells.get(rule.right) ?? ""
+            let number_value = input_literal(text,date_input(sheet))
+            if number_value.numeric && !number_value.logical {
+                fixed = true
+                value = number_value.number
+            }
+        }
+        for j in 0..n {
+            if rule.left==req.cells[j] { column = j }
+            if rule.right==req.cells[j] { fixed = false }
+        }
+        if column<n && fixed {
+            if rule.relation!=3 { dom.upper[column] = std.f64.min(dom.upper[column],value) }
+            if rule.relation!=1 { dom.lower[column] = std.f64.max(dom.lower[column],value) }
+        } else {
+            dom.indices.push(i+1)
+            dom.signs.push(if rule.relation==3 { -1.0 } else { 1.0 })
+            dom.equal.push(rule.relation==2)
+        }
+    }
+    if req.direction==3 {
+        dom.indices.push(0)
+        dom.signs.push(1.0)
+        dom.equal.push(true)
+    }
+    dom.cost = if req.direction==1 { -1.0 } else if req.direction==2 { 1.0 } else { 0.0 }
+    for j in 0..n {
+        let lo = dom.lower[j]
+        let hi = dom.upper[j]
+        if lo>hi { fail Fault { code: "No feasible solution. A changing cell has conflicting limits." } }
+        let magnitude = std.f64.abs(std.f64.max(lo,std.f64.min(hi,start[j])))
+        let size = std.f64.max(magnitude,1.0)
+        if hi>lo && hi-lo<1e55 {
+            size = std.f64.min(hi-lo,size)
+            if hi-lo>size*10.0 { size = std.f64.min(size*100.0,(hi-lo)*0.1) }
+        }
+        if size<1e-24 || size>1e30 { fail unstable_model() }
+        dom.scale.push(size)
+    }
+    dom
+}
+
+priv fn smooth_clip(dom: SmoothDomain,j: u64,v: f64) -> f64 {
+    std.f64.max(dom.lower[j],std.f64.min(dom.upper[j],v))
+}
+
+priv fn smooth_sample(mut sheet: Sheet,req: SolverRequest,x: Vec<f64>,mut work: LinearWork) -> Vec<f64> fails { Fault } {
+    if work.pivots>=30000 || sheet.trial_reads>4000000 { fail linear_limit() }
+    work.pivots += 1
+    solver_values(mut sheet,req,x)?
+}
+
+// An invalid trial (for example LOG at a nonpositive argument) can be
+// rejected without abandoning a valid iterate. Work limits still apply.
+priv fn smooth_attempt(mut sheet: Sheet,req: SolverRequest,x: Vec<f64>,mut work: LinearWork) -> Vec<f64> fails { Fault } {
+    if (try smooth_sample(mut sheet,req,x,mut work)) is .Ok(v) { return v }
+    if work.pivots>=30000 || sheet.trial_reads>4000000 { fail linear_limit() }
+    []
+}
+
+priv fn smooth_residuals(dom: SmoothDomain,values: Vec<f64>,goal: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..dom.indices.len() {
+        let k = dom.indices[i]
+        out.push(dom.signs[i]*(values[k]-(if k==0 { goal } else { 0.0 })))
+    }
+    out
+}
+
+priv struct SmoothModel {
+    gradient: Vec<f64>,
+    rows: SmoothRows,
+}
+
+priv fn smooth_difference(a: f64,b: f64,h: f64) -> f64 fails { Fault } {
+    let v = (a-b)/h
+    if !std.f64.is_finite(v) { fail unstable_model() }
+    v
+}
+
+priv fn smooth_jacobian(mut sheet: Sheet,req: SolverRequest,dom: SmoothDomain,x: Vec<f64>,base: Vec<f64>,mut work: LinearWork) -> Vec<f64> fails { Fault } {
+    let n = x.len()
+    let result = zeros(n*base.len())
+    let point = x.clone()
+    for j in 0..n {
+        let size = dom.scale[j]
+        let up = dom.upper[j]-x[j]
+        let down = x[j]-dom.lower[j]
+        if up==0.0 && down==0.0 { continue }
+        let delta = std.f64.max(size,std.f64.abs(x[j]))*(if req.forward { 5e-8 } else { 6e-6 })
+        delta = std.f64.min(delta,std.f64.max(up,down)*0.45)
+        let done = false
+        for _ in 0..10 {
+            if delta<=0.0 || x[j]+delta==x[j] { break }
+            let h = if up>=delta { delta } else { -delta }
+            point[j] = smooth_clip(dom,j,x[j]+h)
+            let plus = smooth_attempt(mut sheet,req,point,mut work)?
+            let minus: Vec<f64> = []
+            if (!req.forward || plus.is_empty()) && (if h>0.0 { down>=delta } else { up>=delta }) {
+                point[j] = smooth_clip(dom,j,x[j]-h)
+                minus = smooth_attempt(mut sheet,req,point,mut work)?
+            }
+            if !plus.is_empty() && !minus.is_empty() {
+                for i in 0..base.len() { result[i*n+j] = smooth_difference(plus[i],minus[i],2.0*h/size)? }
+                done = true
+                break
+            }
+            if !plus.is_empty() || !minus.is_empty() {
+                let first = if plus.is_empty() { minus.clone() } else { plus.clone() }
+                let step = if plus.is_empty() { -h } else { h }
+                let second: Vec<f64> = []
+                if !req.forward && x[j]+2.0*step<=dom.upper[j] && x[j]+2.0*step>=dom.lower[j] {
+                    point[j] = x[j]+2.0*step
+                    second = smooth_attempt(mut sheet,req,point,mut work)?
+                }
+                for i in 0..base.len() {
+                    let d = smooth_difference(first[i],base[i],step/size)?
+                    if !second.is_empty() {
+                        d = 1.5*d-0.5*smooth_difference(second[i],first[i],step/size)?
+                    }
+                    result[i*n+j] = d
+                }
+                done = true
+                break
+            }
+            delta *= 0.1
+        }
+        point[j] = x[j]
+        if !done { fail Fault { code: "Cannot evaluate nearby values. Move the starting cells inside the formula domain." } }
+    }
+    result
+}
+
+// A saved near-optimal solution may have tiny gradients and large
+// curvature. Use one short secant to avoid scaling roundoff to unit size.
+// An additive constant in the objective has no effect on this estimate.
+priv fn smooth_calibrate(mut sheet: Sheet,req: SolverRequest,dom: SmoothDomain,start: Vec<f64>,base: f64,
+    jac: Vec<f64>,mut work: LinearWork) -> f64 fails { Fault } {
+    if dom.cost==0.0 { return 0.0 }
+    let k: u64 = 0
+    for j in 1..start.len() { if std.f64.abs(jac[j])>std.f64.abs(jac[k]) { k = j } }
+    if std.f64.abs(jac[k])>0.1*std.f64.abs(base) { return 0.0 }
+    let x = start.clone()
+    let direction = if dom.upper[k]-x[k]>x[k]-dom.lower[k] { 1.0 } else { -1.0 }
+    x[k] = smooth_clip(dom,k,x[k]+direction*dom.scale[k]*0.002)
+    let step = (x[k]-start[k])/dom.scale[k]
+    if std.f64.abs(step)<1e-6 { return 0.0 }
+    let trial = smooth_attempt(mut sheet,req,x,mut work)?
+    if trial.is_empty() { return 0.0 }
+    let diff = trial[0]-base
+    if std.f64.abs(diff)<1e-13*std.f64.abs(base) { return 0.0 }
+    let curvature = std.f64.abs(diff/step-jac[k])/std.f64.abs(step)
+    if std.f64.is_finite(curvature) { 0.25*curvature } else { 0.0 }
+}
+
+priv fn smooth_model(mut dom: SmoothDomain,x: Vec<f64>,values: Vec<f64>,jac: Vec<f64>,goal: f64) -> SmoothModel {
+    let n = x.len()
+    let m = dom.indices.len()
+    let residuals = smooth_residuals(dom,values,goal)
+    if dom.weights.is_empty() {
+        for i in 0..=m {
+            let k = if i==0 { 0 } else { dom.indices[i-1] }
+            let norm: f64 = 0.0
+            for j in 0..n { norm = std.f64.max(norm,std.f64.abs(jac[k*n+j])) }
+            if i==0 { norm = std.f64.max(norm,dom.slope_floor) }
+            let scale = if norm<1e-9 { 1.0 } else { norm }
+            dom.weights.push(1.0/scale)
+        }
+    }
+    let model = SmoothModel {gradient:zeros(n),rows:SmoothRows {equality:dom.equal.clone()}}
+    for j in 0..n { model.gradient[j] = dom.cost*dom.weights[0]*jac[j] }
+    for i in 0..m {
+        model.rows.r.push(residuals[i]*dom.weights[i+1])
+        let k = dom.indices[i]
+        for j in 0..n { model.rows.a.push(dom.signs[i]*dom.weights[i+1]*jac[k*n+j]) }
+    }
+    model
+}

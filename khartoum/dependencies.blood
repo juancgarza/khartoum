@@ -16,8 +16,8 @@ pub struct Region {
 @derive(Copy)
 priv struct Dependency { owner: u64, first: u64, last: u64 }
 
-priv const BAND_BASE: u64 = 2199023255552
-priv const LONG_RANGES: u64 = 2199027449856
+priv const BAND_BASE: u64 = MAX_TABS*TAB_SIZE
+priv const LONG_RANGES: u64 = BAND_BASE+MAX_TABS*(TAB_ROWS/32)
 
 priv fn index_edge(mut sheet: Sheet, key: u64, owner: u64, adding: bool) {
     let dependents = sheet.reverse.remove(key) ?? Set.new()
@@ -38,9 +38,15 @@ priv fn index_range(mut sheet: Sheet, area: Region, owner: u64, adding: bool) {
 
 priv fn watch(mut sheet: Sheet, a: u64, b: u64) {
     let owner = sheet.active
-    if owner == BAND_BASE { return }
+    if sheet.trial || owner == BAND_BASE || sheet.grid.enabled { return }
     if !sheet.tabs.is_empty() {
-        if sheet.trace && !sheet.needs_full {
+        if sheet.audit.graph || sheet.observe && sheet.trace {
+            if sheet.edges.len()>=500000 { sheet.audit.clipped = true }
+            else { sheet.edges.push(Dependency { owner,first: a,last: b }) }
+        } else if sheet.audit.detail && owner==sheet.audit.owner {
+            if sheet.edges.len()>=4096 { sheet.audit.clipped = true }
+            else { sheet.edges.push(Dependency { owner,first:a,last:b }) }
+        } else if sheet.trace && !sheet.needs_full {
             if sheet.edges.len()>=500000 { sheet.needs_full = true }
             else { sheet.edges.push(Dependency { owner,first: a,last: b }) }
         }
@@ -67,6 +73,15 @@ priv fn contains_cell(refs: Region.SoA, id: u64) -> bool {
     false
 }
 
+priv fn forget_precedents(mut sheet: Sheet,id: u64) {
+    if sheet.deps.remove(id) is .Some(refs) {
+        for i in 0..refs.len() {
+            let area = Region { left: refs.left[i], right: refs.right[i], top: refs.top[i], bottom: refs.bottom[i] }
+            index_range(mut sheet, area, id, false)
+        }
+    }
+}
+
 priv fn invalidate(mut sheet: Sheet, id: u64) {
     let queue: Vec<u64> = [id]
     let seen: Set<u64> = Set.new()
@@ -76,12 +91,7 @@ priv fn invalidate(mut sheet: Sheet, id: u64) {
         let changed = queue[at]
         at += 1
         let _ = sheet.cache.remove(changed)
-        if sheet.deps.remove(changed) is .Some(refs) {
-            for i in 0..refs.len() {
-                let area = Region { left: refs.left[i], right: refs.right[i], top: refs.top[i], bottom: refs.bottom[i] }
-                index_range(mut sheet, area, changed, false)
-            }
-        }
+        forget_precedents(mut sheet,changed)
         for key in [changed, BAND_BASE + changed/16384/32, LONG_RANGES] {
             if sheet.reverse.get_view(key) is .Some(owners) {
                 for owner in owners.items_view() {

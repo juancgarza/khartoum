@@ -1,0 +1,23 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "trace_issues",
+      "args": {
+        "basis": "errors",
+        "requireClean": true
+      }
+    },
+    {
+      "tool": "check_cells",
+      "args": {
+        "checks": [
+          {
+            "address": "Statement!E5",
+            "expected": 4380
+          }
+        ]
+      }
+    }
+  ]
+}

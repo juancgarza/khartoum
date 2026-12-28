@@ -46,7 +46,7 @@ priv struct Operand {
 priv fn populated_rows(sheet: Sheet, src: Operand) -> u64 {
     if !src.range || src.value.matrix>0 { return src.area.height() }
     let top = src.area.top%TAB_ROWS
-    let end = if sheet.tabs.is_empty() { sheet.rows } else { sheet.tab_rows[src.area.top/TAB_ROWS] }
+    let end = if sheet.tabs.is_empty() { std.num.max(sheet.rows,sheet.grid.rows) } else { sheet.tab_rows[src.area.top/TAB_ROWS] }
     if end<=top { return 0 }
     std.num.min(src.area.height(),end-top)
 }
@@ -62,29 +62,85 @@ priv fn watch_region(mut sheet: Sheet, area: Region) {
 
 priv fn operand(mut sheet: Sheet, arg: str, depth: u64) -> Operand fails { Fault } {
     if sheet.scope > 0 {
-        let slot = bound_name(sheet,uppercase(arg))
+        let slot = bound_name(sheet,case_key(arg))
         if slot > 0 && sheet.bindings[slot-1].body.is_empty() { return sheet.bindings[slot-1].source.clone() }
     }
-    if ref_call(arg) || computed_end(sheet,arg) {
-        let addr = resolve_region(mut sheet, arg, depth)?
-        if addr.size() > 1048576 { fail Fault { code: "#SIZE!" } }
-        watch_region(mut sheet, addr)
-        return Operand { range: true, area: addr }
+    if !arg.is_empty() && intersect_end(arg,0)==arg.len() {
+        let area = one_address(mut sheet,arg,depth+1)?
+        if area.size()>1048576 { fail Fault {code:"#SIZE!"} }
+        watch_region(mut sheet,area)
+        return Operand {range:true,area}
+    }
+    if has_trim_mark(arg) {
+        let mode=trim_mark(arg)
+        if (try trim_source_area(sheet,arg,mode)) is .Ok(area) {
+            return trim_operand(mut sheet,Operand {range:true,area},mode,mode,depth+1)?
+        }
+    }
+    // Keep array inputs as values and reference inputs as addresses. Both
+    // routes evaluate the TRIMRANGE arguments only once.
+    if arg.ends_with(")") && (arg.byte(0)==84 || arg.byte(0)==116) {
+        let pos: u64=0
+        if word(arg,mut pos)=="TRIMRANGE" && take(arg,mut pos,40) {
+            let parts=arguments(arg,mut pos)?
+            if pos==arg.len() { return trim_input(mut sheet,parts,depth+1)? }
+        }
+    }
+    if arg.starts_with("@") || (ref_call(arg) && !conditional_ref(arg)) || computed_end(sheet,arg) {
+        // INDEX can receive a computed array instead of a reference. In that
+        // form it returns values, so it must follow the regular evaluator.
+        if (try resolve_region(mut sheet,arg,depth)) is .Ok(addr) {
+            if addr.size() > 1048576 { fail Fault { code: "#SIZE!" } }
+            watch_region(mut sheet, addr)
+            return Operand { range: true, area: addr }
+        }
     }
     if depth > 128 { fail Fault { code: "#DEPTH!" } }
-    let body = named(sheet,uppercase(arg))
-    if !body.is_empty() { return operand(mut sheet,body,depth+1)? }
+    if !sheet.names.is_empty() && arg.len()<=1200 {
+        let d = definition_of(sheet,case_key(arg))
+        if !d.formula.is_empty() { return defined_operand(mut sheet,d,depth)? }
+    }
     if (try tab_region(sheet,arg)) is .Ok(area) {
         if area.size() > 1048576 { fail Fault { code: "#SIZE!" } }
         watch_region(mut sheet, area)
         return Operand { range: true, area }
     }
-    let v = scalar(mut sheet,arg,depth)?
+    // An expression passed to an array argument can itself return an array.
+    // In particular LOOKUP's search vector and SUM's computed inputs may
+    // contain element-wise arithmetic or nested calls to LET and FILTER.
+    let implicit = sheet.implicit
+    sheet.implicit = false
+    let result = try scalar(mut sheet,arg,depth)
+    sheet.implicit = implicit
+    let v = result?
     as_operand(sheet,v)
 }
 
+// LET and LAMBDA accept individual error values.
+// Keep references lazy and reserve parser, resource and cycle faults
+// for the enclosing formula.
+priv fn retained_operand(mut sheet: Sheet,arg: str,depth: u64) -> Operand fails { Fault } {
+    try { operand(mut sheet,arg,depth)? } catch {
+        Fault {code} => Operand {value:expression_error(code)?}
+    }
+}
+
+priv fn matrix_item(sheet: Sheet,id: u64,i: u64) -> Value {
+    let size = sheet.arrays[id].data.len()
+    if i<size { return sheet.arrays[id].data[i].clone() }
+    if sheet.arrays[id].sequence {
+        return number(sheet.arrays[id].data[0].number+sheet.arrays[id].step*i.to_f64())
+    }
+    if sheet.arrays[id].step!=0.0 {
+        return number(sheet.arrays[id].data[size-1].number+sheet.arrays[id].step*(i-size+1).to_f64())
+    }
+    let w = sheet.arrays[id].width
+    if size<w { return sheet.arrays[id].data[size-1].clone() }
+    sheet.arrays[id].data[size-w+i%w].clone()
+}
+
 priv fn item(mut sheet: Sheet, src: Operand, i: u64, depth: u64) -> Value {
-    if src.value.matrix > 0 { return sheet.arrays[src.value.matrix-1].data[i].clone() }
+    if src.value.matrix>0 { return matrix_item(sheet,src.value.matrix-1,i) }
     if src.range {
         let v = evaluate(mut sheet,src.area.key(i),depth)
         v.matrix = 0

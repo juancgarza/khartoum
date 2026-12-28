@@ -1,0 +1,74 @@
+namespace khartoum
+
+priv fn text_test_file(mut s: Sheet,path: str,text: str) fails { Fault } {
+    text_file_record(mut s,std.json.encode(TextFile {path:path.clone(),encoding:"UTF-8",text:text.clone()}))?
+}
+
+test "file formulas only read reviewed keys and return literal cells in typed arrays" {
+    let s = Sheet.new()
+    assert s.eval("=IMPORTCSV(\"sales.csv\")")=="#BLOCKED!"
+    assert s.eval("=IFERROR(IMPORTCSV(\"sales.csv\"),-1)")=="-1"
+    assert s.eval("=IF(FALSE,IMPORTCSV(\"secret\"),3)")=="3"
+    assert s.requests.len()==1
+    text_test_file(mut s,"sales.csv","\u{feff}ID,Price,Active,Notes\r\n007,15.75,TRUE,\"blue, green\"\r\n8,42.25,False,\"two\r\nlines\"\r\n9,2,,=2+7\r\n")?
+    assert s.eval("=SUM(CHOOSECOLS(IMPORTCSV(\"sales.csv\",1),2))")=="60"
+    assert s.eval("=INDEX(IMPORTCSV(\"sales.csv\",1,-2),1,4)")=="two\r\nlines"
+    assert s.eval("=INDEX(IMPORTCSV(\"sales.csv\",-1,-2),1,4)")=="blue, green"
+    assert s.eval("=INDEX(IMPORTCSV(\"sales.csv\",1,2),2,1)")=="8"
+    assert s.eval("=ISLOGICAL(INDEX(IMPORTCSV(\"sales.csv\"),2,3))")=="TRUE"
+    assert s.eval("=INDEX(IMPORTCSV(\"sales.csv\",,-1),1,4)")=="=2+7"
+    assert s.eval("=IMPORTCSV(\"sales.csv\",,0)")=="#CALC!"
+    assert s.eval("=IMPORTCSV(\"sales.csv\",-4)")=="#CALC!"
+    assert s.eval("=IMPORTCSV(\"Sales.csv\")")=="#BLOCKED!"
+    assert s.eval("=IMPORTCSV(\"\")")=="#VALUE!"
+    assert s.eval("=IMPORTTEXT(\"sales.csv\",\",\",,,1252)")=="#VALUE!"
+    assert s.eval("=COLUMNS(IMPORTTEXT(\"sales.csv\",\",\",,,65001))")=="4"
+}
+
+test "IMPORTTEXT supports fixed character positions, alternate separators and regional data" {
+    let s = Sheet.new()
+    text_test_file(mut s,"log","😀É東4\nzbc9")?
+    assert s.eval("=INDEX(IMPORTTEXT(\"log\",{1,3}),1,2)")=="É東"
+    assert s.eval("=SUM(CHOOSECOLS(IMPORTTEXT(\"log\",{1,3}),3))")=="13"
+    assert s.eval("=IMPORTTEXT(\"log\",{2,1})")=="#VALUE!"
+    assert s.eval("=IMPORTTEXT(\"log\",{1,1})")=="#VALUE!"
+    text_test_file(mut s,"tab","a\tb\tc\r4\t5\t6\r")?
+    assert s.eval("=INDEX(IMPORTTEXT(\"tab\"),2,2)")=="5"
+    assert s.eval("=ROWS(IMPORTTEXT(\"tab\",CHAR(9)))")=="2"
+    text_test_file(mut s,"stock","Item||Date||Price\n\"A||B\"||03/04/2025||1.234,50\n\"C\"\"D\"||2025-05-01||12,5%")?
+    assert s.eval("=INDEX(IMPORTTEXT(\"stock\",\"||\",1),1,1)")=="A||B"
+    assert s.eval("=INDEX(IMPORTTEXT(\"stock\",\"||\",1),2,1)")=="C\"D"
+    assert s.eval("=SUM(CHOOSECOLS(IMPORTTEXT(\"stock\",\"||\",1,,,\"de-DE\"),3))")=="1234.625"
+    assert s.eval("=MONTH(INDEX(IMPORTTEXT(\"stock\",\"||\",1,,,\"en-GB\"),1,2))")=="4"
+    assert s.eval("=MONTH(INDEX(IMPORTTEXT(\"stock\",\"||\",1,,,\"en-US\"),1,2))")=="3"
+    text_test_file(mut s,"br","Data,\"1\u{202f}234,25\"")?
+    assert s.eval("=INDEX(IMPORTCSV(\"br\",,,\"fr-FR\"),1,2)")=="1234.25"
+    assert s.eval("=IMPORTCSV(\"br\",,,\"invalid\")")=="#VALUE!"
+    text_test_file(mut s,"ragged","a,b,\n=1+2\n1,2,3\n")?
+    assert s.eval("=COLUMNS(IMPORTCSV(\"ragged\",,1))")=="3"
+    assert s.eval("=COLUMNS(IMPORTCSV(\"ragged\",1,1))")=="1"
+    text_test_file(mut s,"bad","a,\"unfinished")?
+    assert s.eval("=IMPORTCSV(\"bad\")")=="#VALUE!"
+}
+
+test "text to columns retains cell boundaries, date orders and accounting signs" {
+    let layout = TextLayout { delimiter:"|;",alternatives:true,combine:true,trim:true,trailing:true,
+        kinds:["text","skip","dmy","general","ymd","general"] }
+    let r = text_grid(TextTask { layout:layout,lines:[" 007 |;discard|29022024|1,200.5-|19000229|multi\nline",
+        "'X';hidden|31/04/2024|9%|2024-01-01|#N/A"] },0.0)?
+    assert r.height==2 && r.width==6
+    assert r.cells[0]=="s007" && r.cells[1]=="x" && r.cells[2]=="d45351" && r.cells[3]=="n-1200.5"
+    assert r.cells[4]=="d60" && r.cells[5]=="smulti\nline"
+    assert r.cells[8]=="s31/04/2024" && r.cells[9]=="p0.09" && r.cells[10]=="d45292" && r.cells[11]=="s#N/A"
+    let order = TextLayout { delimiter:"|",kinds:["myd","ydm","dym","mdy"] }
+    let dates = text_grid(TextTask {layout:order,lines:["02/2024/29|20242902|29202402|02-29-2024"]},0.0)?
+    for v in dates.cells { assert v=="d45351" }
+}
+
+test "file records use the same sparse workbook protocol as other connected functions" {
+    let file = TextFile {path:"data",text:"X,Y\n2,3\n4,5",encoding:"utf8"}
+    let result = calculate_book("T\tBook\nZF\t${std.json.encode(file)}\n0\t=IMPORTCSV(\"data\",1)\n2\t=SUM(A1#)\n3\t=IMPORTTEXT(\"unknown\")",0.0)?
+    assert result.contains("0\t1\t2\t2\t2\n")
+    assert result.contains("2\t1\t1\t1\t14\n")
+    assert result.contains("[\"IMPORTTEXT\",\"unknown\",\"utf-8\"]")
+}

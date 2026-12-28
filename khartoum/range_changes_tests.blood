@@ -1,0 +1,122 @@
+namespace khartoum
+
+test "worksheet differences distinguish formula edits from recalculated outputs" {
+    let before=RangeSnapshot {
+        cells:["sprivate","n3","n4","n2","n4","","b1","n3","e#DIV/0!","n12.00"],
+        formulas:["","=1+2","=B1+1","","=2*2","","","=A3","=2/B3",""],
+    }
+    let after=RangeSnapshot {
+        cells:["sPRIVATE","n3","n7","n2","n4","s","","e#N/A","n4","n12"],
+        formulas:["","=3","=B1+1","=2","","","","=A3","=IFERROR(2/B3,4)",""],
+    }
+    let r=range_changes(RangeRevision {before,after})?
+    assert r.checked==10 && r.changes.len()==9 && r.inputs==3 && r.formulas==4 && r.results==2
+    assert r.new_errors==1 && r.cleared_errors==1 && r.numeric==2 && r.values==6
+    assert r.changes[0].kind=="input" && r.changes[0].offset==0
+    assert r.changes[1].kind=="formula" && !r.changes[1].value && r.changes[1].numeric
+    assert r.changes[2].kind=="result" && r.changes[2].value && r.changes[2].numeric
+    assert r.changes[3].kind=="formula_added" && !r.changes[3].numeric
+    assert r.changes[4].kind=="formula_removed" && !r.changes[4].value
+    assert r.changes[5].kind=="input_added" && r.changes[6].kind=="input_cleared"
+    assert r.changes[7].new_error && r.changes[7].kind=="result"
+    assert r.changes[8].cleared_error && r.changes[8].kind=="formula"
+    let encoded=std.json.encode(r)
+    assert !encoded.contains("private") && !encoded.contains("IFERROR") && !encoded.contains("#DIV")
+}
+
+test "worksheet tolerance applies only to numbers and never hides an expression edit" {
+    let a=RangeSnapshot {cells:["n100","t1","d1","n9","s9","n8"],formulas:["","","","","","=4+4"]}
+    let b=RangeSnapshot {cells:["n100.01","t1.01","d1.01","s9","n9","n8.01"],formulas:["","","","","","=8.01"]}
+    let r=range_changes(RangeRevision {before:a.clone(),after:b.clone(),tolerance:"0.1"})?
+    assert r.inputs==4 && r.formulas==1 && r.results==0 && r.values==4
+    assert r.changes[0].offset==1 && r.changes[4].offset==5 && !r.changes[4].value
+    let strict=range_changes(RangeRevision {before:a,after:b.clone()})?
+    assert strict.values==6 && strict.changes.len()==6
+    let same=range_changes(RangeRevision {before:b.clone(),after:b})?
+    assert same.changes.is_empty() && same.checked==6
+}
+
+test "malformed range snapshots fail without returning data" {
+    let a=RangeSnapshot {cells:["n1"],formulas:[""]}
+    for other in [
+        RangeSnapshot {cells:[],formulas:[]},
+        RangeSnapshot {cells:["n1"],formulas:[]},
+        RangeSnapshot {cells:["n1","n2"],formulas:["",""]},
+        RangeSnapshot {cells:["nan"],formulas:[""]},
+        RangeSnapshot {cells:["b3"],formulas:[""]},
+        RangeSnapshot {cells:["n2"],formulas:["bad"]},
+    ] {
+        assert (try range_changes(RangeRevision {before:a.clone(),after:other.clone()})).is_err()
+    }
+    for tolerance in ["-1","NaN","infinite","some"] {
+        assert (try range_changes(RangeRevision {before:a.clone(),after:a.clone(),tolerance:tolerance.clone()})).is_err()
+    }
+}
+
+test "the last position of the maximum worksheet review is included" {
+    let r=RangeSnapshot {cells:[],formulas:[]}
+    for _ in 0..4096 { r.cells.push(""); r.formulas.push("") }
+    let b=r.clone()
+    b.cells[4095]="n9"
+    let check=range_changes(RangeRevision {before:r,after:b.clone()})?
+    assert check.changes.len()==1 && check.changes[0].offset==4095
+    b.cells.push("n1")
+    b.formulas.push("")
+    assert (try range_changes(RangeRevision {before:b.clone(),after:b})).is_err()
+}
+
+test "paired arrays count child results separately from source edits and literal values" {
+    let part=RangeArray {offset:1,width:2,height:2,fixed:false}
+    let a=RangeSnapshot {columns:3,arrays:[part.clone()],
+        cells:["n1","n1","n2","n90","n3","n4"],formulas:["","=SEQUENCE(2,2,A1)","","","",""]}
+    let b=a.clone()
+    b.cells=["n2","n2","n3","n90","n4","n5"]
+    let report=range_changes(RangeRevision {before:a.clone(),after:b.clone()})?
+    assert report.inputs==1 && report.formulas==0 && report.results==4 && report.numeric==4
+    assert report.changes[2].offset==2 && report.changes[2].kind=="result"
+    b.formulas[1]="=SEQUENCE(2,2,A1+1)"
+    let changed=range_changes(RangeRevision {before:a.clone(),after:b.clone()})?
+    assert changed.inputs==1 && changed.formulas==1 && changed.results==3
+    b.formulas[1]=a.formulas[1].clone()
+    b.arrays=[RangeArray {offset:1,width:2,height:2,fixed:true}]
+    let mode=range_changes(RangeRevision {before:a.clone(),after:b})?
+    assert mode.formulas==1 && mode.results==3
+}
+
+test "a single-cell array can change evaluation mode while the formula and number stay equal" {
+    let fixed=RangeSnapshot {cells:["n12"],formulas:["=SUM(A1:A2)"],columns:1,
+        arrays:[RangeArray {offset:0,width:1,height:1,fixed:true}]}
+    let normal=RangeSnapshot {cells:["n12"],formulas:["=SUM(A1:A2)"],columns:1}
+    let report=range_changes(RangeRevision {before:fixed,after:normal})?
+    assert report.formulas==1 && report.numeric==1 && report.values==0
+    assert report.changes[0].kind=="formula"
+}
+
+test "array projections refuse invalid extents, overlaps, incomplete geometry and changed ownership" {
+    let whole=RangeArray {offset:0,width:2,height:2,fixed:true}
+    let a=RangeSnapshot {cells:["n1","n2","n3","n4"],formulas:["=A8:B9","","",""],columns:2,arrays:[whole.clone()]}
+    for item in [
+        RangeArray {offset:4,width:1,height:1,fixed:true},
+        RangeArray {offset:0,width:0,height:1,fixed:true},
+        RangeArray {offset:0,width:2,height:0,fixed:true},
+        RangeArray {offset:0,width:1,height:3,fixed:true},
+        RangeArray {offset:1,width:2,height:1,fixed:true},
+        RangeArray {offset:1,width:1,height:1,fixed:true},
+        RangeArray {offset:0,width:1,height:2,fixed:true},
+    ] {
+        let b=a.clone()
+        b.arrays=[item.clone()]
+        assert (try range_changes(RangeRevision {before:a.clone(),after:b})).is_err()
+    }
+    let dup=a.clone()
+    dup.arrays.push(whole)
+    assert (try range_snapshot_check(dup,4)).is_err()
+    let bad=a.clone()
+    bad.formulas[1]="=1+1"
+    assert (try range_snapshot_check(bad,4)).is_err()
+    for n in [0u64,3,5] {
+        let b=a.clone()
+        b.columns=n
+        assert (try range_snapshot_check(b,4)).is_err()
+    }
+}

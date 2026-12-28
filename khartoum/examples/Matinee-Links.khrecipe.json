@@ -1,0 +1,30 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "worksheet_links",
+      "args": {
+        "sheet": "Matinee",
+        "direction": "precedents",
+        "depth": 1
+      }
+    },
+    {
+      "tool": "trace",
+      "args": {
+        "address": "Matinee!C5"
+      }
+    },
+    {
+      "tool": "check_cells",
+      "args": {
+        "checks": [
+          {
+            "address": "Matinee!C5",
+            "expected": 95
+          }
+        ]
+      }
+    }
+  ]
+}

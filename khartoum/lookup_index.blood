@@ -1,0 +1,111 @@
+namespace khartoum
+
+// An exact-match spill can ask for the same column thousands of times.
+// Index that one axis for this evaluation only. Offsets still point into
+// the original table so result columns remain lazy and edits invalidate
+// the same range dependencies as a single search.
+@derive(Copy)
+priv struct NumericKey {
+    value: f64, position: u64,
+}
+
+priv struct LookupIndex {
+    text: Map<str,u64>,
+    gaps: Map<u64,u64>,
+    numbers: Vec<NumericKey> = [],
+    first_blank: u64 = BAND_BASE,
+    empty_match: u64 = BAND_BASE,
+    ready: bool = false,
+    use_index: bool = false,
+    comparisons: u64 = 0,
+}
+
+priv fn lookup_index(requests: u64,probes: u64) -> LookupIndex {
+    LookupIndex { text:Map.new(),gaps:Map.new(),use_index:requests>=16 && requests*probes>65536 }
+}
+
+priv fn first_lookup(a: u64,b: u64,reverse: bool) -> u64 {
+    if a==BAND_BASE { return b }
+    if b==BAND_BASE { return a }
+    if reverse { std.num.max(a,b) } else { std.num.min(a,b) }
+}
+
+priv fn build_lookup_index(mut sheet: Sheet,plan: Lookup,mut index: LookupIndex,depth: u64) {
+    let w = plan.keys.area.width()
+    let n = if plan.vertical { plan.keys.area.height() } else { w }
+    let used = if plan.vertical { populated_rows(sheet,plan.keys) } else { n }
+    let reverse = plan.search<0
+    let has_tail = used<n
+    let steps = if has_tail { used+1 } else { used }
+    let numbers: Vec<NumericKey> = []
+    for j in 0..steps {
+        let i = if reverse { steps-j-1 } else { j }
+        if reverse && i==used { i = n-1 }
+        let v = item(mut sheet,plan.keys,if plan.vertical { i*w } else { i },depth)
+        if !v.error.is_empty() || v.entity { continue }
+        if index.empty_match==BAND_BASE && compare(v,Value {})==0 { index.empty_match = i }
+        if blank(v) {
+            if index.first_blank==BAND_BASE { index.first_blank = i }
+        } else if v.numeric {
+            numbers.push(NumericKey { value:v.number,position:i })
+        } else {
+            let token = group_token(v)
+            if !index.text.contains(token) { index.text.insert(move token,i) }
+        }
+    }
+    // The decimal equality used by the sheet also applies to computed
+    // keys (e.g. 0.1 + 0.2). A map keyed by raw doubles loses those hits.
+    numbers.sort_by { a,b =>
+        if a.value<b.value { std.Ordering.Less } else if a.value>b.value { std.Ordering.Greater } else { std.Ordering.Equal }
+    }
+    for v in numbers {
+        let p = index.numbers.len()
+        if p>0 && same_number(index.numbers[p-1].value,v.value) {
+            let best = first_lookup(index.numbers[p-1].position,v.position,reverse)
+            index.numbers[p-1].position = best
+        } else { index.numbers.push(v) }
+    }
+    index.ready = true
+}
+
+priv fn indexed_number(index: LookupIndex,key: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = index.numbers.len()
+    while lo<hi {
+        let mid = lo+(hi-lo)/2
+        let v = index.numbers[mid]
+        if same_number(v.value,key) { return v.position }
+        if v.value<key { lo = mid+1 } else { hi = mid }
+    }
+    BAND_BASE
+}
+
+priv fn indexed_position(index: LookupIndex,plan: Lookup,key: Value) -> u64 {
+    let modern = plan.op=="XMATCH" || plan.op=="XLOOKUP"
+    if modern && blank(key) { return index.empty_match }
+    let pos = if key.numeric || blank(key) { indexed_number(index,key.number) }
+        else { index.text.get(group_token(key)) ?? BAND_BASE }
+    if plan.op=="XMATCH" && (!key.string || plan.mode==0) && compare(key,Value {})==0 {
+        return first_lookup(pos,index.first_blank,plan.search<0)
+    }
+    pos
+}
+
+priv fn lookup_position(mut sheet: Sheet,plan: Lookup,key: Value,mut index: LookupIndex,depth: u64) -> u64 fails { Fault } {
+    if !key.error.is_empty() { fail Fault {code:key.error.clone()} }
+    if (plan.op=="MATCH" && (plan.mode == -1 || plan.mode==1)) ||
+        (plan.mode == -1 && (plan.op=="VLOOKUP" || plan.op=="HLOOKUP")) {
+        return classic_sorted(mut sheet,plan,key,mut index,depth)?
+    }
+    if (plan.search==2 || plan.search == -2) && !blank(key) { return binary_lookup(mut sheet,plan,key,depth) }
+    let count = if plan.vertical { plan.keys.area.height() } else { plan.keys.area.width() }
+    let pattern = plan.mode==2 && key.string && (key.text.contains("*") || key.text.contains("?") || key.text.contains("~"))
+    if index.use_index && !key.entity && !pattern && (plan.mode==0 || plan.mode==2) {
+        if !index.ready { build_lookup_index(mut sheet,plan,mut index,depth) }
+        return std.num.min(count,indexed_position(index,plan,key))
+    }
+    index.comparisons += if plan.vertical { populated_rows(sheet,plan.keys) } else { count }
+    if index.comparisons>32000000 { fail Fault {code:"#SIZE!"} }
+    if plan.mode==3 { return regex_lookup(mut sheet,plan,key,depth)? }
+    linear_lookup(mut sheet,plan,key,depth)
+}

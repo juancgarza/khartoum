@@ -1,0 +1,140 @@
+namespace khartoum
+
+// Prices are worksheet observations, not a bundled securities database.
+// Select rows before reading the requested fields. The date index is local
+// to one call so edits and scenario trials cannot reuse stale observations.
+priv struct TradingDay { date: i64,row: u64 }
+
+priv fn trading_period(day: i64,interval: i64) -> i64 fails { Fault } {
+    if interval==0 { return day }
+    if interval==1 { return day-monday_index(day) }
+    let d = calendar(day)?
+    day-d.day+1
+}
+
+priv fn trading_days(mut s: Sheet,feed: LocalFeed,ticker: str,start: i64,end: i64,interval: i64,depth: u64) -> Vec<TradingDay> fails { Fault } {
+    let symbol = feed_field(feed,"SYMBOL")
+    if symbol==0 { symbol = feed_field(feed,"TICKER") }
+    let dates = feed_field(feed,"DATE")
+    if symbol==0 || dates==0 { fail Fault { code: "#FIELD!" } }
+    let exchange = feed_field(feed,"EXCHANGE")
+    let first = trading_period(start,interval)?
+    let last = trading_period(end,interval)?
+    let points: Vec<TradingDay> = []
+    for i in 0..feed.rows {
+        let label = case_key(display(feed_value(mut s,feed,i,symbol,depth)?).trim())
+        if label!=ticker {
+            if exchange==0 || !ticker.contains(":") { continue }
+            let venue = case_key(display(feed_value(mut s,feed,i,exchange,depth)?).trim())
+            if "$venue:$label"!=ticker { continue }
+        }
+        let value = feed_value(mut s,feed,i,dates,depth)?
+        if blank(value) { continue }
+        let day = date_number(value,date_input(s))?
+        let bucket = trading_period(day,interval)?
+        if bucket>=first && bucket<=last { points.push(TradingDay { date: day,row: i }) }
+    }
+    if points.is_empty() { fail Fault { code: "#VALUE!" } }
+    points.sort_by { a,b =>
+        if a.date<b.date { std.Ordering.Less }
+        else if a.date>b.date { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+    for i in 1..points.len() {
+        if points[i-1].date==points[i].date { fail Fault { code: "#VALUE!" } }
+    }
+    points
+}
+
+priv fn trading_item(mut s: Sheet,feed: LocalFeed,points: Vec<TradingDay>,left: u64,right: u64,field: u64,kind: u64,depth: u64) -> Value fails { Fault } {
+    if field==0 { fail Fault { code: "#N/A" } }
+    let start = if kind==1 { right-1 } else { left }
+    let end = if kind==2 { left+1 } else { right }
+    let result = 0.0
+    for j in start..end {
+        let v = feed_value(mut s,feed,points[j].row,field,depth)?
+        if blank(v) || v.logical { fail Fault { code: "#N/A" } }
+        let n = number_in(v,date_input(s))?
+        if j==start { result = n }
+        else if kind==3 { result = std.num.max(result,n) }
+        else if kind==4 { result = std.num.min(result,n) }
+        else { result += n }
+    }
+    checked_number(result)?
+}
+
+priv fn stock_history(mut s: Sheet,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    count_args(args,2,11)?
+    let bad = Fault { code: "#VALUE!" }
+    let stock = scalar(mut s,args[0],depth)?
+    let ticker = case_key(display(stock).trim())
+    if stock.entity {
+        for key in ["Ticker symbol","Symbol","Ticker"] {
+            if field_index(s,stock,key)>0 {
+                ticker = case_key(display(record_field(s,stock,key,false)?).trim())
+                break
+            }
+        }
+    }
+    let start = get_date(mut s,args[1],depth)?
+    let end = if args.len()>2 && !args[2].is_empty() { get_date(mut s,args[2],depth)? } else { start }
+    let interval = int_at(mut s,args,3,0,depth)?
+    let headers = int_at(mut s,args,4,1,depth)?
+    if ticker.is_empty() || start>end || interval<0 || interval>2 || headers<0 || headers>2 { fail bad }
+    let props: Vec<u64> = []
+    let labels = ["Date","Close","Open","High","Low","Volume"]
+    if args.len()<=5 { props = [0,1] }
+    else {
+        for j in 5..args.len() {
+            let kind = int_at(mut s,args,j,0,depth)?
+            if kind<0 || kind>5 { fail bad }
+            props.push(kind.to_u64())
+        }
+    }
+    let feed = local_feed(mut s,"PRICEHISTORY",depth)?
+    let fields: Vec<u64> = []
+    let out: Vec<Value> = []
+    if headers==2 {
+        out.push(string_value(ticker))
+        for _ in 1..props.len() { out.push(string_value("")) }
+    }
+    for k in props {
+        fields.push(feed_field(feed,case_key(labels[k])))
+        if headers>0 { out.push(string_value(labels[k])) }
+    }
+    if feed.columns.is_empty() {
+        if s.probe.literals!=0 { require_column(mut s,s.active) }
+        let source = s.cells.get(s.active) ?? ""
+        let saved = s.saved_prices.get(source) ?? { fail Fault { code: "#BLOCKED!" } }
+        if props.len()!=saved.width { fail bad }
+        for n in 0..saved.data.len() {
+            let value = number(saved.data[n])
+            if props[n%props.len()]==0 {
+                value = with_record(mut s,value,CellRecord { formatted: true,format: "yyyy-mm-dd" })?
+            }
+            out.push(move value)
+        }
+        return matrix(mut s,props.len(),out)?
+    }
+    let points = trading_days(mut s,feed,ticker,start,end,interval,depth)?
+    let i: u64 = 0
+    while i<points.len() {
+        let bucket = trading_period(points[i].date,interval)?
+        let j = i+1
+        while j<points.len() && trading_period(points[j].date,interval)?==bucket { j += 1 }
+        if out.len()+props.len()>250000 { fail Fault { code: "#SIZE!" } }
+        for idx in 0..props.len() {
+            let k = props[idx]
+            if k==0 {
+                let date = if interval==2 { bucket } else { points[i].date }
+                out.push(with_record(mut s,number(worksheet_day(date,s.day_offset)?),CellRecord { formatted: true,format: "yyyy-mm-dd" })?)
+            } else {
+                let value = try { trading_item(mut s,feed,points,i,j,fields[idx],k,depth)? }
+                    catch { Fault { code } => Value { error: code } }
+                out.push(value)
+            }
+        }
+        i = j
+    }
+    matrix(mut s,props.len(),out)?
+}

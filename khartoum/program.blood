@@ -104,7 +104,7 @@ priv fn compile_script(script: str) -> Program fails { Fault } {
             jumps.insert(start, here + 1)
             if op == "ELSE" { blocks.push(here) }
         } else if op != "SET" && op != "FILL" && op != "CLEAR" && op != "FREEZE" && op != "ASSERT" &&
-            op != "USE" && op != "CLONE" && op != "LET" && op != "CALL" && op != "SHEET" && op != "STYLE" && op != "TEXT" {
+            op != "TABLE" && op != "GOALSEEK" && op != "SOLVE" && op != "USE" && op != "CLONE" && op != "LET" && op != "CALL" && op != "SHEET" && op != "STYLE" && op != "TEXT" {
             fail macro_error(line, "Unknown command $op")
         }
         code.push(Instruction { line, op: move op, tail: move tail })
@@ -206,6 +206,7 @@ priv fn advance(mut vm: Program, response: str) -> str fails { Fault } {
             continue
         }
         let tail = if op == "TEXT" { vm.code[pc].tail.clone() } else { interpolate(vm.code[pc].tail, vm.vars)? }
+        if op == "TABLE" { return macro_table_line(tail)? }
         if op == "CALL" {
             if vm.calls.len() >= 32 { fail Fault { code: "Procedure depth limit reached" } }
             vm.calls.push(vm.pc)

@@ -1,0 +1,101 @@
+namespace khartoum
+
+// Half-width forms U+FF61 through U+FF9F and their Japanese equivalents.
+// Each entry is a three-byte UTF-8 scalar. Pair dakuten and handakuten
+// before widening the base, leaving unsupported pairs as separate symbols.
+priv const WIDE_KANA: str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜"
+priv const VOICED_KANA: str = "ガギグゲゴザジズゼゾダヂヅデドバビブベボヴパピプペポ"
+priv const KANA_BASE: str = "ｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾊﾋﾌﾍﾎｳﾊﾋﾌﾍﾎ"
+
+priv fn widen(input: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at<input.len() {
+        let ch = std.text.decode_char(input,at)
+        let end = at+ch.len
+        if ch.c>=33 && ch.c<=126 { out.push(std.text.from_scalar(ch.c+65248)) }
+        else if ch.c==32 { out.push("　") }
+        else if ch.c>=65377 && ch.c<=65439 {
+            let next: u64 = 0
+            if end<input.len() {
+                let following = std.text.decode_char(input,end)
+                next = following.c.to_u64()
+            }
+            if next==65438 || next==65439 {
+                let first: u64 = if next==65438 { 0 } else { 63 }
+                let last: u64 = if next==65438 { 63 } else { KANA_BASE.len() }
+                if (try KANA_BASE[first..last].find(input[at..end])) is .Ok(pos) {
+                    out.push(VOICED_KANA[first+pos..first+pos+3])
+                    at = end+3
+                    continue
+                }
+            }
+            let i = (ch.c.to_u64()-65377)*3
+            out.push(WIDE_KANA[i..i+3])
+        } else { out.push(input[at..end]) }
+        at = end
+    }
+    out
+}
+
+priv fn url_text(input: str) -> Value fails { Fault } {
+    let out = ""
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        if letter(b) || digit(b) || b==45 || b==46 || b==95 {
+            out.push(input[i..i+1])
+        } else {
+            let hi = b.to_u64()/16
+            let lo = b.to_u64()%16
+            out.push("%")
+            out.push(DIGITS[hi..hi+1])
+            out.push(DIGITS[lo..lo+1])
+        }
+        if out.len()>=32767 { fail Fault { code: "#VALUE!" } }
+    }
+    string_value(out)
+}
+
+// Currency groups repeat every million in Thai. Use the whole part to
+// decide how a final 1 is spoken, independently of the satang amount.
+priv fn thai_amount(mut out: str,n: u64) {
+    if n==0 { out.push("ศูนย์")
+        return }
+    let words = ["","หนึ่ง","สอง","สาม","สี่","ห้า","หก","เจ็ด","แปด","เก้า"]
+    let units = ["","สิบ","ร้อย","พัน","หมื่น","แสน"]
+    if n>=1000000 {
+        thai_amount(mut out,n/1000000)
+        out.push("ล้าน")
+    }
+    let power: u64 = 100000
+    for j in 0..6 {
+        let place = 5-j
+        let part = n/power%10
+        power = power/10
+        if part==0 { continue }
+        if place==0 && part==1 && n>1 { out.push("เอ็ด") }
+        else if place==1 && part==2 { out.push("ยี่") }
+        else if place!=1 || part!=1 { out.push(words[part]) }
+        out.push(units[place])
+    }
+}
+
+priv fn baht_text(value: f64) -> Value fails { Fault } {
+    let amount = std.f64.abs(value)
+    if amount>=1000000000000000.0 { fail Fault { code: "#NUM!" } }
+    let cents = std.f64.round(amount*100.0).to_u64()
+    let main = cents/100
+    let fraction = cents%100
+    let out = ""
+    if value<0.0 && cents>0 { out.push("ลบ") }
+    if main>0 || fraction==0 {
+        thai_amount(mut out,main)
+        out.push("บาท")
+    }
+    if fraction==0 { out.push("ถ้วน") }
+    else {
+        thai_amount(mut out,fraction)
+        out.push("สตางค์")
+    }
+    string_value(out)
+}

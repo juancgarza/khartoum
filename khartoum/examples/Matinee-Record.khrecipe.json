@@ -1,0 +1,35 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "check_record",
+      "args": {
+        "table": "BoxOffice",
+        "keys": [
+          {
+            "field": "Receipt",
+            "equals": "VS-1002"
+          }
+        ],
+        "checks": [
+          {
+            "field": "Section",
+            "expected": "Circle"
+          },
+          {
+            "field": "Seats",
+            "expected": 5
+          },
+          {
+            "field": "Price",
+            "expected": 24
+          },
+          {
+            "field": "Gross",
+            "expected": 120
+          }
+        ]
+      }
+    }
+  ]
+}

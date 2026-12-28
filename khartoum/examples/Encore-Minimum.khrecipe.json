@@ -1,0 +1,13 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "explain_change",
+      "args": {
+        "address": "Settlement!E5",
+        "includeValues": true,
+        "includeFormula": true
+      }
+    }
+  ]
+}

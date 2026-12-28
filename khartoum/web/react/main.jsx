@@ -52,7 +52,7 @@ function SheetTab({sheet,i,index,icon,bindTab,choose}){
   useLayoutEffect(()=>{bindTab(ref.current,i)},[bindTab,i]);
   return <button ref={ref} data-sheet={i} title={sheet.name} aria-label={sheet.name}
     className={i===index?"on":""} aria-current={i===index?"true":undefined}
-    style={{"--tab-color":sheet.tabColor}} onClick={event=>choose(i,event.currentTarget)}>
+    style={{"--tab-color":sheet.tabColor}} onClick={event=>choose(i,event.currentTarget,event)}>
     {sheet.name}{i===index&&<Icon icon={icon} name="ChevronDown"/>}
   </button>;
 }

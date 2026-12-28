@@ -1,0 +1,372 @@
+namespace khartoum
+
+test "per-cell text, comparison and error handling in dynamic arrays" {
+    let s = Sheet.from_tsv("Red\t10\nblue\t20\nred\t30\nOther\t40")?
+    assert group_grid(mut s,"EXACT(\"red\",A1:A4)")?=="FALSE\nFALSE\nTRUE\nFALSE"
+    assert group_grid(mut s,"ISNUMBER(SEARCH(\"e?\",A1:A4))")?=="TRUE\nFALSE\nTRUE\nTRUE"
+    assert s.eval("=SUM(IF(ISNUMBER(SEARCH(\"red\",A1:A4)),B1:B4))")=="40"
+    assert s.eval("=INDEX(B1:B4,MATCH(TRUE,EXACT(\"Red\",A1:A4),))")=="10"
+    assert group_grid(mut s,"IFERROR(FIND(\"e\",A1:A4,{1,3}),0)")?=="2|0\n4|4\n2|0\n4|4"
+    assert group_grid(mut s,"LEFT(LOWER(A1:A2),{1,2})")?=="r|re\nb|bl"
+    assert group_grid(mut s,"MID({\"ab\";\"cd\"},SEQUENCE(2),1)")?=="a\nd"
+    assert group_grid(mut s,"SUBSTITUTE(A1:A3,\"e\",{\"2\",\"3\"})")?=="R2d|R3d\nblu2|blu3\nr2d|r3d"
+    assert group_grid(mut s,"ISERROR(VALUE({\"bad\";\"2\"}))")?=="TRUE\nFALSE"
+    assert group_grid(mut s,"IFERROR(SQRT({-1;4}),5)")?=="5\n2"
+    assert group_grid(mut s,"NOT(ISBLANK(A4:A5))")?=="TRUE\nFALSE"
+    assert s.eval("=TYPE({1;2})")=="64"
+}
+
+test "array criteria expand along both axes and share one range" {
+    let s = Sheet.from_tsv("red\t1\t3\nblue\t2\t5\nred\t2\t7\nred\t1\t11")?
+    assert group_grid(mut s,"COUNTIF(A1:A4,{\"red\",\"blue\",\"none\"})")?=="3|1|0"
+    assert group_grid(mut s,"COUNTIFS(A1:A4,{\"Red\";\"b*\"},B1:B4,{1,2})")?=="2|1\n0|1"
+    assert group_grid(mut s,"SUMIFS(C1:C4,A1:A4,{\"Red\";\"b*\"},B1:B4,{1,2})")?=="14|7\n0|5"
+    assert group_grid(mut s,"IFERROR(AVERAGEIF(B1:B4,{1;2;3},C1),-1)")?=="7\n6\n-1"
+    assert s.eval("=SUM(COUNTIF(A1:A4,{\"red\";\"blue\"}))")=="4"
+    assert group_grid(mut s,"COUNTIF(A2,A1:A4)")?=="0\n1\n0\n0"
+    assert group_grid(mut s,"MAXIFS(C1:C4,B1:B4,{1;2})")?=="11\n7"
+    assert group_grid(mut s,"MINIFS(C1:C4,B1:B4,{1,2})")?=="3|5"
+}
+
+test "position functions, array INDEX expressions and lookup keys keep their shapes" {
+    let s = Sheet.from_tsv("7\t20\n9\t30\n4\t10")?
+    assert group_grid(mut s,"ROW(C4:D6)")?=="4\n5\n6"
+    assert group_grid(mut s,"COLUMN(C4:D6)")?=="3|4"
+    assert group_grid(mut s,"ROW(A4:A5)+COLUMN(B3:D3)")?=="6|7|8\n7|8|9"
+    assert s.eval("=INDEX(A1:B1,,MATCH(TRUE,INDEX(A1:B1>10,),0))")=="20"
+    assert s.eval("=LARGE(INDEX(ROW(A1:A3)*(A1:A3>5),),1)")=="2"
+    assert group_grid(mut s,"MATCH({9,4,7},A1:A3,)")?=="2|3|1"
+    assert group_grid(mut s,"XMATCH({7;9;4},A1:A3)")?=="1\n2\n3"
+    assert group_grid(mut s,"XLOOKUP({7;8;4},A1:A3,B1:B3,99)")?=="20\n99\n10"
+    assert group_grid(mut s,"IFNA(VLOOKUP({4,8,7},A1:B3,2,0),0)")?=="10|0|20"
+    assert group_grid(mut s,"MATCH(ROW(A1:B3),ROW(A1:B3))")?=="1\n2\n3"
+}
+
+test "implicit intersection selects one coordinate before allocating a range" {
+    let s = Sheet.from_tsv("A\tB\tC\n10\t20\t30\n40\t50\t60")?
+    s.add_table("Ledger","A1:C3",false)?
+    s.set("D2","=@A:A+3")?
+    s.set("D3","=@Ledger[B]*2")?
+    s.set("B5","=@2:2")?
+    s.set("E2","=@(C2:C3)")?
+    s.set("E4","=@A2:A3")?
+    s.set("F3","=@INDEX(A2:B3,0,2)")?
+    s.set("H1","=@SEQUENCE(3,2,7)+2")?
+    s.set("H2","=@{4,5;6,7}")?
+    s.set("H3","=@A1:C3")?
+    assert s.eval("=D2")=="13"
+    assert s.eval("=D3")=="100"
+    assert s.eval("=B5")=="20"
+    assert s.eval("=E2")=="30"
+    assert s.eval("=E4")=="#VALUE!"
+    assert s.eval("=F3")=="50"
+    assert s.eval("=H1")=="9"
+    assert s.eval("=H2")=="4"
+    assert s.eval("=H3")=="#VALUE!"
+    s.set("A2","70")?
+    assert s.eval("=D2")=="73"
+}
+
+test "spill references work as regions, keep errors local and can shrink to one cell" {
+    let rows = "T\tEast\nT\tWest\n0\t=SEQUENCE(3,1,4)\n1\t=SEQUENCE(1,1,8)\n2\t=ROWS(B1#)\n3\t=SUM(B1#)\n4\t=ISREF(A1#)\n5\t=ISREF(B1#)\n6\t={1/0;5}\n7\t=SUM(IFERROR(G1#,1))\n8\t=SUM(ROW(A1#))\n9\t=SUM(OFFSET(A1#,0,0))\n17179885569\t=@East!A1#\n17179885570\t=@East!A:A"
+    let result = calculate_book(rows,0.0)?
+    assert result.contains("1\t1\t1\t0\t8\n")
+    assert result.contains("2\t1\t1\t1\t1\n")
+    assert result.contains("3\t1\t1\t1\t8\n")
+    assert result.contains("4\t4\t1\t1\tTRUE\n")
+    assert result.contains("5\t4\t1\t1\tTRUE\n")
+    assert result.contains("7\t1\t1\t1\t6\n")
+    assert result.contains("8\t1\t1\t1\t6\n")
+    assert result.contains("9\t1\t1\t1\t15\n")
+    assert result.contains("17179885569\t1\t1\t1\t5\n")
+    assert result.contains("17179885570\t1\t1\t1\t5\n")
+}
+
+test "range endpoints can both be computed independently of the formula's row" {
+    let s = Sheet.from_tsv("2\t10\n5\t20\n7\t30\n9\t40")?
+    assert s.eval("=SUM(INDEX(A1:A4,2):INDEX(A1:A4,3))")=="12"
+    assert s.eval("=SUM(INDEX(A1:A4,2):B3)")=="62"
+    assert s.eval("=AVERAGE(OFFSET(A1,1,0):INDEX(A1:A4,4))")=="7"
+    assert s.eval("=SUMIF(INDEX(A1:A4,2):A3,\">5\",B2)")=="30"
+    assert s.eval("=ROWS(INDEX(A1:A4,2):INDEX(A1:A4,4))")=="3"
+    assert group_grid(mut s,"INDEX(A1:A4,2):INDEX(B1:B4,3)")?=="5|20\n7|30"
+    assert group_grid(mut s,"INDEX(INDEX(A1:A4,2):INDEX(A1:A4,3),2)")?=="7"
+    assert s.eval("=TEXTJOIN(\",\",,IF(A1:A4>5,B1:B4,\"\"))")=="30,40"
+}
+
+test "vectorized order statistics sort once and preserve failed positions" {
+    let s = Sheet.new()
+    assert group_grid(mut s,"SMALL({9;4;5},{1;2;3})")?=="4\n5\n9"
+    assert group_grid(mut s,"IFERROR(LARGE({5;9;4},{1,0,3}),-1)")?=="9|-1|4"
+    assert group_grid(mut s,"AGGREGATE(15,6,{9;4;5;#N/A},{1;2})")?=="4\n5"
+    assert group_grid(mut s,"PERCENTILE.INC({2;6;10},{0,0.5,1})")?=="2|6|10"
+    assert group_grid(mut s,"QUARTILE.INC({2;6;10},{1,2,3})")?=="4|6|8"
+    assert group_grid(mut s,"IFNA({#N/A,2;3,#N/A},0)")?=="0|2\n3|0"
+}
+
+test "TEXT preserves array shape and selects bracketed number format conditions" {
+    let s = Sheet.new()
+    assert group_grid(mut s,"TEXT({1;2;3;4},\"[<3]\"\"dog\"\"0;\")")?=="dog1\ndog2\n\n"
+    assert group_grid(mut s,"TEXT({1;2;3},\"[Green][>=3]0;[Red][<2]\"\"low\"\";\"\"ok\"\"\")")?=="low\nok\n3"
+    assert s.eval("=TEXT(2,\"\"\"a;b\"\"0;0\")")=="a;b2"
+    assert s.eval("=TEXT(SUM(10^{2;1;0}*SMALL(0+MID(TEXT(410,\"000\"),{1;2;3},1),{1;2;3})),\"000\")")=="014"
+    assert group_grid(mut s,"TEXT({1,12},{\"000\";\"0%\"})")?=="001|012\n100%|1200%"
+    assert group_grid(mut s,"FIXED({1;2},1)")?=="1.0\n2.0"
+    assert group_grid(mut s,"DOLLAR({1,2},0)")?=="$$1|$$2"
+}
+
+test "workbook calendar words and explicit language codes leave serials intact" {
+    let s = Sheet.new()
+    let before = s.eval("=DATE(2026,1,7)")
+    s.calendar_language = "es"
+    assert s.eval("=TEXT(DATE(2026,1,7),\"dddd, d mmmm yyyy\")")=="miércoles, 7 enero 2026"
+    assert s.eval("=TEXT(DATE(2026,1,7),\"ddd\")")=="mié"
+    assert s.eval("=TEXT(DATE(2026,2,1),\"[$$-fr-FR]mmmm\")")=="février"
+    assert s.eval("=TEXT(DATE(2026,2,1),\"[$$-409]dddd\")")=="Sunday"
+    assert s.eval("=TEXT(DATE(2026,3,1),\"[$$-407]mmmm\")")=="März"
+    assert s.eval("=TEXT(DATE(2026,3,1),\"[$$-0410]mmmm\")")=="marzo"
+    assert s.eval("=TEXT(DATE(2026,3,1),\"[$$-pt-BR]mmmm\")")=="março"
+    assert s.eval("=DATE(2026,1,7)")==before
+    let data = calculate_book("T\tSales\nL\tes\n0\t=TEXT(DATE(2025,1,1),\"mmmm\")",0.0)?
+    assert data.contains("0\t2\t1\t1\tenero\n")
+}
+
+test "explicit zero, blank cells and computed empty strings keep distinct meanings" {
+    let s = Sheet.from_tsv("1\tred\n\tblank\n0\tzero\n2\tgreen\n1\tred")?
+    s.set("A6","=\"\"")?
+    assert group_grid(mut s,"SORT(UNIQUE(A1:A5))")?=="0\n0\n1\n2"
+    assert s.eval("=COUNTIF(A1:A6,A2)")=="1"
+    assert s.eval("=COUNTIF(A1:A6,0)")=="1"
+    assert s.eval("=COUNTIF(A1:A6,\"\")")=="2"
+    assert s.eval("=VLOOKUP(A2,A1:B5,2,0)")=="zero"
+    assert s.eval("=MATCH(0,A1:A5,0)")=="3"
+    assert s.eval("=XMATCH(0,A1:A5,0)")=="2"
+    assert s.eval("=IFERROR(VLOOKUP(C2,A1:B2,2,FALSE),\"fallback\")")=="fallback"
+}
+
+test "reference functions and error codes retain errors inside IF arrays" {
+    let s = Sheet.from_tsv("#N/A\t10\t#N/A")?
+    assert group_grid(mut s,"IFNA(ERROR.TYPE({#REF!,10,#N/A}),0)")?=="4|0|7"
+    assert group_grid(mut s,"ERROR.TYPE(COLUMN(IF(A1:C1<>\"bad\",A1:C1)))")?=="7|3|7"
+    assert s.eval("=INDEX(A1:C1,MATCH(3,ERROR.TYPE(COLUMN(IF(A1:C1<>\"bad\",A1:C1))),0))")=="10"
+    assert s.eval("=COLUMN(7)")=="#VALUE!"
+}
+
+test "vector OFFSET preserves reference origin in criteria and subtotal functions" {
+    let s = Sheet.from_tsv("A\tB\tC\tD\nEast\t10\t2\t5\nWest\t30\t4\t1\nEast\t25\t1\t7")?
+    assert group_grid(mut s,"OFFSET(B2,{0;1;2},0)")?=="10\n30\n25"
+    assert group_grid(mut s,"SUBTOTAL(4,OFFSET(B2:B4,,ROW(1:3)-1,))")?=="30\n4\n7"
+    assert group_grid(mut s,"SUMIF(A2:A4,\"East\",OFFSET(A2:A4,,{1,2,3}))")?=="35|3|12"
+    assert group_grid(mut s,"COUNTIF(OFFSET(A2:A4,0,{1;2;3}),\">3\")")?=="3\n1\n2"
+    assert group_grid(mut s,"SUMIFS(OFFSET(B2:B4,0,{0,1}),A2:A4,\"West\")")?=="30|4"
+    assert group_grid(mut s,"IFERROR(OFFSET(B2,{-2;1},0),-1)")?=="-1\n30"
+    assert s.eval("=SUMPRODUCT(SUBTOTAL(9,OFFSET(B2,ROW(A2:A4)-ROW(A2),0,1)),--(A2:A4=\"East\"))")=="35"
+    let _ = s.filtered_rows.insert(1)
+    assert s.eval("=SUMPRODUCT(SUBTOTAL(9,OFFSET(B2,ROW(A2:A4)-ROW(A2),0,1)),--(A2:A4=\"East\"))")=="25"
+    assert group_grid(mut s,"SUBTOTAL(9,OFFSET(B2:B4,0,{0,1,2}))")?=="55|5|8"
+    assert group_grid(mut s,"AGGREGATE(9,6,OFFSET(B2:B4,0,{0,1,2}))")?=="55|5|8"
+}
+
+test "numeric conversions and bit operations preserve spill shape and reject invalid digits locally" {
+    let s = Sheet.from_tsv("4\n7\n8")?
+    assert group_grid(mut s,"BASE(A1:A3,{2,16},3)")?=="100|004\n111|007\n1000|008"
+    assert group_grid(mut s,"IFERROR(DECIMAL({\"10\";\" FF\"},{2,16}),-1)")?=="2|16\n-1|255"
+    assert s.eval("=DECIMAL(\"20000000000000\",16)=2^53")=="TRUE"
+    assert s.eval("=DECIMAL(REPT(\"F\",256),16)")=="#VALUE!"
+    assert s.eval("=DECIMAL(\" FF \",16)")=="#NUM!"
+    assert s.eval("=BASE(-0.5,2)")=="#NUM!"
+    assert s.eval("=BASE(4,2,-0.3)")=="#NUM!"
+    assert s.eval("=DEC2BIN(TRUE,-1)")=="#NUM!"
+    assert group_grid(mut s,"BITAND(A1:A3,{3,4})")?=="0|4\n3|4\n0|0"
+    assert group_grid(mut s,"IFERROR(BITXOR({4,4.1,2},3),0)")?=="7|0|1"
+    assert group_grid(mut s,"BITRSHIFT(12,{1.5,2,3})")?=="6|3|1"
+    assert s.eval("=BITOR(1,2.1)")=="#NUM!"
+    assert s.eval("=BITLSHIFT(2,47)")=="#NUM!"
+    assert s.eval("=BITLSHIFT(2,52)")=="0"
+    assert s.eval("=BITRSHIFT(12,-54)")=="#NUM!"
+    assert s.eval("=BITLSHIFT(0,54)")=="0"
+}
+
+test "trigonometry, standard scores and combinatorics broadcast over data and parameters" {
+    let s = Sheet.from_tsv("1\n2\n3")?
+    assert group_grid(mut s,"STANDARDIZE(A1:A3,{1,2},1)")?=="0|-1\n1|0\n2|1"
+    assert group_grid(mut s,"COMBIN(A1:A3,{0,1})")?=="1|1\n1|2\n1|3"
+    assert group_grid(mut s,"PERMUT(5,A1:A3)")?=="5\n20\n60"
+    assert group_grid(mut s,"SECH({0;0})")?=="1\n1"
+    assert s.eval("=MULTINOMIAL(90,81)")=="#NUM!"
+    assert s.eval("=MULTINOMIAL(TRUE,1)")=="#VALUE!"
+    assert s.eval("=MULTINOMIAL(,2)")=="#N/A"
+    assert s.eval("=FACTDOUBLE(TRUE)")=="#VALUE!"
+}
+
+test "text boundaries accept alternative separators and spill only on value arguments" {
+    let s = Sheet.from_tsv("aa,b-c\t,\nhi-x\t-\nabc")?
+    assert group_grid(mut s,"TEXTBEFORE(A1:A3,B1:B2,{1,-1},0,0,\"none\")")?=="aa|aa,b\nhi|hi\nnone|none"
+    assert group_grid(mut s,"TEXTAFTER(A1:A2,{\",\",\"-\"},-1)")?=="c\nx"
+    assert s.eval("=TEXTAFTER(\"aıαx\",\"I\",-1,1)")=="αx"
+    assert s.eval("=TEXTBEFORE(\"aaa\",\"aa\",-1)")=="a"
+    assert s.eval("=TEXTAFTER(\"abc\",\"\",1)")=="abc"
+    assert s.eval("=TEXTBEFORE(\"abc\",\"\",-1)")=="abc"
+    assert s.eval("=TEXTBEFORE(\"abc\",\"X\",1,0,1)")=="abc"
+    assert s.eval("=TEXTBEFORE(\"abc\",\"deft\",1,0,1,\"missing\")")=="#VALUE!"
+    assert s.eval("=TEXTBEFORE(\"abc\",\"b\",4)")=="#VALUE!"
+    assert s.eval("=TEXTBEFORE(\"abc\",\"b\",1,-1)")=="#VALUE!"
+    assert s.eval("=TEXTAFTER(\"abc\",\"deft\")")=="#N/A"
+    assert s.eval("=TEXTAFTER(A1,\",\",1,,,NA())")=="b-c"
+    assert s.eval("=TEXTAFTER(A3,\",\",,,,)")=="#N/A"
+    assert s.eval("=TEXTBEFORE(\"abc\",\"X\",1,0,0,A9)")==""
+}
+
+test "text split accepts delimiter ranges on either axis, shaped input and error padding" {
+    let s = Sheet.from_tsv("A,B;C\t,\nB-C\t;\nlast\t-")?
+    assert group_grid(mut s,"TEXTSPLIT(A1,B1:B3)")?=="A|B|C"
+    assert group_grid(mut s,"TEXTSPLIT(A1:A3,B1:B3)")?=="A\nB\nlast"
+    assert group_grid(mut s,"TEXTSPLIT(\"a/b,c:d\",{\"/\",\":\"},\",\")")?=="a|b\nc|d"
+    assert group_grid(mut s,"TEXTSPLIT(\"a,b/c;,D\",\",\",{\"/\",\";\"},TRUE,0,\"*\")")?=="a|b\nc|*\nD|*"
+    assert group_grid(mut s,"TEXTSPLIT(\"ıaИbı🐴\",{\"I\",\"и\"},,TRUE,1)")?=="a|b|🐴"
+    assert s.eval("=ERROR.TYPE(INDEX(TEXTSPLIT(\"a,b;c\",\",\",\";\",,,1/0),2,2))")=="2"
+    assert s.eval("=TEXTSPLIT(\"a:b\",\":\",\"\")")=="#VALUE!"
+    assert s.eval("=TEXTSPLIT(\"a:b\",{\":\",#NAME?})")=="#NAME?"
+    assert s.eval("=SERIESSUM(0,0,1,{2,3})")=="#NUM!"
+    assert s.eval("=SERIESSUM(-2,0.5,1,4)")=="0"
+    assert s.eval("=SERIESSUM(-2,0.5,0.5,{9;2;9;3})")=="8"
+    assert s.eval("=SERIESSUM(,1,1,{2;3})")=="0"
+    assert s.eval("=SERIESSUM(1E-100,3.1,1,1E300)")=="0"
+    assert s.eval("=SERIESSUM(1,0,1,{2,\"3\"})")=="#VALUE!"
+}
+
+test "probability distributions broadcast arguments and isolate out-of-domain values" {
+    let s = Sheet.from_tsv("0\n1\n2")?
+    assert group_grid(mut s,"ROUND(BINOM.DIST(A1:A3,2,0.5,{FALSE,TRUE})*4,0)")?=="1|1\n2|3\n1|4"
+    assert group_grid(mut s,"IFERROR(ROUND(BETA.INV({0,0.5,1},2,2)*10,0),-1)")?=="-1|5|-1"
+    assert group_grid(mut s,"POISSON.DIST(A1:A3,0,{FALSE,TRUE})")?=="1|1\n0|1\n0|1"
+    assert group_grid(mut s,"HYPGEOM.DIST({0;1;2},1,1,1,{FALSE,TRUE})")?=="0|0\n1|1\n0|1"
+    assert group_grid(mut s,"ROUND(NORM.S.DIST({0,0},{0,1})*10,0)")?=="4|5"
+    assert group_grid(mut s,"ROUND(T.DIST(0,A2:A3,TRUE)*2,0)")?=="1\n1"
+    assert s.eval("=NEGBINOM.DIST(0,1,1,FALSE)")=="#NUM!"
+    assert s.eval("=BINOM.INV(10,0,0.5)")=="#NUM!"
+    assert s.eval("=BINOM.DIST(-0.1,2,0.5,TRUE)")=="#NUM!"
+    assert s.eval("=ROUND(POISSON.DIST(1000000,1000000,TRUE),6)=0.500266")=="TRUE"
+    assert s.eval("=HYPGEOM.DIST(2,0,90,100,0)")=="0"
+    assert s.eval("=HYPGEOM.DIST(1,12,5,10,1)")=="#NUM!"
+    assert s.eval("=ERF(A1:A2)")=="#VALUE!"
+    assert s.eval("=ERF(0,)")=="#N/A"
+    assert s.eval("=ERFC.PRECISE(TRUE)")=="#VALUE!"
+}
+
+test "frequency keeps the original bin order and handles duplicate and missing thresholds" {
+    let s = Sheet.from_tsv("5\t3\n2\t1\n3\t3\n4\t5\n1")?
+    assert group_grid(mut s,"FREQUENCY(A1:A5,B1:B4)")?=="2\n1\n0\n2\n0"
+    assert group_grid(mut s,"FREQUENCY({1,2,3,4,5},{5,1,11})")?=="4\n1\n0\n0"
+    assert group_grid(mut s,"FREQUENCY(A1:A5,D1:D2)")?=="0\n5"
+    assert group_grid(mut s,"FREQUENCY({0;1;2;3},{2;TRUE;\"3\"})")?=="3\n1"
+    assert s.eval("=FREQUENCY(,B1:B4)")=="#VALUE!"
+    assert s.eval("=FREQUENCY(A1:A5,)")=="#VALUE!"
+    assert s.eval("=DEVSQ(1,)")=="0.5"
+    assert s.eval("=DEVSQ((A1,A5))")=="8"
+    assert s.eval("=MODE((A1:A5,B1:B4))")=="3"
+}
+
+test "distribution tails, explicit blanks and empty text have distinct outcomes" {
+    let s = Sheet.from_tsv("'\t32\n1\t33")?
+    assert s.eval("=VLOOKUP(D1,A1:B2,2,FALSE)")=="#N/A"
+    assert s.eval("=VLOOKUP(\"\",A1:B2,2,FALSE)")=="32"
+    assert s.eval("=MODE(A2,1,D1)")=="#VALUE!"
+    assert s.eval("=NEGBINOM.DIST(1,2,1,\"bad\")")=="#VALUE!"
+    assert s.eval("=F.DIST(0,1,1,FALSE)")=="#NUM!"
+    assert s.eval("=T.DIST(1,0.9,FALSE)")=="#DIV/0!"
+    assert s.eval("=T.DIST(1,0.9,TRUE)")=="#NUM!"
+    assert s.eval("=ROUND(T.INV.2T(1.5,10),6)=-0.699812")=="TRUE"
+    assert s.eval("=CHISQ.DIST(0,1e10,TRUE)")=="0"
+    assert s.eval("=ROUND(CHISQ.INV.RT(0.5,1e10),1)=9999999999.3")=="TRUE"
+}
+
+test "array sizes lift across the request grid and padding errors stay in place" {
+    let s = Sheet.from_tsv("1\t2\n3\t4")?
+    assert group_grid(mut s,"SEQUENCE({1;0;2},2,{3,5},4)")?=="3|5\n#VALUE!|#VALUE!\n3|5"
+    assert s.eval("=SEQUENCE(0)")=="#CALC!"
+    assert s.eval("=SEQUENCE(1048577)")=="#VALUE!"
+    assert group_grid(mut s,"WRAPROWS({1,2,3},2,NA())")?=="1|2\n3|#N/A"
+    assert group_grid(mut s,"WRAPCOLS({1;2;3},2,1/0)")?=="1|3\n2|#DIV/0!"
+    assert group_grid(mut s,"WRAPROWS({1;2;3},8)")?=="1|2|3"
+    assert group_grid(mut s,"WRAPCOLS({1,2,3},8)")?=="1\n2\n3"
+    assert group_grid(mut s,"WRAPROWS({1,2,3},2,)")?=="1|2\n3|#N/A"
+    assert s.eval("=WRAPROWS(A1:B1,0)")=="#NUM!"
+    assert group_grid(mut s,"EXPAND(1,2,2,#REF!)")?=="1|#REF!\n#REF!|#REF!"
+    assert group_grid(mut s,"EXPAND(1,{1;0},{2,0})")?=="1|#VALUE!\n#VALUE!|#VALUE!"
+    assert group_grid(mut s,"DROP(1,{1;0},{1,0})")?=="#CALC!|#CALC!\n#CALC!|1"
+    assert group_grid(mut s,"TAKE(1,{1;0},{1,0})")?=="1|#CALC!\n#CALC!|#CALC!"
+    assert group_grid(mut s,"TOROW(A1:B2,0,{1,0})")?=="1|1"
+    assert s.eval("=TAKE(,1,1)")=="#VALUE!"
+}
+
+test "operator faults broadcast on either side, also inside parentheses and lambdas" {
+    let s = Sheet.from_tsv("3\t4\n1\t0")?
+    assert group_grid(mut s,"IFERROR(A1:B2+(1/0),7)")?=="7|7\n7|7"
+    assert group_grid(mut s,"IFNA(NA()^A1:B1,0)")?=="0|0"
+    assert group_grid(mut s,"(1/0)&A1:A2")?=="#DIV/0!\n#DIV/0!"
+    assert group_grid(mut s,"IFERROR(1/0=A1:B2,FALSE)")?=="FALSE|FALSE\nFALSE|FALSE"
+    assert s.eval("=SUM(IFERROR((A1:B2-AVERAGE(C1:C2))/10,2))")=="8"
+    assert s.eval("=SUM(IFERROR(LAMBDA(r,r/NA())(A1:B1),3))")=="6"
+    assert s.eval("=AND((A1:B1,A2))")=="TRUE"
+    assert s.eval("=AND((A1:B1,B2))")=="FALSE"
+    assert s.eval("=IF(FALSE,1/0,{4;7})")=="4"
+    assert s.eval("=1/0+NA()")=="#DIV/0!"
+}
+
+test "formula inspection keeps address metadata without evaluating formulas" {
+    let s = Sheet.from_tsv("=4+5\ttext\n=1/0\t=ISFORMULA(INDIRECT(\"B2\"))")?
+    assert group_grid(mut s,"ISFORMULA(A1:B2)")?=="TRUE|FALSE\nTRUE|TRUE"
+    assert group_grid(mut s,"FORMULATEXT(A1:B1)")?=="=4+5|#N/A"
+    assert s.eval("=B2")=="TRUE"
+    assert s.eval("=FORMULATEXT(OFFSET(A1,1,0))")=="=1/0"
+    let r = calculate_book("T\tTest\n0\t=1+1\n16384\t=5-1\n16385\t=FORMULATEXT(@A:A)\n",0.0)?
+    assert r.contains("16385\t2\t1\t1\t=5-1\n")
+}
+
+test "percent ranks interpolate and broadcast precision without re-sorting the sample" {
+    let s = Sheet.new()
+    assert group_grid(mut s,"PERCENTRANK.INC({1,4,2,3},{1;2;2.5;5},{1,3})")?=="0|0\n0.3|0.333\n0.5|0.5\n#N/A|#N/A"
+    assert group_grid(mut s,"PERCENTRANK.EXC({2,4,6,8},{5,6},{2;0})")?=="0.5|0.6\n#NUM!|#NUM!"
+    assert s.eval("=PERCENTRANK.EXC({8},8)")=="1"
+    assert s.eval("=PERCENTRANK.INC({8},9)")=="#N/A"
+    assert s.eval("=PERCENTRANK({5,10,10,15,20},10,42)")=="0.25"
+    assert s.eval("=PERCENTRANK({1,2,3,4},2,)")=="0.333"
+}
+
+test "FREQUENCY ignores failed boundaries while propagating errors in the sample" {
+    let s = Sheet.from_tsv("21\t13\t9\t=\"\"")?
+    assert s.eval("=LOOKUP(1,1/FREQUENCY(0,ABS(A1:D1-11)),A1:D1)")=="13"
+    assert group_grid(mut s,"FREQUENCY({1;2;3},{2,#N/A,3,#DIV/0!})")?=="2\n1\n0"
+    assert group_grid(mut s,"FREQUENCY({0;2},{#N/A})")?=="1\n1"
+    assert s.eval("=FREQUENCY({0;2},NA())")=="#N/A"
+    assert s.eval("=FREQUENCY({1;2},#NAME?)")=="#NAME?"
+    assert group_grid(mut s,"FREQUENCY(\"3\",{1;2})")?=="0\n0\n0"
+    assert group_grid(mut s,"FREQUENCY(TRUE,{1;2})")?=="0\n0\n0"
+    assert s.eval("=FREQUENCY({1,#REF!,3},4)")=="#REF!"
+    assert s.eval("=FREQUENCY(3,SEQUENCE(800,800))")=="#SIZE!"
+    s.set("F1","=FREQUENCY(2,F1)")?
+    assert s.get("F1")?=="#CYCLE!"
+}
+
+test "FREQUENCY resolves both inputs before scanning cells and distinguishes a union from a vector of references" {
+    let s = Sheet.new()
+    s.set("A1","1")?
+    s.set("A2","2")?
+    s.set("A3","=NA()")?
+    s.set("A4","5")?
+    s.set("B1","2")?
+    s.set("B2","3")?
+    s.set("B3","=1/0")?
+    assert s.eval("=FREQUENCY(A3,1/0)")=="#DIV/0!"
+    assert s.eval("=FREQUENCY({1;#N/A},)")=="#VALUE!"
+    assert s.eval("=FREQUENCY(1/0,)")=="#DIV/0!"
+    assert s.eval("=FREQUENCY(,1/0)")=="#VALUE!"
+    assert s.eval("=FREQUENCY(A1:A4,OFFSET(B1,{0;1},0))")=="#VALUE!"
+    assert s.eval("=FREQUENCY(A1:A2,OFFSET(B1,{1},0))")=="#VALUE!"
+    assert s.eval("=FREQUENCY(A1:A2,INDIRECT({\"B1\";\"B2\"}))")=="#VALUE!"
+    assert group_grid(mut s,"FREQUENCY((A1:A2,A4),(B1,B2))")?=="2\n0\n1"
+    assert group_grid(mut s,"FREQUENCY((A1:A2,A4),OFFSET(B1,1,0))")?=="2\n1"
+    assert group_grid(mut s,"FREQUENCY((A1:A2,A4),B3)")?=="0\n3"
+    assert group_grid(mut s,"FREQUENCY(OFFSET(A1,{0;3},0),B1:B3)")?=="1\n0\n1"
+}

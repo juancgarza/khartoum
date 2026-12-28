@@ -47,7 +47,10 @@ priv fn beta_inverse(p: f64,a: f64,b: f64) -> f64 fails { Fault } {
     if p==0.0 || p==1.0 { return p }
     let lo = 0.0
     let hi = 1.0
-    for _ in 0..256 {
+    // Bisection from a unit bracket needs one step per exponent bit
+    // of range before relative precision starts improving. Tiny lower
+    // tails can require over a thousand steps. Stop at adjacent doubles.
+    for _ in 0..1076 {
         let mid = (lo+hi)*0.5
         if mid==lo || mid==hi { break }
         if beta_cdf(mid,a,b)?<p { lo = mid } else { hi = mid }
@@ -56,55 +59,84 @@ priv fn beta_inverse(p: f64,a: f64,b: f64) -> f64 fails { Fault } {
 }
 
 priv fn student_tail(t: f64,df: f64) -> f64 fails { Fault } {
-    let tail = 0.5*beta_cdf(df/(df+t*t),0.5*df,0.5)?
+    if df==1.0 {
+        if t==0.0 { return 0.5 }
+        let p=std.f64.atan(1.0/std.f64.abs(t))/std.f64.PI
+        return if t<0.0 { 1.0-p } else { p }
+    }
+    let square = t*t
+    let tail = if square<1.0 {
+        0.5*(1.0-beta_cdf(square/(df+square),0.5,0.5*df)?)
+    } else { 0.5*beta_cdf(df/(df+square),0.5*df,0.5)? }
     if t<0.0 { 1.0-tail } else { tail }
 }
 
 priv fn student_two_inv(p: f64,df: f64) -> f64 fails { Fault } {
+    if p==0.0 && df==1.0 { fail Fault {code:"#DIV/0!"} }
     if p<=0.0 || p>1.0 { fail Fault { code: "#NUM!" } }
+    if p==1.0 { return 0.0 }
+    // The Cauchy and two-degree cases have closed forms. Avoid squaring
+    // an extreme quantile and subtracting a tail probability from one.
+    if df==1.0 {
+        if p>0.5 { return std.f64.tan((1.0-p)*(std.f64.PI*0.5)) }
+        return 1.0/std.f64.tan(p*(std.f64.PI*0.5))
+    }
+    if df==2.0 { return std.f64.sqrt(2.0)*(1.0-p)/std.f64.sqrt(p*(2.0-p)) }
+    if p>0.5 {
+        let v = beta_inverse(1.0-p,0.5,0.5*df)?
+        return std.f64.sqrt(df*v/(1.0-v))
+    }
     let v = beta_inverse(p,0.5*df,0.5)?
     if v<=0.0 { fail Fault { code: "#NUM!" } }
-    std.f64.sqrt(df*(1.0-v)/v)
+    std.f64.sqrt(df*(1.0-v))/std.f64.sqrt(v)
 }
 
 priv fn f_tail(x: f64,a: f64,b: f64) -> f64 fails { Fault } {
     beta_cdf(b/(b+a*x),0.5*b,0.5*a)?
 }
 
-priv fn beta_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64 fails { Fault } {
-    count_args(args,2,6)?
-    let x = optional_number(mut sheet,args,0,0.0,depth)?
-    let a = optional_number(mut sheet,args,1,0.0,depth)?
-    let b = optional_number(mut sheet,args,2,0.0,depth)?
+priv fn beta_function(op: str,args: Vec<Value>,rules: DateInput) -> f64 fails { Fault } {
+    count_values(args,2,6)?
+    let x = optional_numeric(args,0,0.0,rules)?
+    let a = optional_numeric(args,1,0.0,rules)?
+    let b = if op=="T.DIST" { 0.0 } else { optional_numeric(args,2,0.0,rules)? }
     if op.starts_with("BETA") {
         let offset: u64 = if op=="BETA.DIST" { 4 } else { 3 }
-        count_args(args,offset,offset+2)?
-        let lo = optional_number(mut sheet,args,offset,0.0,depth)?
-        let hi = optional_number(mut sheet,args,offset+1,1.0,depth)?
+        count_values(args,offset,offset+2)?
+        let lo = optional_numeric(args,offset,0.0,rules)?
+        let hi = optional_numeric(args,offset+1,1.0,rules)?
         if hi<=lo || a<=0.0 || b<=0.0 { fail Fault { code: "#NUM!" } }
-        if op.ends_with("INV") { return lo+(hi-lo)*beta_inverse(x,a,b)? }
+        if op.ends_with("INV") {
+            if x<=0.0 || x>=1.0 { fail Fault {code:"#NUM!"} }
+            return lo+(hi-lo)*beta_inverse(x,a,b)?
+        }
         let t = (x-lo)/(hi-lo)
         if t<0.0 || t>1.0 { fail Fault { code: "#NUM!" } }
-        if offset==3 || option_at(mut sheet,args,3,false,depth)? { return beta_cdf(t,a,b)? }
+        if offset==3 || optional_flag(args,3,false)? { return beta_cdf(t,a,b)? }
         if t==0.0 || t==1.0 {
             let edge = if t==0.0 { a } else { b }
             if edge<1.0 { fail Fault { code: "#NUM!" } }
-            return if edge==1.0 { (a+b-1.0)/(hi-lo) } else { 0.0 }
+            // Excel's density at the boundary is not the one-sided
+            // analytic limit. Its standard interval rejects a unit shape.
+            // Its scaled interval returns zero there. CDFs are separate.
+            if edge==1.0 && lo==0.0 && hi==1.0 { fail Fault {code:"#NUM!"} }
+            return 0.0
         }
         return std.f64.exp((a-1.0)*std.f64.ln(t)+(b-1.0)*std.f64.ln(1.0-t)-log_beta(a,b)?)/(hi-lo)
     }
     if op=="CONFIDENCE.T" {
-        count_args(args,3,3)?
+        count_values(args,3,3)?
         if x<=0.0 || x>=1.0 || a<=0.0 || b<1.0 { fail Fault { code: "#NUM!" } }
         if b<2.0 { fail Fault { code: "#DIV/0!" } }
         let size = std.f64.trunc(b)
         return student_two_inv(x,size-1.0)?*a/std.f64.sqrt(size)
     }
     let df = std.f64.trunc(a)
-    if df<1.0 || df>=1e10 { fail Fault { code: "#NUM!" } }
+    if op=="T.DIST" && df==0.0 && a>=0.0 && !optional_flag(args,2,false)? { fail Fault {code:"#DIV/0!"} }
+    if df<1.0 || df>1e10 { fail Fault { code: "#NUM!" } }
     if op.starts_with("F") {
         let n: u64 = if op=="F.DIST" { 4 } else { 3 }
-        count_args(args,n,n)?
+        count_values(args,n,n)?
         let df2 = std.f64.trunc(b)
         if df2<1.0 || df2>=1e10 || x<0.0 { fail Fault { code: "#NUM!" } }
         if op.contains("INV") {
@@ -116,23 +148,27 @@ priv fn beta_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> f64
         }
         if op!="F.DIST" { return f_tail(x,df,df2)? }
         let t = x*df/df2
-        if option_at(mut sheet,args,3,false,depth)? { return beta_cdf(t/(1.0+t),df*0.5,df2*0.5)? }
+        if optional_flag(args,3,false)? { return beta_cdf(t/(1.0+t),df*0.5,df2*0.5)? }
         if x==0.0 {
-            if df<2.0 { fail Fault { code: "#DIV/0!" } }
+            if df<2.0 { fail Fault { code: "#NUM!" } }
             return if df==2.0 { 1.0 } else { 0.0 }
         }
         return std.f64.exp(0.5*df*std.f64.ln(t)-0.5*(df+df2)*std.f64.ln(1.0+t)-log_beta(df*0.5,df2*0.5)?)/x
     }
     let n: u64 = if op=="TDIST" || op=="T.DIST" { 3 } else { 2 }
-    count_args(args,n,n)?
+    count_values(args,n,n)?
     if op=="T.INV" {
+        if x==0.0 && df==1.0 { fail Fault {code:"#DIV/0!"} }
         if x<=0.0 || x>=1.0 { fail Fault { code: "#NUM!" } }
         if x<0.5 { return -student_two_inv(2.0*x,df)? }
         return student_two_inv(2.0*(1.0-x),df)?
     }
-    if op=="TINV" || op=="T.INV.2T" { return student_two_inv(x,df)? }
+    if op=="TINV" || op=="T.INV.2T" {
+        if x>1.0 && x<2.0 { return -student_two_inv(2.0-x,df)? }
+        return student_two_inv(x,df)?
+    }
     if op=="T.DIST" {
-        if option_at(mut sheet,args,2,false,depth)? { return student_tail(-x,df)? }
+        if optional_flag(args,2,false)? { return student_tail(-x,df)? }
         return std.f64.exp(-log_beta(0.5,df*0.5)?-0.5*(df+1.0)*std.f64.ln(1.0+x*x/df))/std.f64.sqrt(df)
     }
     if op=="T.DIST.RT" { return student_tail(x,df)? }

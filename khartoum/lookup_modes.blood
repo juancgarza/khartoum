@@ -1,0 +1,217 @@
+namespace khartoum
+
+// A binary search relies on a sorted lookup vector, just as in Excel.
+// Retain the closest qualifying neighbour while narrowing the interval.
+// Missing values at the bottom of a full column do not require a scan.
+priv fn binary_lookup(mut sheet: Sheet,plan: Lookup,key: Value,depth: u64) -> u64 {
+    let w = plan.keys.area.width()
+    let count = if plan.vertical { plan.keys.area.height() } else { w }
+    let stride: u64 = if plan.vertical { w } else { 1 }
+    let lo: u64 = 0
+    let hi = if plan.vertical { populated_rows(sheet,plan.keys) } else { count }
+    let best = count
+    let exact = count
+    while lo<hi {
+        // The last candidate is hi-1. Bisect both inclusive endpoints,
+        // rounding down when an even number of candidates remains.
+        let mid = lo+(hi-lo-1)/2
+        let candidate = item(mut sheet,plan.keys,mid*stride,depth)
+        if !candidate.error.is_empty() || blank(candidate) {
+            hi = mid
+            continue
+        }
+        let cmp = lookup_compare(sheet,candidate,key)
+        // Within equal keys, retain the first entry in ascending
+        // order (the rightmost entry for a descending array).
+        if cmp==0 {
+            exact = mid
+            if plan.search>0 { hi=mid } else { lo=mid+1 }
+            continue
+        }
+        if (cmp<0 && plan.mode == -1) || (cmp>0 && plan.mode==1) { best = mid }
+        if (cmp<0)==(plan.search>0) { lo = mid+1 } else { hi = mid }
+    }
+    if exact<count { exact } else { best }
+}
+
+// Compile once per lookup pattern and reuse the matcher across candidates.
+// This mode is case-sensitive. A pattern may opt in to (?i) itself.
+priv fn regex_lookup(mut sheet: Sheet,plan: Lookup,key: Value,depth: u64) -> u64 fails { Fault } {
+    if !key.string { return if plan.vertical { plan.keys.area.height() } else { plan.keys.area.width() } }
+    if key.text.len()>4096 { fail Fault {code:"#SIZE!"} }
+    let re = regex.pike_unicode(key.text) ?? { fail Fault {code:"#VALUE!"} }
+    let work = re.work()
+    let w = plan.keys.area.width()
+    let count = if plan.vertical { plan.keys.area.height() } else { w }
+    let size = if plan.vertical { populated_rows(sheet,plan.keys) } else { count }
+    for i in 0..size {
+        let pos = if plan.search<0 { size-i-1 } else { i }
+        let candidate = item(mut sheet,plan.keys,if plan.vertical { pos*w } else { pos },depth)
+        if !candidate.string || !candidate.error.is_empty() { continue }
+        if candidate.text.len()>1048576 { fail Fault {code:"#SIZE!"} }
+        if regex.captures(re,mut work,candidate.text).is_some() { return pos }
+    }
+    count
+}
+
+// A single search can return a row of fields from a worksheet. With a
+// grid of search keys Excel takes the leading return field at each hit.
+// Preserve expression errors separately from invalid field positions.
+// A position outside the table matters only after a successful search.
+priv fn classic_field_value(mut sheet: Sheet,arg: str,limit: u64,many: bool,depth: u64) -> Value fails { Fault } {
+    if arg.is_empty() { return number(1.0) }
+    if !explicit_array(arg) && (try resolve_region(mut sheet,arg,depth)) is .Ok(area) {
+        watch_region(mut sheet,area)
+        if area.width()>1 && area.height()>1 { return number((limit+1).to_f64()) }
+        if area.size()>1 && !many { return array_region(mut sheet,area,depth)? }
+        let v = evaluate(mut sheet,area.key(0),depth)
+        if !v.error.is_empty() || (v.string && !(try integer_value(v,date_input(sheet))).is_ok()) { return number((limit+1).to_f64()) }
+        v.matrix = 0
+        return v
+    }
+    argument_value(mut sheet,arg,depth)
+}
+
+// Legacy approximate MATCH, VLOOKUP and HLOOKUP search an ordered axis.
+// Ascending searches use the last equal key. Descending MATCH uses the
+// first equal key, or the last larger key when there is no exact hit.
+// A sparse axis can contain holes, errors and other value types. Cache
+// the stretches we skip by key type within this one evaluation. Preserve
+// source coordinates and never sort an unsorted input behind the user.
+priv fn classic_sorted(mut sheet: Sheet,plan: Lookup,key: Value,mut index: LookupIndex,depth: u64) -> u64 fails { Fault } {
+    let w = plan.keys.area.width()
+    let n = if plan.vertical { plan.keys.area.height() } else { w }
+    let stride: u64 = if plan.vertical { w } else { 1 }
+    let lo: u64 = 0
+    let hi = if plan.vertical { populated_rows(sheet,plan.keys) } else { n }
+    let down = plan.mode==1
+    let first = down
+    let best = n
+    let exact = n
+    let kind: u64 = if key.logical { 2 } else if key.string { 1 } else { 0 }
+    while lo<hi {
+        let mid = if first { lo } else { lo+(hi-lo-1)/2 }
+        let slot = 3*mid+kind
+        let i = mid
+        if index.use_index && index.gaps.lookup(slot) is .Some(next) { i = std.num.min(hi,next) }
+        let order: i64 = 0
+        while i<hi {
+            index.comparisons += 1
+            if index.comparisons>32000000 { fail Fault {code:"#SIZE!"} }
+            let value = item(mut sheet,plan.keys,i*stride,depth)
+            if !value.error.is_empty() || blank(value) || value.string!=key.string || value.logical!=key.logical {
+                i += 1
+                continue
+            }
+            order = lookup_compare(sheet,value,key)
+            break
+        }
+        if index.use_index && i>mid && index.gaps.len()<65536 { index.gaps.insert(slot,i) }
+        if i==hi { hi = mid
+            continue }
+        if first && order==0 { return i }
+        first = false
+        if order==0 {
+            exact = i
+            if down { hi = mid } else { lo = i+1 }
+        } else if (down && order>0) || (!down && order<0 && exact==n) {
+            best = i
+            lo = i+1
+        } else { hi = mid }
+    }
+    if exact<n { exact } else { best }
+}
+
+priv fn lookup_field(value: Value,limit: u64,rules: DateInput) -> u64 fails { Fault } {
+    let index = integer_value(value,rules)?
+    if index<1 { fail Fault {code:"#VALUE!"} }
+    if index.to_u64()>limit { fail Fault {code:"#REF!"} }
+    index.to_u64()-1
+}
+
+// VLOOKUP and HLOOKUP can request several result columns or rows. Resolve
+// each key and match option first, then broadcast the requested fields over
+// those positions. This keeps a wide result from repeating an entire scan.
+priv fn classic_grid(mut sheet: Sheet,op: str,table: Operand,key: Value,fields: Value,approx: Value,depth: u64) -> Value fails { Fault } {
+    let vertical = op=="VLOOKUP"
+    let w = table.area.width()
+    let h = table.area.height()
+    let count = if vertical { h } else { w }
+    let limit = if vertical { w } else { h }
+    let keys = as_operand(sheet,key)
+    let modes = as_operand(sheet,approx)
+    let dx = std.num.max(keys.area.width(),modes.area.width())
+    let dy = std.num.max(keys.area.height(),modes.area.height())
+    let n = pair_size(sheet,dx,dy,keys,modes)?
+    let probes = if vertical { populated_rows(sheet,table) } else { w }
+    let index_cache = lookup_index(n,probes)
+    let plan = Lookup {op:op.clone(),vertical,keys:table.clone(),values:table.clone(),mode:2,search:1,field:0,has_result:false,fallback:""}
+    let hits: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let result = try {
+            let test_value = broadcast(mut sheet,modes,i%dx,i/dx,depth)
+            plan.mode = if truth(test_value)? { -1 } else { 2 }
+            let request = broadcast(mut sheet,keys,i%dx,i/dx,depth)
+            if !request.error.is_empty() { fail Fault {code:request.error} }
+            if !table.range && !table.value.singleton {
+                if !table.value.error.is_empty() { fail Fault {code:table.value.error.clone()} }
+                fail Fault {code:if table.value.string { "#VALUE!" } else { "#N/A" }}
+            }
+            let index = lookup_position(mut sheet,plan,request,mut index_cache,depth)?
+            if index==count { fail Fault {code:"#N/A"} }
+            number(index.to_f64())
+        } catch { Fault {code} => Value {error:code} }
+        hits.push(move result)
+    }
+    let coordinates = matrix_rows(mut sheet,dx,dy,hits)?
+    let positions = as_operand(sheet,coordinates)
+    let indexes = as_operand(sheet,fields)
+    let cols = std.num.max(dx,indexes.area.width())
+    let rows = std.num.max(dy,indexes.area.height())
+    let size = pair_size(sheet,cols,rows,positions,indexes)?
+    let rules = date_input(sheet)
+    let data: Vec<Value> = Vec.with_capacity(size)
+    for i in 0..size {
+        let result = try {
+            let index_value = broadcast(mut sheet,indexes,i%cols,i/cols,depth)
+            if !index_value.error.is_empty() { fail Fault {code:index_value.error} }
+            if index_value.string { let _ = integer_value(index_value,rules)? }
+            let pos = broadcast(mut sheet,positions,i%cols,i/cols,depth)
+            if !pos.error.is_empty() { fail Fault {code:pos.error} }
+            let field = lookup_field(index_value,limit,rules)?
+            let index = pos.number.to_u64()
+            let result = fetch(mut sheet,table,if vertical { index*w+field } else { field*w+index },depth)?
+            if blank(result) { number(0.0) } else { result }
+        } catch { Fault {code} => Value {error:code} }
+        if cols*rows==1 {
+            if !result.error.is_empty() { fail Fault {code:result.error} }
+            return result
+        }
+        data.push(move result)
+    }
+    matrix_rows(mut sheet,cols,rows,data)?
+}
+
+test "LOOKUP distinguishes a result array from an anchored worksheet vector" {
+    let s = Sheet.from_tsv("1\tNorth\t10\n2\tWest\t20\n3\tEast\t30")?
+    assert s.eval("=LOOKUP(3,A1:A3,B1:B2)")=="East"
+    assert s.eval("=LOOKUP(2,A1:B3,C1:C3)")=="20"
+    assert s.eval("=LOOKUP(2,A1:A3,B1:C3)")=="#N/A"
+    assert s.eval("=LOOKUP(2,{1,2,3},{10,20})")=="20"
+    assert s.eval("=LOOKUP(3,{1,2,3},{10,20})")=="#N/A"
+    assert s.eval("=LOOKUP(2,{1,2,3},{10,20,30,40})")=="20"
+    assert s.eval("=LOOKUP(3,A1:A3,D1:D2)")=="0"
+    assert s.eval("=XLOOKUP(FALSE,{1;\"A\";TRUE},{10;20;30},,-1)")=="20"
+    assert s.eval("=XMATCH(\"A\",{1;3;5},-1,2)")=="3"
+    assert s.eval("=XMATCH(9,{\"A\";\"B\"},1,2)")=="1"
+}
+
+test "sorted binary lookups pick a consistent duplicate and XLOOKUP skips an unfilled key" {
+    let s = Sheet.from_tsv("\tunused\n0\tzero\n=\"\"\tempty")?
+    assert s.eval("=XLOOKUP(0,A1:A3,B1:B3)")=="zero"
+    assert s.eval("=XLOOKUP(\"\",A1:A3,B1:B3)")=="empty"
+    assert s.eval("=XMATCH(2,{1,2,2,2,3},0,2)")=="2"
+    assert s.eval("=XMATCH(2,{3,2,2,2,1},0,-2)")=="4"
+    assert s.eval("=XLOOKUP(2,{1,2,2,2,3},{1,2,3,4,5},,1,2)")=="2"
+    assert s.eval("=LOOKUP(2,{1,3,2},{20,30,40})")=="20"
+}

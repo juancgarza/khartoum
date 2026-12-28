@@ -1,0 +1,94 @@
+namespace khartoum
+
+// A conditional column is an ordered set of typed comparisons. Resolve
+// every input and outcome column once, including the unselected branches.
+priv struct DataCase {
+    field: u64,
+    criterion: DataStep,
+    value: u64,
+}
+
+priv fn data_case_result(frame: DataFrame,v: str) -> u64 fails { Fault } {
+    if v.starts_with("c") { return data_column(frame,v[1..])? }
+    frame_check(DataFrame { columns:["Result"],cells:[v.clone()] })?
+    frame.columns.len()
+}
+
+priv fn data_cases(frame: DataFrame,step: DataStep) -> DataFrame fails { Fault } {
+    let branches: Vec<DataCase> = []
+    let args = step.args.len()
+    if args<5 || args%4!=1 || args>257 || step.labels.len()!=1 {
+        fail Fault { code:"Use 1–64 conditions, one fallback and one result column." }
+    }
+    let width = frame.columns.len()
+    let n = frame_rows(frame)
+    frame_budget(width+1,n)?
+    for j in 0..args/4 {
+        let i = j*4
+        let key = step.args[i].clone()
+        let mode = step.args[i+1].clone()
+        if !matches(" eq ne lt le gt ge begins ends contains excludes empty present valid error ",mode) {
+            fail Fault { code:"Check the comparison in condition ${j+1}." }
+        }
+        let criterion = DataStep {op:"filter",mode,fields:[key.clone()],args:[step.args[i+2].clone()],ignore_case:step.ignore_case}
+        frame_check(DataFrame { columns:["Test"],cells:[step.args[i+2].clone()] })?
+        branches.push(DataCase {field:data_column(frame,key)?,criterion,value:data_case_result(frame,step.args[i+3])?})
+    }
+    let last = data_case_result(frame,step.args[args-1])?
+    let out = DataFrame { columns:frame.columns.clone() }
+    out.columns.push(step.labels[0].clone())
+    frame_check(out)?
+    let size: u64 = 0
+    for i in 0..n {
+        let offset = i*width
+        for j in 0..width { out.cells.push(frame.cells[offset+j].clone()) }
+        let source = last
+        let literal = args-1
+        for j in 0..branches.len() {
+            let rule = branches[j].field
+            if data_match(frame.cells[offset+rule],branches[j].criterion)? {
+                source = branches[j].value
+                literal = j*4+3
+                break
+            }
+        }
+        let result = if source<width { frame.cells[offset+source].clone() } else { step.args[literal].clone() }
+        data_cost(mut size,result)?
+        out.cells.push(move result)
+    }
+    out
+}
+
+// Extract one item without widening the table. M's optional item access
+// yields null beyond either end of the list. Preserve actual empty text.
+priv fn data_extract(frame: DataFrame,fields: Vec<u64>,step: DataStep) -> DataFrame fails { Fault } {
+    if fields.len()!=1 || step.labels.len()!=1 || step.args.len()!=2 || step.args[0].is_empty() ||
+       !matches(" first last ",step.mode) || !matches(" raw csv ",step.args[1]) ||
+       step.count<0 || step.count>32767 || (step.args[1]=="csv" && (step.args[0].contains("\"") || step.args[0].len()>128)) {
+        fail Fault { code:"Choose a text column, delimiter and position." }
+    }
+    let w = frame.columns.len()
+    let n = frame_rows(frame)
+    let index = step.count.to_u64()
+    frame_budget(w+1,n)?
+    let out = DataFrame { columns:frame.columns.clone() }
+    out.columns.push(step.labels[0].clone())
+    frame_check(out)?
+    let size: u64 = 0
+    for i in 0..n {
+        let offset = i*w
+        for j in 0..w { out.cells.push(frame.cells[offset+j].clone()) }
+        let raw = frame.cells[offset+fields[0]].clone()
+        if raw.is_empty() || raw.starts_with("e") {
+            out.cells.push(move raw)
+            continue
+        }
+        let pieces = data_parts(raw,step.args[0],"every",step.args[1]=="csv")?
+        if pieces.len()<=index { out.cells.push("")
+            continue }
+        let k = if step.mode=="last" { pieces.len()-1-index } else { index }
+        data_cost(mut size,pieces[k])?
+        out.cells.push(pieces[k].clone())
+    }
+    out
+}

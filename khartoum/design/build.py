@@ -34,6 +34,7 @@ def interactive():
     # Use the actual navigation, command palette, charts and SQL display.
     template='\n'.join([
         chunk("worksheet.js","const $","document\n"),
+        chunk("references.js","const col =","function* formulaWords"),
         chunk("worksheet.js","const seq","const parse"),
         chunk("worksheet.js","const sheet =","const key ="),
         chunk("worksheet.js","function demo()","let book ="),
@@ -66,7 +67,16 @@ def interactive():
     assert '</script' not in js.lower()
     palette=read(WEB/'palette.css')
     palette=re.sub(r'@font-face[^\n]+\n','',palette)
-    css=palette+'\n'+'\n'.join(read(WEB/file) for file in ['style.css','studio.css','shell.css','workspace.css','compare.css','stream-groups.css'])+read(HERE/'prototype.css')+read(WEB/'appearance.css')
+    # The sandbox uses an ordinary table and the budget charts. Omit the
+    # virtual grid and full editor dialogs, including the chart designer.
+    sheet_css=read(WEB/'style.css')
+    base=sheet_css[:sheet_css.index('/* Only a window of cells')]
+    formula=chunk('style.css','#bar textarea{','#editor{')
+    readonly=chunk('style.css','#bar textarea[readonly]{','\n')
+    panels=chunk('style.css','.panel{','#finder{')
+    css='\n'.join([palette,base,formula,readonly,panels,
+        *(read(WEB/file) for file in ['studio.css','shell.css','workspace.css',
+          'compare.css','stream-groups.css']),read(HERE/'prototype.css'),read(WEB/'appearance.css')])
     reg=b64encode((WEB/'fonts/openmono-regular-latin.woff2').read_bytes()).decode()
     font='@font-face{font-family:OpenMono;font-weight:400;font-display:swap;src:url("data:font/woff2;base64,'+reg+'") format("woff2")}\n'
     license=read(WEB/'fonts/Anton-OFL.txt')+'\n'+read(WEB/'fonts/OpenMono-OFL.txt')+'\n'+read(WEB/'lucide-license.txt')

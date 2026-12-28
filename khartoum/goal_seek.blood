@@ -1,0 +1,106 @@
+namespace khartoum
+
+@derive(Copy)
+priv struct SeekGoal { output: u64 = BAND_BASE, changing: u64 = BAND_BASE, target: f64 = 0.0 }
+
+@derive(Copy)
+priv struct TrialPoint { x: f64, y: f64 = 0.0, valid: bool = false }
+
+priv fn goal_probe(mut sheet: Sheet,goal: SeekGoal,x: f64) -> TrialPoint {
+    if !std.f64.is_finite(x) || sheet.trial_reads>=4000000 { return TrialPoint { x } }
+    let v = trial_result(mut sheet,goal.output,goal.changing,BAND_BASE,number(x),Value {},0)
+    if !v.numeric || !v.error.is_empty() || !std.f64.is_finite(v.number) { return TrialPoint { x } }
+    TrialPoint { x,y: v.number,valid: true }
+}
+
+priv fn reached(p: TrialPoint,goal: SeekGoal) -> bool {
+    p.valid && std.f64.abs(p.y-goal.target)<=1e-10*std.f64.max(1.0,std.f64.abs(goal.target))
+}
+
+priv fn surrounds(a: TrialPoint,b: TrialPoint,goal: SeekGoal) -> bool {
+    a.valid && b.valid && (a.y<goal.target)!=(b.y<goal.target)
+}
+
+// Keep the two sides of a sign change. A tiny interval is not evidence of
+// success at a jump or pole. Only an evaluated result can meet the goal.
+priv fn seek_bracket(mut sheet: Sheet,goal: SeekGoal,a: TrialPoint,b: TrialPoint) -> TrialPoint {
+    let left = a
+    let right = b
+    for _ in 0..80 {
+        let x = left.x*0.5+right.x*0.5
+        if x==left.x || x==right.x { break }
+        let middle = goal_probe(mut sheet,goal,x)
+        if !middle.valid || reached(middle,goal) { return middle }
+        if surrounds(left,middle,goal) { right = middle } else { left = middle }
+    }
+    TrialPoint { x: a.x }
+}
+
+priv fn seek_line(mut sheet: Sheet,goal: SeekGoal,a: TrialPoint,b: TrialPoint) -> TrialPoint {
+    let old = a
+    let last = b
+    for _ in 0..28 {
+        if reached(last,goal) { return last }
+        if !last.valid || old.y==last.y { break }
+        let x = last.x+(goal.target-last.y)/(old.y-last.y)*(old.x-last.x)
+        if x==last.x || x==old.x { break }
+        let next = goal_probe(mut sheet,goal,x)
+        if reached(next,goal) { return next }
+        if surrounds(old,last,goal) { return seek_bracket(mut sheet,goal,old,last) }
+        old = last
+        last = next
+    }
+    TrialPoint { x: a.x }
+}
+
+// Try a secant from a small local perturbation first. Also search in
+// both directions for brackets, including across a flat rounded region.
+priv fn solve_goal(mut sheet: Sheet,goal: SeekGoal,start: f64) -> TrialPoint fails { Fault } {
+    let initial = goal_probe(mut sheet,goal,start)
+    if !initial.valid { fail Fault { code: "The result formula must return a number." } }
+    if reached(initial,goal) { return initial }
+    let step = std.f64.max(1.0,std.f64.abs(start))*0.0001
+    let upper = initial
+    let lower = initial
+    let tried = false
+    for _ in 0..60 {
+        for sign in [1.0f64,-1.0] {
+            let prior = if sign>0.0 { upper } else { lower }
+            let point = goal_probe(mut sheet,goal,start+sign*step)
+            if reached(point,goal) { return point }
+            if !point.valid { continue }
+            if !tried && point.y!=prior.y {
+                tried = true
+                let candidate = seek_line(mut sheet,goal,prior,point)
+                if reached(candidate,goal) { return candidate }
+            } else if surrounds(prior,point,goal) {
+                let candidate = seek_bracket(mut sheet,goal,prior,point)
+                if reached(candidate,goal) { return candidate }
+            }
+            if sign>0.0 { upper = point } else { lower = point }
+        }
+        step *= 2.0
+        if sheet.trial_reads>=4000000 { fail Fault { code: "The model exceeds the Goal Seek calculation limit." } }
+    }
+    fail Fault { code: "No solution found. Try a different starting value or target." }
+}
+
+priv fn goal_seek(mut sheet: Sheet,goal: SeekGoal) -> TrialPoint fails { Fault } {
+    let formula = sheet.cells.get(goal.output) ?? ""
+    if !formula.starts_with("=") && !formula.starts_with("+") && !formula.starts_with("@") {
+        fail Fault { code: "Set cell must contain a formula." }
+    }
+    if !std.f64.is_finite(goal.target) { fail Fault { code: "Use a numeric goal." } }
+    let raw = sheet.cells.get(goal.changing) ?? ""
+    let input = input_literal(raw,date_input(sheet))
+    if goal.changing==goal.output || sheet.spill_owners.contains(goal.changing) || (!raw.is_empty() && !input.numeric) {
+        fail Fault { code: "Choose a blank cell or a number to change." }
+    }
+    let answer = solve_goal(mut sheet,goal,input.number)?
+    let whole = std.f64.round(answer.x)
+    if whole!=answer.x && std.f64.abs(whole-answer.x)<1e-8 {
+        let rounded = goal_probe(mut sheet,goal,whole)
+        if reached(rounded,goal) { return rounded }
+    }
+    answer
+}

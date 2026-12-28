@@ -1,0 +1,66 @@
+namespace khartoum
+
+// Calendar words used only by TEXT. A locale tag in a format takes priority
+// over the workbook preference and never changes the underlying date serial.
+priv fn calendar_locale(tag: str,default_lang: str) -> str {
+    let code = uppercase(tag)
+    let language = code.split("-")[0].clone()
+    if matches(" EN ES FR DE IT PT KO JA ZH ",language) && language.len()==2 { return change_case(language,"LOWER") }
+    // Excel also accepts the hexadecimal Windows locale identifier. Regional
+    // variants in these languages share their primary language ID.
+    let id: u64 = 0
+    if code.len()>8 || code.is_empty() { return default_lang.clone() }
+    for i in 0..code.len() {
+        let c = code.byte(i)
+        if digit(c) { id = id*16+(c-48).to_u64() }
+        else if c>=65 && c<=70 { id = id*16+(c-55).to_u64() }
+        else { return default_lang.clone() }
+    }
+    id %= 1024
+    if id==9 { return "en" }
+    if id==10 { return "es" }
+    if id==12 { return "fr" }
+    if id==7 { return "de" }
+    if id==16 { return "it" }
+    if id==22 { return "pt" }
+    if id==18 { return "ko" }
+    if id==17 { return "ja" }
+    if id==4 { return "zh" }
+    default_lang.clone()
+}
+
+priv fn calendar_word(language: str,month: bool,index: u64,count: u64) -> str {
+    if matches(" ko zh ja ",language) {
+        if month {
+            let n = index+1
+            if count==5 { return "$n" }
+            if language=="ko" { return "${n}월" }
+            return "${n}月"
+        }
+        let symbols = if language=="ko" { "월 화 수 목 금 토 일" } else if language=="ja" { "月 火 水 木 金 土 日" } else { "一 二 三 四 五 六 日" }
+        let name = symbols.split(" ")[index].clone()
+        if language=="zh" { return if count==3 { "周$name" } else { "星期$name" } }
+        if count==3 { return name }
+        return if language=="ko" { "${name}요일" } else { "${name}曜日" }
+    }
+    let names = if month {
+        if language=="es" { "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre" }
+        else if language=="fr" { "janvier février mars avril mai juin juillet août septembre octobre novembre décembre" }
+        else if language=="de" { "Januar Februar März April Mai Juni Juli August September Oktober November Dezember" }
+        else if language=="it" { "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre" }
+        else if language=="pt" { "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro" }
+        else { MONTH_NAMES }
+    } else {
+        if language=="es" { "lunes martes miércoles jueves viernes sábado domingo" }
+        else if language=="fr" { "lundi mardi mercredi jeudi vendredi samedi dimanche" }
+        else if language=="de" { "Montag Dienstag Mittwoch Donnerstag Freitag Samstag Sonntag" }
+        else if language=="it" { "lunedì martedì mercoledì giovedì venerdì sabato domenica" }
+        else if language=="pt" { "segunda-feira terça-feira quarta-feira quinta-feira sexta-feira sábado domingo" }
+        else { "Monday Tuesday Wednesday Thursday Friday Saturday Sunday" }
+    }
+    let tokens = names.split(" ")
+    let word = tokens[index].clone()
+    if count==3 { return word[..after_chars(word,0,3)].clone() }
+    if count==5 && month { return word[..after_chars(word,0,1)].clone() }
+    word
+}

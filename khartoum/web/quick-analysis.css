@@ -1,0 +1,61 @@
+/* Keep the worksheet clear for fill handles, adjacent cells and touch. */
+#quickAnalysis{flex:none;gap:5px;background:var(--pale);color:var(--accent);padding:6px 9px;font:600 12px var(--sans)}
+#quickAnalysis:hover{background:var(--active)}
+#quickAnalysis[hidden],.quick-panel [hidden]{display:none!important}
+#quickAnalysis svg{width:15px;height:15px}
+.panel.quick-panel{width:min(678px,96vw)}
+.quick-panel .quick-range-line{flex-wrap:wrap}
+.quick-panel .quick-range{color:var(--accent);font:600 14px var(--mono)}
+.quick-tabs{display:grid;grid-template-columns:repeat(5,1fr);background:var(--panel);border:1px solid var(--line);border-radius:5px}
+.quick-panel .quick-tabs button{padding:12px 2px;gap:6px;border-radius:0;font-size:13px;min-width:0}
+.quick-tabs button+button{border-left:1px solid var(--line)}
+.quick-tabs button[aria-selected=true]{background:var(--pale);color:var(--accent);box-shadow:inset 0 -2px var(--accent)}
+.quick-gallery{display:flex;gap:5px;flex-wrap:wrap}
+.quick-panel .quick-gallery button{border:1px solid var(--line);background:var(--raised);padding:7px 10px;font-size:12px}
+.quick-panel .quick-gallery button[aria-pressed=true]{border-color:var(--accent);color:var(--strong);background:var(--pale)}
+.quick-panel .quick-gallery button[aria-pressed=false]:hover{border-color:var(--edge);background:var(--hover)}
+.quick-panel .quick-output select{width:auto;max-width:100%;font-size:13px;padding:7px}
+.quick-output,.quick-fields{flex-wrap:wrap}
+.quick-panel .quick-fields select{font-size:12px}
+.quick-preview{box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);align-items:center;justify-items:stretch;background:var(--panel);min-height:222px;border:1px solid var(--line);border-radius:5px;overflow:hidden}
+.quick-preview>svg{display:block;max-width:100%;height:auto;justify-self:center}
+.quick-preview .summary-sample{overflow:auto;max-height:278px;min-width:0}
+.quick-preview .quick-grid{display:grid;overflow:auto;gap:1px;background:var(--line);border:0;border-radius:0}
+.quick-grid>div{display:flex;align-items:center;min-width:0;position:relative;padding:5px 9px;height:30px;background-color:var(--surface);font:12px var(--mono);white-space:nowrap}
+.quick-grid .heading{font-weight:700;color:var(--muted);background:var(--raised)}
+.quick-grid>div span,.quick-values :is(code,strong){text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.quick-grid>div svg{flex:none;margin-left:auto}
+.quick-grid .amount,.quick-values strong{justify-content:flex-end;text-align:right}
+.quick-grid .skip-x{border-left:2px dashed var(--edge)}
+.quick-preview .skip-y{border-top:2px dashed var(--edge)}
+.quick-values,.quick-sparks{padding:6px 14px;font:12px var(--mono)}
+.quick-preview .quick-values>.row{display:grid;grid-template-columns:minmax(40px,auto) 1fr minmax(60px,auto);padding:8px 0;border-bottom:1px solid var(--line)}
+.quick-values .row:last-child{border-bottom:0}
+.quick-values code{color:var(--muted);font:inherit}
+.quick-values b,.quick-sparks b{color:var(--accent)}
+.quick-values .failed strong{color:var(--danger)}
+.quick-sparks .row{display:grid;grid-template-columns:minmax(60px,auto) 1fr;padding:3px 0}
+.quick-sparks svg{width:100%;height:46px}
+.quick-hint{font-size:13px;margin:14px;text-align:center;color:var(--muted)}
+.quick-panel .quick-info{font:12px/1.5 var(--mono);min-height:18px}
+@media(max-width:1000px){#quickAnalysis span{display:none}}
+@media(max-width:660px){
+  .panel.quick-panel{padding:12px}
+  .quick-panel .quick-tabs button{font-size:11px;flex-direction:column;padding:9px 0}
+  .quick-panel .quick-gallery button{font-size:12px;padding:7px}
+  .quick-panel .quick-gallery{gap:4px}
+  .quick-preview{min-height:160px}
+  .quick-panel .quick-fields select{padding:8px 3px}
+  .quick-values,.quick-sparks{padding:3px 8px;font-size:11px}
+  .quick-grid>div{font-size:11px;padding:5px}
+}
+@media(max-width:380px){
+  .quick-panel .quick-tabs button{font-size:10px}
+  .quick-panel .quick-range-line{gap:5px}
+  .quick-panel .quick-range{font-size:12px}
+}
+@media(max-height:620px){
+  .quick-panel .quick-preview{min-height:110px;max-height:170px;overflow:auto}
+  .quick-panel .quick-preview>svg{max-height:165px}
+  .quick-panel section{gap:7px;margin:7px 0}
+}

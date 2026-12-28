@@ -1,0 +1,46 @@
+{
+  "format": "khartoum.calculated-column/v1",
+  "workbook": "Matinee",
+  "sheet": "Orders",
+  "request": {
+    "table": "BoxOffice",
+    "name": "House net",
+    "operation": "decrease_by",
+    "left": "Gross",
+    "value": 0.2,
+    "digits": 2,
+    "format": "currency"
+  },
+  "destination": "Orders!G1:G23",
+  "rows": 22,
+  "display": "currency",
+  "formula": "=ROUND([@Gross]*(1-0.2),2)",
+  "blanks": 0,
+  "errors": 0,
+  "sourceStamp": "d7f61708",
+  "resultStamp": "140e624a",
+  "watch": [
+    {
+      "address": "Orders!G3",
+      "from": {
+        "type": "blank",
+        "value": null
+      },
+      "to": {
+        "type": "number",
+        "value": 38.4
+      }
+    },
+    {
+      "address": "Matinee!E5",
+      "from": {
+        "type": "number",
+        "value": 2358
+      },
+      "to": {
+        "type": "number",
+        "value": 2358
+      }
+    }
+  ]
+}

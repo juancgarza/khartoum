@@ -1,0 +1,99 @@
+namespace khartoum
+
+test "compare by composite key through simultaneous row, column and heading changes" {
+    let before=RevisionSource {frame:DataFrame {columns:["Venue","Receipt","Seats","Paid"],cells:[
+        "sNorth","s100","n4","n120","sSouth","s100","n2","n48","sNorth","s101","n3","n72"
+    ]},keys:["Venue","Receipt"],fields:["Seats","Paid"]}
+    let after=RevisionSource {frame:DataFrame {columns:["Ref","Cash","Hall","Count"],cells:[
+        "s101","n72","sNorth","n3.0","s100","n120","sNorth","n4","s100","n120","sSouth","n5"
+    ]},keys:["Hall","Ref"],fields:["Count","Cash"]}
+    let report=record_changes(RevisionRequest {before,after})?
+    assert report.groups.len()==3 && report.changed==1 && report.same==2 && report.moved==3
+    assert report.values==2 && report.formulas==0 && report.cells==2
+    assert report.groups[0].status=="same" && report.groups[0].after[0]==2
+    assert report.groups[1].status=="changed" && report.groups[1].after[0]==3
+    assert report.groups[1].values[0]==1 && report.groups[1].values[1]==2
+    assert report.groups[2].status=="same" && report.groups[2].after[0]==1
+}
+
+test "record revisions never pair a repeated, empty or failed key" {
+    let before=RevisionSource {frame:DataFrame {columns:["ID","Text"],cells:[
+        "s01","sA","n1","sB","","sC","n2","sD","n2.0","sE","s💡","sF","sA","sG"
+    ]},keys:["ID"],fields:["Text"]}
+    let after=RevisionSource {frame:DataFrame {columns:["ID","Text"],cells:[
+        "s💡","sF","e#N/A","sA","n2","sE","s01","sA","sA ","sG","sÉ","sH","sÉ","sH"
+    ]},keys:["ID"],fields:["Text"]}
+    let r=record_changes(RevisionRequest {before,after})?
+    assert r.same==2 && r.invalid_key==2 && r.added==1 && r.removed==2 && r.duplicate==2 && r.changed==0
+    assert r.groups.len()==9 && r.cells==0 && r.moved==2
+    assert r.groups[1].after.len()==0 && r.groups[1].status=="removed"
+    assert r.groups[2].bad_key==1 && r.groups[2].status=="invalid_key"
+    assert r.groups[3].status=="duplicate" && r.groups[3].before.len()==2 && r.groups[3].values.len()==0
+    assert r.groups[7].status=="added" && r.groups[8].status=="duplicate"
+}
+
+test "track inert relative formulas separately from their results and count each changed cell once" {
+    let first=RevisionSource {frame:DataFrame {columns:["Key","Gross"],cells:[
+        "sA","n4","sB","n4","sC","n4","sD","n4"
+    ]},keys:["Key"],fields:["Gross"],formulas:["","=RC[-1]*2","","=RC[-1]*2","","=RC[-1]*2","",""]}
+    let next=first.clone()
+    next.formulas[1]=""
+    next.frame.cells[3]="n5"
+    next.formulas[5]="=RC[-1]+1"
+    next.frame.cells[5]="n3"
+    next.formulas[7]="=4"
+    let r=record_changes(RevisionRequest {before:first,after:next})?
+    assert r.changed==4 && r.cells==4 && r.values==2 && r.formulas==3
+    assert r.groups[0].values.is_empty() && r.groups[0].formulas[0]==1
+    assert r.groups[1].values[0]==1 && r.groups[1].formulas.is_empty()
+    assert r.groups[2].values[0]==1 && r.groups[2].formulas[0]==1
+    assert r.groups[3].formulas[0]==1
+}
+
+test "tolerance only affects numeric fields and never widens a key" {
+    let before=RevisionSource {frame:DataFrame {columns:["ID","Value"],cells:[
+        "n1","n1","n1.0000000000000002","n1","sA","n0","sB","s","sC","d1","sD","b1","sE","e#N/A",
+        "sF","t0.5","sG","sÉ","sH","n1","sI","s123","sJ","d2","sK","e#REF!"
+    ]},keys:["ID"],fields:["Value"]}
+    let after=RevisionSource {frame:DataFrame {columns:["ID","Value"],cells:[
+        "n1.0","n1.0000000000000002","n1.0000000000000004","n1","sA","n-0","sB","","sC","d1.01","sD","n1","sE","e#REF!",
+        "sF","t0.55","sG","sé","sH","n1.125","sI","n123","sJ","d2.0","sK","e#REF!"
+    ]},keys:["ID"],fields:["Value"]}
+    let q=RevisionRequest {before,after}
+    let precise=record_changes(q)?
+    assert precise.added==1 && precise.removed==1 && precise.duplicate==0 && precise.changed==9
+    assert precise.same==3 && precise.values==9
+    q.tolerance="0.125"
+    let near=record_changes(q)?
+    assert near.added==1 && near.removed==1 && near.changed==7 && near.same==5
+    for i in 0..near.groups.len() {
+        let row=near.groups[i]
+        if i==0 || i==2 || i==9 || i==11 || i==12 { assert row.status=="same" }
+        else if i!=1 && i!=13 { assert row.status=="changed" }
+    }
+}
+
+test "fail incomplete record comparisons before returning any results" {
+    let s=RevisionSource {frame:DataFrame {columns:["Key","Gross"],cells:["sA","n1"]},keys:["Key"],fields:["Gross"]}
+    let q=RevisionRequest {before:s.clone(),after:s.clone()}
+    for bad in ["-1","nan","oops","1e1000"] {
+        q.tolerance=bad.clone()
+        assert (try record_changes(q)) is .Err(_)
+    }
+    q.tolerance=""
+    for name in ["Key","Price"] {
+        q.before.fields=[name.clone()]
+        assert (try record_changes(q)) is .Err(_)
+    }
+    q.before=s.clone()
+    q.after.fields=[]
+    assert (try record_changes(q)) is .Err(_)
+    q.after=s.clone()
+    q.before.formulas=["","=1"]
+    assert (try record_changes(q)) is .Err(_)
+    q.after.formulas=["=1"]
+    assert (try record_changes(q)) is .Err(_)
+    q.after.formulas=["","=2"]
+    q.after.frame.cells[1]="ninvalid"
+    assert (try record_changes(q)) is .Err(_)
+}

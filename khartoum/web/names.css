@@ -1,0 +1,35 @@
+.name-panel.panel{width:min(790px,96vw)}
+.name-panel .row,.names-create .row,.paste-names .row{flex-wrap:wrap}
+.name-panel .row>*{min-width:0}
+.name-panel .row>input{flex:1;min-width:120px}
+.name-panel .row>select{flex:0 1 165px}
+.name-head,.name-panel.panel button.name-item{display:grid;grid-template-columns:1.2fr 1fr 1fr .56fr;gap:13px;align-items:center;text-align:left;justify-content:normal;padding:9px 12px}
+.name-head{padding-block:0;margin:6px 0 -8px}
+.name-list{display:grid;grid-template-columns:minmax(0,1fr);max-height:min(392px,42dvh);overflow:auto}
+.name-panel.panel button.name-item{border-radius:0;background:transparent;border:0;border-top:1px solid var(--line);font-size:13px;line-height:18px}
+.name-panel.panel .name-item>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.name-panel.panel button.name-item:hover{background:var(--raised)}
+.name-panel.panel button.name-item[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 10%,var(--panel));box-shadow:inset 3px 0 var(--accent)}
+.name-item span,.name-line code{font:12px OpenMono,monospace;font-variant-numeric:tabular-nums}
+.name-item span.name-error{color:var(--accent)}
+.name-detail{display:grid;grid-template-columns:minmax(0,1fr);gap:9px;padding-top:10px;border-top:1px solid var(--line)}
+.name-detail b,.name-detail small{overflow-wrap:anywhere}
+.name-detail .row>b{color:var(--strong);font-weight:600}
+.name-expression{display:block;line-height:1.5;background:var(--raised);border-radius:4px;font:13px/1.5 OpenMono,monospace;padding:10px;overflow-wrap:anywhere;max-height:95px;overflow:auto}
+.names-preview{overflow:auto;max-height:34dvh}
+.name-line{display:grid;grid-template-columns:52px 1fr 1.4fr;gap:8px;align-items:center;border-top:1px solid var(--line);padding:9px 0;font-size:13px}
+.name-line>*{min-width:0;overflow-wrap:anywhere}
+.name-line code{color:var(--muted)}
+.names-create [hidden]{display:none!important}
+.paste-names select option{padding:6px}
+@media(max-width:540px){
+  .name-panel.panel .row{gap:7px}
+  .name-panel.panel .row>input{flex:1 0 100%}
+  .name-panel.panel .row>select{flex:1 0 115px}
+  .name-head,.name-panel.panel button.name-item{grid-template-columns:1.25fr 1fr .9fr;padding-inline:6px;gap:7px}
+  .name-panel .name-item>*:last-child,.name-head>*:last-child{display:none}
+  .name-panel .name-detail .row>b{width:100%}
+  .name-panel.panel .row button{padding-inline:9px}
+  .name-panel .name-list{max-height:32dvh}
+  .name-line{grid-template-columns:33px 1fr 1.25fr}
+}

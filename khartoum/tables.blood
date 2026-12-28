@@ -1,0 +1,228 @@
+namespace khartoum
+
+// Tables are worksheet rectangles, not copies of their cells. Resolving a
+// selector to a Region preserves blank/type semantics, lazy INDEX reads,
+// dependency tracking, range aggregates and the spill limit.
+priv struct SheetTable {
+    name: str,
+    label: str,
+    area: Region,
+    header: bool,
+    totals: bool,
+    columns: Vec<str>,
+    labels: Vec<str>,
+}
+
+priv fn inside_area(area: Region, id: u64) -> bool {
+    id%16384>=area.left && id%16384<=area.right && id/16384>=area.top && id/16384<=area.bottom
+}
+
+priv fn table_overlaps(sheet: Sheet,area: Region) -> bool {
+    for t in sheet.tables {
+        if t.area.left<=area.right && area.left<=t.area.right && t.area.top<=area.bottom && area.top<=t.area.bottom { return true }
+    }
+    false
+}
+
+priv fn insert_table(mut sheet: Sheet,name: str,area: Region,header: bool,totals: bool,columns: Vec<str>) fails { Fault } {
+    let invalid = Fault { code: "Invalid worksheet table" }
+    let key = case_key(name)
+    if key.is_empty() || key.len()>1020 || (try address(key)).is_ok() || columns.len()!=area.width() { fail invalid }
+    if sheet.tables.len()>=4096 || table_overlaps(sheet,area) { fail invalid }
+    if header && totals && area.height()<2 { fail invalid }
+    for t in sheet.tables { if t.name==key { fail invalid } }
+    let fields: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for text in columns {
+        let col = case_key(text)
+        if col.is_empty() || col.len()>1020 || seen.contains(col) { fail invalid }
+        let _ = seen.insert(col.clone())
+        fields.push(col)
+    }
+    sheet.tables.push(SheetTable { name: key,label: name.clone(),area,header,totals,columns: move fields,labels: columns.clone() })
+}
+
+// For callers of the single-sheet engine. The first row is the header;
+// the last row can optionally contain totals.
+pub fn Sheet.add_table(mut sheet: Sheet,name: str,range: str,totals: bool) fails { Fault } {
+    prepare_grid(mut sheet)?
+    let area = parse_region(range)?
+    let labels: Vec<str> = []
+    for x in 0..area.width() {
+        labels.push(display(evaluate(mut sheet,area.key(x),0)))
+    }
+    insert_table(mut sheet,name,area,true,totals,labels)?
+    if sheet.grid.enabled { sheet.grid.dirty=true }
+    sheet.cube = CubeCache {}
+    sheet.cache = Map.new()
+    sheet.criteria = CriteriaCache {}
+    sheet.deps = Map.new()
+    sheet.reverse = Map.new()
+}
+
+// B<top-left>  bottom-right  header flag  total flag  name  columns...
+// Decode each field after splitting. An escaped tab is part of the heading.
+priv fn table_record(mut sheet: Sheet,field: str,line: str) fails { Fault } {
+    let invalid = Fault { code: "Invalid workbook table record" }
+    let first = std.num.parse_u64(field[1..]) ?? { fail invalid }
+    let parts = line.split("\t")
+    if parts.len()<5 { fail invalid }
+    let last = std.num.parse_u64(parts[0]) ?? { fail invalid }
+    if last<first || first%16384>last%16384 || first/TAB_SIZE!=last/TAB_SIZE || last/TAB_SIZE>=sheet.tabs.len() { fail invalid }
+    if (parts[1]!="0" && parts[1]!="1") || (parts[2]!="0" && parts[2]!="1") { fail invalid }
+    let columns: Vec<str> = []
+    for j in 4..parts.len() { columns.push(unpack_field(parts[j].replace("\x01t","\t"))) }
+    let area = Region { left: first%16384,right: last%16384,top: first/16384,bottom: last/16384 }
+    insert_table(mut sheet,unpack_field(parts[3]),area,parts[1]=="1",parts[2]=="1",columns)?
+}
+
+priv fn quoted_table_char(c: u8) -> bool {
+    c==91 || c==93 || c==35 || c==39 || c==64
+}
+
+// Skip an entire specifier when splitting argument lists. Commas, parentheses,
+// quotes and colons can all be ordinary characters inside a column name.
+priv fn bracket_end(text: str,start: u64) -> u64 fails { Fault } {
+    let bad = Fault { code: "#REF!" }
+    if start>=text.len() || text.byte(start)!=91 { fail bad }
+    let i = start
+    let level: u64 = 0
+    while i<text.len() {
+        let c = text.byte(i)
+        i += 1
+        if c==39 && i<text.len() && quoted_table_char(text.byte(i)) { i += 1
+            continue }
+        if c==91 { level += 1
+            if level>3 { fail bad } }
+        if c==93 {
+            level -= 1
+            if level==0 { return i }
+        }
+    }
+    fail bad
+}
+
+priv fn unescape_label(token: str) -> str {
+    let name = ""
+    let start: u64 = 0
+    for i in 0..token.len() {
+        if i>=start && token.byte(i)==39 && i+1<token.len() && quoted_table_char(token.byte(i+1)) {
+            name.push(token[start..i])
+            name.push(token[i+1..i+2])
+            start = i+2
+        }
+    }
+    name.push(token[start..])
+    name
+}
+
+priv fn column_index(t: SheetTable,token: str) -> u64 fails { Fault } {
+    let name = unescape_label(token)
+    for x in 0..t.columns.len() {
+        if t.columns[x]==name { return t.area.left+x }
+    }
+    fail Fault { code: "#REF!" }
+}
+
+priv struct TableSelector {
+    all: bool = false, headers: bool = false, data: bool = false,
+    totals: bool = false, row: bool = false, fields: u64 = 0,
+    left: u64 = 0, right: u64 = 0,
+}
+
+priv fn table_item(t: SheetTable,mut sel: TableSelector,part: str,span: bool) fails { Fault } {
+    let invalid = Fault { code: "#REF!" }
+    let token = case_key(part)
+    if token.starts_with("#") {
+        if span || sel.fields>0 { fail invalid }
+        if token=="#HEADERS" { sel.headers = true }
+        else if token=="#TOTALS" { sel.totals = true }
+        else if token=="#DATA" { sel.data = true }
+        else if token=="#ALL" { sel.all = true }
+        else if token=="#THIS ROW" { sel.row = true }
+        else { fail invalid }
+        return
+    }
+    let x = column_index(t,token)?
+    if sel.fields==0 && !span { sel.left = x
+        sel.right = x }
+    else if sel.fields==1 && span { sel.left = std.num.min(sel.left,x)
+        sel.right = std.num.max(sel.right,x) }
+    else { fail invalid }
+    sel.fields += 1
+}
+
+priv fn table_slice(t: SheetTable,body: str,active: u64) -> Region fails { Fault } {
+    let invalid = Fault { code: "#REF!" }
+    let sel = TableSelector { left: t.area.left,right: t.area.right }
+    let pos: u64 = 0
+    if body.starts_with("@") { sel.row = true
+        pos += 1 }
+    let start = pos
+    skip(body,mut pos)
+    if pos<body.len() && body.byte(pos)==91 {
+        let span = false
+        while pos<body.len() {
+            let end = bracket_end(body,pos)?
+            table_item(t,mut sel,body[pos+1..end-1],span)?
+            pos = end
+            skip(body,mut pos)
+            if pos==body.len() { break }
+            span = body.byte(pos)==58
+            if !span && body.byte(pos)!=44 { fail invalid }
+            pos += 1
+            skip(body,mut pos)
+            if pos==body.len() { fail invalid }
+        }
+    } else if start<body.len() { table_item(t,mut sel,body[start..],false)? }
+    let out = t.area
+    out.left = sel.left
+    out.right = sel.right
+    let spec = sel.headers || sel.data || sel.totals
+    if sel.all {
+        if spec || sel.row { fail invalid }
+        return out
+    }
+    let first = t.area.top + (if t.header { 1 } else { 0 })
+    let after = t.area.bottom + (if t.totals { 0 } else { 1 })
+    if sel.row {
+        let y = t.area.top/TAB_ROWS*TAB_ROWS + active%TAB_SIZE/16384
+        if spec || active>=BAND_BASE || y<first || y>=after { fail Fault { code: "#VALUE!" } }
+        out.top = y
+        out.bottom = y
+        return out
+    }
+    if (sel.headers && !t.header) || (sel.totals && !t.totals) { fail invalid }
+    if sel.headers && sel.totals && !sel.data { fail Fault { code: "#VALUE!" } }
+    if !sel.headers && !sel.totals { sel.data = true }
+    if !sel.data {
+        if sel.headers { out.bottom = out.top } else { out.top = out.bottom }
+    } else {
+        if !sel.headers { out.top = first }
+        let stop = if sel.totals { out.bottom+1 } else { after }
+        if stop<=out.top { fail invalid }
+        out.bottom = stop-1
+    }
+    out
+}
+
+priv fn is_table_name(sheet: Sheet,name: str) -> bool {
+    for t in sheet.tables { if t.name==name { return true } }
+    false
+}
+
+priv fn structured_region(sheet: Sheet,text: str) -> Region fails { Fault } {
+    let at: u64 = 0
+    let name = word(text,mut at)
+    let body = ""
+    if at<text.len() {
+        if bracket_end(text,at)?!=text.len() { fail Fault { code: "#REF!" } }
+        body = text[at+1..text.len()-1].clone()
+    } else if name.is_empty() { fail Fault { code: "#REF!" } }
+    for t in sheet.tables {
+        if t.name==name || (name.is_empty() && inside_area(t.area,sheet.active)) {
+            return table_slice(t,body,sheet.active)?
+        }
+    }
+    fail Fault { code: "#NAME?" }
+}

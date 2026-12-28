@@ -7,8 +7,11 @@ require('./harness.cjs')('Data tools, filters, validation and pivot',async({p,as
   await menu('Data','Pivot table…');
   await p.selectOption('select[aria-label="Column field"]','1');await click('Create');
   assert.deepEqual(await run(()=>values),[
-    ['Animal','UK','US','Grand total'],['Cat','30','15','45'],['Dog','6','0','6'],['Grand total','36','15','51']]);
-  await run(()=>{switchTo(0);writeCells(()=>{set(2,1,'15');set(0,5,'Bird');set(1,5,'US');set(2,5,'14');set(3,5,'=C6*0.2')});switchTo(2)});
+    ['Animal','UK','US','Grand total'],['Cat','30','15','45'],['Dog','6','','6'],['Grand total','36','15','51']]);
+  // An absent combination is blank. An existing combination summing to zero is numeric.
+  await run(()=>{switchTo(0);writeCells(()=>set(2,2,'0'));switchTo(2)});
+  assert.deepEqual(await run(()=>[valueAt(1,2),valueAt(2,2)]),['0','']);
+  await run(()=>{switchTo(0);writeCells(()=>{set(2,2,'6');set(2,1,'15');set(0,5,'Bird');set(1,5,'US');set(2,5,'14');set(3,5,'=C6*0.2')});switchTo(2)});
   assert.equal(await run(()=>valueAt(3,3)),'61');
   await menu('Data','Refresh pivot table');
   assert.deepEqual(await run(()=>values.at(-1)),['Grand total','46','29','75']);
@@ -46,6 +49,8 @@ require('./harness.cjs')('Data tools, filters, validation and pivot',async({p,as
   assert.deepEqual(await run(()=>[raw(0,3),raw(0,4),raw(3,3)]),['Dog','','=C4*0.2']);
   await go('G1');await run(()=>writeCells(()=>{set(6,0,'"Tan, red",4');set(6,1,'Black,3')}));
   await go('G1:G2');await menu('Data','Split text to columns…');await click('Split');
+  await p.locator('dialog.text-import[open]').waitFor({state:'hidden'});
   assert.deepEqual(await run(()=>[raw(6,0),raw(7,0),raw(7,1)]),['Tan, red','4','3']);
-  await p.reload();assert.equal(await run(()=>current().validations.length),3);
+  await p.reload();
+  assert.deepEqual(await run(()=>[current().validations.length,styleAt(4,1).checkbox,raw(4,1)]),[2,true,'FALSE']);
 });

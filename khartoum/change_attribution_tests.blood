@@ -1,0 +1,61 @@
+namespace khartoum
+
+priv fn example_change(n: u64,values: Vec<str>) -> ChangeExplanation fails { Fault } {
+    change_explanation(ChangeTrials {inputs:n,earlier:values.clone(),current:values.clone()})?
+}
+
+test "a change is explained by every order of price, volume and fee" {
+    // 100 to 120 tickets, 15 to 12 each, and the fee rises from 20 to 25%.
+    let review=example_change(3,["n1200","n1440","n960","n1152","n1125","n1350","n900","n1080"])?
+    assert review.orders==6 && review.difference=="-120" && review.residual=="0"
+    assert review.effects[0].effect=="209.5"
+    assert review.effects[1].effect=="-255.5"
+    assert review.effects[2].effect=="-74"
+    assert review.effects[1].low=="-288" && review.effects[1].high=="-225"
+    assert review.effects[1].alone=="-240" && review.effects[1].reverted=="1350"
+    let reverse=example_change(3,["n1080","n900","n1350","n1125","n1152","n960","n1440","n1200"])?
+    assert reverse.difference=="120"
+    assert reverse.effects[0].effect=="-209.5"
+    assert reverse.effects[1].effect=="255.5"
+    assert reverse.effects[2].effect=="74"
+}
+
+test "change attributions share interactions and keep zero changes and offsets" {
+    let one=example_change(1,["n12","n-3"])?
+    assert one.effects[0].effect=="-15" && one.effects[0].reverted=="12"
+    let offset=example_change(2,["n100","n110","n90","n100"])?
+    assert offset.effects[0].effect=="10" && offset.effects[1].effect=="-10"
+    let joint=example_change(3,["n0","n0","n0","n6","n0","n0","n0","n6"])?
+    assert joint.effects[0].effect=="3" && joint.effects[1].effect=="3"
+    assert joint.effects[2].effect=="0"
+    let all: Vec<str>=[]
+    for _ in 0..31 { all.push("n0") }
+    all.push("n45")
+    let shares=example_change(5,all)?
+    assert shares.orders==120 && shares.effects.len()==5
+    for v in shares.effects {
+        assert v.effect=="9" && v.low=="0" && v.high=="45" && v.reverted=="0"
+    }
+}
+
+test "a disagreement inside the comparison invalidates even matching endpoints" {
+    assert (try change_explanation(ChangeTrials {inputs:2,
+        earlier:["n0","n2","n3","n4"],current:["n0","n2","n9","n4"]})).is_err()
+    assert (try example_change(0,["n4"])).is_err()
+    assert (try example_change(6,[])).is_err()
+    assert (try example_change(2,["n3","n2","n8"])).is_err()
+    assert (try example_change(1,["e#REF!","n2"])).is_err()
+    assert (try example_change(1,["n4","ninf"])).is_err()
+    assert (try example_change(1,["n-1.6e308","n1.7e308"])).is_err()
+}
+
+test "a private read trace survives a volatile neighbor without enabling incremental calculation" {
+    let cells="\n0\t=TODAY()\n1\t5\n16385\t7\n2\t=SUM(B1:B2)\n3\t=C1*2"
+    let ordinary=calculate_book("T\tSheet1\nP\t1$cells",46000.0)?
+    let observed=calculate_book("T\tSheet1\nP\tobserve$cells",46000.0)?
+    assert ordinary.contains("0\t21\t0\t0\t\n") && !ordinary.contains("\t20\t")
+    assert !observed.contains("0\t21\t0\t0\t\n")
+    assert observed.contains("2\t20\t1\t16385\t\n")
+    assert observed.contains("3\t20\t2\t2\t\n")
+    assert observed.contains("3\t1\t1\t1\t24\n")
+}

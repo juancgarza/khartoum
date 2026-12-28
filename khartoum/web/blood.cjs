@@ -5,6 +5,15 @@ require('./harness.cjs')('Blood workbook, graph updates and browser isolation',a
   assert(html.includes(engines().sheet));
   assert(!html.includes('Iron.initSync('));
   assert.deepEqual(await run(()=>[typeof Iron,typeof engine.calculate_workbook,model.constructor.name,bloodFunctions.has('SUM')]),['undefined','function','BloodWorkbook',true]);
+  const nested=await run(()=>{
+    const group=levels=>['(','ABS(','SUM(','IF(TRUE,','LET(x,1,'].map(head=>'='+head.repeat(levels)+'2'+')'.repeat(levels));
+    loadBook({name:'Nesting',index:0,sheets:[sheet('Formulas',[group(64),group(150),['6','=A3*7']])]});
+    const read=y=>seq(5).map(x=>valueAt(x,y));
+    const good=read(0),deep=read(1);
+    writeCells(()=>set(0,2,'8'));
+    return [good,deep,valueAt(1,2),read(0)];
+  });
+  assert.deepEqual(nested,[Array(5).fill('2'),Array(5).fill('#DEPTH!'),'56',Array(5).fill('2')]);
   const report=await run(()=>{
     const rows=Array.from({length:1000},(_,i)=>[String(i+1),'2','=A'+(i+1)+'*B'+(i+1)]);
     rows[0].push('=SUM(C1:C1000)','=IF(A1>0,B1,A2)','=XLOOKUP(A1,A1:A1000,C1:C1000,"?")');
@@ -35,6 +44,20 @@ require('./harness.cjs')('Blood workbook, graph updates and browser isolation',a
     return {partial,updated,reloaded};
   });
   assert.deepEqual(report,{partial:true,updated:['4','1001002','1001002','4'],reloaded:true});
+  // Single-cell spills can be recomputed or cached. A change in shape
+  // requires a new graph before any child or downstream value is visible.
+  assert.deepEqual(await run(()=>{
+    loadBook({name:'One',index:0,sheets:[
+      sheet('One',[['3','=SEQUENCE(A2,1,A1)','=SUM(B1#)+D1','4'],['1']])
+    ]});
+    const graph=model.dependencies,read=()=>[valueAt(2,0),model.dependencies===graph,model.getCellArrayStructure(0,1,2).DynamicAnchor];
+    const states=[read()];
+    writeCells(()=>set(3,0,'5'));states.push(read());
+    writeCells(()=>set(0,0,'8'));states.push(read());
+    writeCells(()=>set(0,1,'2'));states.push(read());
+    historyStep(undo,redo);states.push(read());
+    return states;
+  }),[['7',true,[1,1]],['8',true,[1,1]],['13',true,[1,1]],['22',false,[1,2]],['13',false,[1,1]]]);
   // Whole-column reads must keep depending on blank rows beyond today's data.
   // Change the distant row, then move a computed range endpoint and undo both.
   assert.deepEqual(await run(()=>{

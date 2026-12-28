@@ -1,0 +1,160 @@
+namespace khartoum
+
+// A proposal contains field names and an operation. The only formula text
+// crossing the workbook boundary is generated here from those typed parts.
+@derive(std.Json)
+pub struct ColumnCalculation {
+    name: str,
+    operation: str,
+    left: str,
+    right: str = "",
+    value: str = "",
+    digits: i64 = -1,
+    total: str = "",
+}
+
+@derive(std.Json)
+pub struct ColumnExpressions {
+    formula: str,
+    subtotal: str = "",
+    percent: bool = false,
+}
+
+priv fn column_identifier(name: str) -> str fails { Fault } {
+    let invalid=Fault {code:"Use a plain table heading of at most 255 characters."}
+    if name.is_empty() || name.len()>1020 || name.trim()!=name || chars_count(name)>255 { fail invalid }
+    for scalar in name.chars() {
+        let n=scalar.to_u64()
+        if n<32 || n==127 || (n>=8234 && n<=8238) || (n>=8294 && n<=8297) { fail invalid }
+    }
+    // Escape before adding the outer specifier brackets. Always quote
+    // an apostrophe first so escaped field names cannot close the selector.
+    name.replace("'","''").replace("[","'[").replace("]","']").replace("#","'#").replace("@","'@")
+}
+
+priv fn column_row_field(name: str) -> str fails { Fault } {
+    let key=column_identifier(name)?
+    for i in 0..name.len() {
+        let c=name.byte(i)
+        if !letter(c) && c!=95 && (i==0 || !digit(c)) { return "[@[$key]]" }
+    }
+    "[@$key]"
+}
+
+priv fn column_literal(text: str) -> str fails { Fault } {
+    let invalid=Fault {code:"Use one finite numeric constant."}
+    if text.is_empty() || text.len()>32 { fail invalid }
+    for i in 0..text.len() {
+        let c=text.byte(i)
+        if !digit(c) && c!=46 && c!=45 && c!=43 && upper(c)!=69 { fail invalid }
+    }
+    let n=std.num.parse_f64(text) ?? { fail invalid }
+    if !std.f64.is_finite(n) { fail invalid }
+    let literal=display(number(n))
+    if n<0.0 { return "($literal)" }
+    literal
+}
+
+pub fn ColumnCalculation.expressions(c: ColumnCalculation) -> ColumnExpressions fails { Fault } {
+    let key=column_identifier(c.name)?
+    if c.name.starts_with("=") || c.name.starts_with("+") || c.name.starts_with("-") ||
+        c.name.starts_with("@") || c.name.starts_with("'") {
+        fail Fault {code:"Start the new heading with ordinary text."}
+    }
+    let unary=c.operation=="round"
+    if unary {
+        if c.digits<0 || !c.right.is_empty() || !c.value.is_empty() {
+            fail Fault {code:"To round one field choose decimal places and omit the second input."}
+        }
+    } else if c.right.is_empty()==c.value.is_empty() || (c.operation=="days_between" && c.right.is_empty()) {
+        fail Fault {code:"Choose a second field or one number. Dates need two fields."}
+    }
+    if c.digits< -1 || c.digits>12 { fail Fault {code:"Choose 0 to 12 decimal places or leave rounding off."} }
+    if case_key(c.name)==case_key(c.left) || case_key(c.name)==case_key(c.right) {
+        fail Fault {code:"Use a new column heading."}
+    }
+    let a=column_row_field(c.left)?
+    let b=if unary { "" } else if c.right.is_empty() { column_literal(c.value)? } else { column_row_field(c.right)? }
+    let op=c.operation.clone()
+    let body=if unary { a.clone() }
+        else if op=="sum" { "$a+$b" }
+        else if op=="difference" || op=="days_between" { "$a-$b" }
+        else if op=="product" { "$a*$b" }
+        else if op=="ratio" { "$a/$b" }
+        else if op=="percent_change" { "($a-$b)/$b" }
+        else if op=="margin" { "($a-$b)/$a" }
+        else if op=="increase_by" { "$a*(1+$b)" }
+        else if op=="decrease_by" { "$a*(1-$b)" }
+        else { fail Fault {code:"Choose a supported column calculation."} }
+    let formula=if c.digits<0 { "=$body" } else { "=ROUND($body,${c.digits})" }
+    let subtotal=if c.total=="sum" { "=SUBTOTAL(109,[$key])" }
+        else if c.total=="average" { "=SUBTOTAL(101,[$key])" }
+        else if c.total.is_empty() { "" }
+        else { fail Fault {code:"Choose sum or average for the totals row."} }
+    ColumnExpressions {formula,subtotal,percent:op=="margin" || op=="percent_change"}
+}
+
+// Native single-sheet counterpart to a confirmed worksheet change. Reserve
+// the whole destination, including a totals row, before writing any cell.
+pub fn Sheet.add_calculated_column(mut sheet: Sheet,name: str,c: ColumnCalculation) fails { Fault } {
+    let expression=c.expressions()?
+    let key=case_key(name)
+    let index=sheet.tables.len()
+    for j in 0..sheet.tables.len() {
+        if sheet.tables[j].name==key { index=j
+            break }
+    }
+    let invalid=Fault {code:"Choose an existing table with headings and at least one data row."}
+    if index==sheet.tables.len() || !sheet.tables[index].header { fail invalid }
+    let area=sheet.tables[index].area
+    let totals=sheet.tables[index].totals
+    let last=area.bottom-if totals { 1 } else { 0 }
+    if last<=area.top || last-area.top>50000 || area.right>=16383 { fail invalid }
+    if !totals && !expression.subtotal.is_empty() { fail Fault {code:"This table has no totals row."} }
+    let heading=case_key(c.name)
+    let left=case_key(c.left)
+    let right=case_key(c.right)
+    let found_left=false
+    let found_right=c.right.is_empty()
+    for field in sheet.tables[index].columns {
+        if field==heading { fail Fault {code:"Choose a unique table heading."} }
+        if field==left { found_left=true }
+        if field==right { found_right=true }
+    }
+    if !found_left || !found_right { fail Fault {code:"Choose fields in the same table."} }
+    let x=area.right+1
+    let target=Region {left:x,right:x,top:area.top,bottom:area.bottom}
+    let occupied=Fault {code:"Make space immediately to the right of the table."}
+    if table_overlaps(sheet,target) { fail occupied }
+    prepare_grid(mut sheet)?
+    for y in area.top..area.bottom+1 {
+        let id=y*16384+x
+        if sheet.cells.contains(id) || sheet.pictures.contains(id) || sheet.spill_owners.contains(id) { fail occupied }
+    }
+    sheet.tables[index].columns.push(heading)
+    sheet.tables[index].labels.push(c.name.clone())
+    sheet.tables[index].area.right=x
+    sheet.cells.insert(area.top*16384+x,"'${c.name}")
+    for y in area.top+1..last+1 { sheet.cells.insert(y*16384+x,expression.formula.clone()) }
+    if !expression.subtotal.is_empty() { sheet.cells.insert(area.bottom*16384+x,expression.subtotal.clone()) }
+    sheet.cols=std.num.max(sheet.cols,x+1)
+    if sheet.grid.enabled { sheet.grid.dirty=true }
+    sheet.cube=CubeCache {}
+    sheet.cache=Map.new()
+    sheet.criteria=CriteriaCache {}
+    sheet.reverse=Map.new()
+    sheet.deps=Map.new()
+}
+
+@export("column_expressions")
+pub fn column_expressions(input: [u8],_now: f64,mut output: [u8]) -> u32 {
+    let text=std.text.from_utf8_slice(input) ?? { return 0 }
+    let result=try {
+        let calc=std.json.decode<ColumnCalculation>(text) ?? { fail Fault {code:"Expected a column calculation."} }
+        std.json.encode(calc.expressions()?)
+    } catch { Fault {code} => "\x01$code" }
+    if result.len()<=output.len() {
+        for i in 0..result.len() { output[i]=result.byte(i) }
+    }
+    result.len().to_u32()
+}

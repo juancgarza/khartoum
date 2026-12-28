@@ -1,0 +1,87 @@
+'use strict';
+const test=require('./harness.cjs');
+const {spawnSync,execFileSync}=require('node:child_process');
+const fs=require('node:fs');
+test('Print areas, repeating rows and columns, page breaks and XLSX views',async({p,run,go,assert,press,click})=>{
+  await p.waitForFunction(()=>window.khartoumReady);
+  const ui=p.getByRole('dialog',{name:'Page setup'}),preview=p.getByRole('dialog',{name:'Print preview'});
+  const field=name=>ui.getByLabel(name,{exact:true});
+  const btn=(container,name)=>container.getByRole('button',{name,exact:true}).click();
+  const shot=async key=>{if(process.env.SHOTS)await p.screenshot({path:'/tmp/kh-layout-'+key+'.png'})};
+  await run(()=>{
+    const s=sheet("O'Brien, Ltd!",seq(13).map(y=>seq(9).map(x=>ref(x,y)+'-x')));
+    s.widths=Object.fromEntries(seq(9).map(i=>[i,78]));
+    s.hiddenRows=[4];s.hiddenCols=[2];s.hideZeros=true;put(s,4,6,'0');
+    loadBook({name:'Records',sheets:[s,sheet('Other',[['0']])],index:0});
+    scale(135);
+  });
+  await go('B3:F10');await p.click('#file');await click('Page setup…');
+  await btn(ui,'Use selection');assert.equal(await field('Print ranges').inputValue(),'B3:F10');
+  await field('Print ranges').fill('$B$3:$F$10, H5:I6');
+  await field('Rows to repeat').fill('$1:$2');await field('Columns to repeat').fill('A');
+  await field('Break before rows').fill('7');await field('Break before columns').fill('E');
+  await field('Fit to page').selectOption('actual');await field('Print scale').fill('95');
+  await btn(ui,'Layout');await field('Horizontally').check();await field('Vertically').check();
+  await field('top margin').fill('.8');await field('First page number').fill('5');
+  await btn(ui,'Headers & footers');await field('Different first page').check();await field('Odd and even pages').check();
+  await field('Page header').fill('&L&B&A&B&R&KAE1730&PO');await field('Page footer').fill('&Codd && old');
+  await field('Edit header and footer').selectOption('even');await field('Page header').fill('&Ceven page &P');
+  await field('Page footer').fill('&R&F');
+  await field('Edit header and footer').selectOption('first');
+  await field('Page header').fill('&C&"Arial,Bold"&12Inventory');
+  await field('Page footer').fill('&R');await btn(ui,'Page');
+  assert.equal(await field('Page footer').inputValue(),'&R&P / &N');
+  await shot('panel');await btn(ui,'Apply');await ui.waitFor({state:'detached'});
+  const page=await run(()=>current().page);
+  assert.deepEqual(page.areas,[[1,2,5,9],[7,4,8,5]]);assert.equal(page.margins.top,.8);
+  await press('Control+p');await preview.waitFor();
+  assert.equal(await preview.locator('.print-problem').textContent(),'');
+  const details=await run(()=>printPreview.plan.pages.map(({x,y})=>[x.ids,y.ids]));
+  const x1=[0,1,3],x2=[0,4,5],y1=[0,1,2,3,5],y2=[0,1,6,7,8,9];
+  assert.deepEqual(details,[[x1,y1],[x1,y2],[x2,y1],[x2,y2],[[0,7,8],[0,1,5]]]);
+  assert.deepEqual(await preview.locator('.paper-caption').allTextContents(),['Inventory','5 / 5']);
+  const blank=await run(()=>renderPaper(printPreview.plan,3).querySelectorAll('.paper-cell')[7].textContent);
+  assert.equal(blank,'');
+  await shot('sheet');
+  const pdf=await p.pdf({preferCSSPageSize:true,printBackground:true});
+  if(process.env.SHOTS)fs.writeFileSync('/tmp/kh-layout.pdf',pdf);
+  if(spawnSync('pdftotext',['-v']).status===0){
+    const pages=execFileSync('pdftotext',['-layout','-','-'],{input:pdf}).toString().split('\f').filter(t=>t.trim());
+    assert.equal(pages.length,5);assert.match(pages[0],/Inventory/);assert.match(pages[0],/5\s*\/\s*5/);
+    assert.match(pages[1],/even page 6/);assert.match(pages[1],/Records/);
+    assert.match(pages[2],/O'Brien, Ltd!/);assert.match(pages[2],/odd & old/);
+    assert.match(pages.at(-1),/I6-x/);
+    for(const t of pages){assert.match(t,/A1-x/);assert.match(t,/A2-x/);assert.doesNotMatch(t,/C\d+-x|[A-I]5-x|[A-I]13-x/)}
+  }
+  await preview.getByLabel('Print area').selectOption('selection');
+  assert.doesNotMatch(await preview.locator('.paper-page').innerText(),/A1-x|A2-x/);
+  await btn(preview,'Page setup…');await btn(ui,'Sheet');await field('Fit to page').selectOption('page');
+  await btn(ui,'Apply');await ui.waitFor({state:'detached'});
+  await preview.getByLabel('Print area').selectOption('sheet');
+  assert.equal(await preview.locator('.page-counter').textContent(),'1 / 2');
+  await btn(preview,'Close print preview');await preview.waitFor({state:'detached'});
+  await press('Control+z');assert.equal(await run(()=>current().print.fit),'actual');
+  const data=await run(()=>toBase64(excelBytes()));
+  if(process.env.PAGE_XLSX)fs.writeFileSync(process.env.PAGE_XLSX,Buffer.from(data,'base64'));
+  const read=await run(encoded=>{
+    const next=fromExcel(fromBase64(encoded),'Records');loadBook(next);
+    return {page:current().page,scale:zoom,hide:current().hideZeros,size:printPlan('sheet',printPreferences(current())).pages.length};
+  },data);
+  assert.equal(read.scale,135);assert.equal(read.hide,true);assert.equal(read.size,5);
+  assert.deepEqual(read.page,page);
+  await go('B3');await run(()=>shiftGrid('row',false,2));
+  assert.deepEqual(await run(()=>current().page.areas),[[1,4,5,11],[7,6,8,7]]);
+  assert.deepEqual(await run(()=>current().page.rowBreaks),[8]);
+  await run(()=>shiftGrid('row',true,2));await go('A1');await run(()=>shiftGrid('column',true));
+  assert.equal(await run(()=>current().page.columns),undefined);
+  await press('Control+z');assert.deepEqual(await run(()=>current().page),page);
+  assert.deepEqual(await run(()=>{
+    const s=sheet('Only',seq(8).map(y=>[String(y)]));
+    s.merges=[[0,2,0,3]];s.page={rowBreaks:[3,5],rows:[0,1]};s.print={fit:'actual'};
+    loadBook({name:'New',sheets:[s],index:0});
+    return printPlan('sheet',printPreferences(current())).pages.map(p=>p.y.ids);
+  }),[[0,1,2,3,4],[0,1,5,6,7]]);
+  await p.setViewportSize({width:390,height:820});await press('Control+p');await btn(preview,'Page setup…');
+  await shot('phone');assert(await ui.evaluate(d=>d.scrollWidth<=d.clientWidth+1));
+  await btn(ui,'Cancel');await btn(preview,'Close print preview');
+});

@@ -1,0 +1,272 @@
+namespace khartoum
+
+// The compiler emits a typed, bounded record for each comparison. An
+// encoded string can contain any punctuation without creating instructions.
+priv const MEASURE_CONTEXT: str = " HASONEFILTER HASONEVALUE ISFILTERED ISCROSSFILTERED SELECTEDVALUE "
+priv struct MeasureClause {
+    mode: str, dimension: u64, field: u64,
+    op: str = "", key: Value = Value {}, alternative: Value = Value {},
+}
+
+priv fn measure_text(encoded: str) -> str fails { Fault } {
+    let text = ""
+    if encoded.is_empty() { return text }
+    let bad = Fault { code: "Invalid model expression" }
+    let chars = encoded.split(".")
+    if chars.len()>255 { fail bad }
+    for item in chars {
+        let n = std.num.parse_u64(item) ?? { fail bad }
+        if n>1114111 || (n>=55296 && n<=57343) || n==0 { fail bad }
+        text.push(std.text.from_scalar(n.to_u32()))
+    }
+    text
+}
+
+priv fn measure_clause(token: str) -> MeasureClause fails { Fault } {
+    let bad = Fault { code: "Invalid model expression" }
+    let p = token.split("~")
+    if p.len()!=3 && p.len()!=5 && p.len()!=6 { fail bad }
+    let dimension = std.num.parse_u64(p[1]) ?? { fail bad }
+    let field = std.num.parse_u64(p[2]) ?? { fail bad }
+    if dimension>64 || field>16384 { fail bad }
+    if p.len()==3 {
+        if p[0]!="A" { fail bad }
+        return MeasureClause { mode: "A",dimension,field }
+    }
+    if field==16384 || (p[0]!="R" && p[0]!="K") || !matches(" = <> < <= > >= ",p[3]) { fail bad }
+    let v = p[4]
+    let key = Value {}
+    if v.starts_with("s") { key = string_value(measure_text(v[1..])?) }
+    else if v.starts_with("n") {
+        let n = std.num.parse_f64(v[1..]) ?? { fail bad }
+        if !std.f64.is_finite(n) { fail bad }
+        key = number(n)
+    } else if v=="t" || v=="f" { key = logical(v=="t") }
+    else if v!="b" { fail bad }
+    let alternative = Value {}
+    if p.len()==6 {
+        if p[3]!="=" || !key.string { fail bad }
+        alternative = string_value(measure_text(p[5])?)
+    }
+    MeasureClause { mode: p[0].clone(),dimension,field,op: p[3].clone(),key,alternative }
+}
+
+priv fn measure_table(sheet: Sheet,ctx: CubeContext,dimension: u64) -> u64 fails { Fault } {
+    if dimension==0 { return ctx.fact }
+    if !ctx.model || dimension>sheet.model.links.len() { fail Fault { code: "#N/A" } }
+    cube_table(sheet,sheet.model.links[dimension-1].table)?
+}
+
+priv fn measure_accept(c: MeasureClause,v: Value) -> bool {
+    let cmp = compare(v,c.key)
+    if c.op=="=" { return cmp==0 || (c.alternative.string && compare(v,c.alternative)==0) }
+    if c.op=="<>" { return cmp!=0 }
+    if c.op==">=" { return cmp>=0 }
+    if c.op=="<=" { return cmp<=0 }
+    if c.op=="<" { return cmp<0 }
+    cmp>0
+}
+
+// A set of tuples represents a union of intersections. When CALCULATE
+// replaces one filter, project the tuples onto the remaining dimensions.
+// Removing an axis must not turn the others into a Cartesian product.
+priv fn measure_add_filter(mut plan: CubePlan,axes: Vec<u64>,members: Vec<u64>) {
+    if axes.is_empty() { return }
+    let f = CubeFilter { axes: axes.clone(),members: members.clone(),ids: Set.new(),pairs: Set.new() }
+    if members.is_empty() { plan.empty = true }
+    for i in 0..members.len()/axes.len() {
+        let key = ""
+        for j in 0..axes.len() {
+            let id = members[i*axes.len()+j]
+            if i==0 { f.first.push(id) }
+            else if f.first[j]!=id { f.first[j] = 0 }
+            if axes.len()==1 { let _ = f.ids.insert(id) }
+            else { key.push(":$id") }
+        }
+        if axes.len()>1 { let _ = f.pairs.insert(move key) }
+    }
+    if plan.axis==0 && axes.len()==1 && members.len()==1 {
+        plan.axis = axes[0]
+        plan.member = members[0]
+    }
+    for axis in axes { if !plan.used.contains(axis) { plan.used.push(axis) } }
+    plan.filters.push(move f)
+}
+
+priv fn measure_scope(sheet: Sheet,ctx: CubeContext,axis: u64,table: u64,filters: Vec<MeasureClause>) -> bool fails { Fault } {
+    let a = sheet.cube.axes[axis-1]
+    if table!=ctx.fact && !cube_reaches(sheet,table,a.table) { return false }
+    for c in filters {
+        if c.mode=="K" { continue }
+        let t = measure_table(sheet,ctx,c.dimension)?
+        if c.field==16384 && t==ctx.fact { return false }
+        if t==a.table && (c.field==16384 || c.field==a.field) { return false }
+    }
+    true
+}
+
+priv fn measure_context(mut sheet: Sheet,ctx: CubeContext,plan: CubePlan,table: u64,clauses: Vec<MeasureClause>,depth: u64) -> CubePlan fails { Fault } {
+    let adjusted = CubePlan { empty: plan.empty }
+    for f in plan.filters {
+        let axes: Vec<u64> = []
+        let members: Vec<u64> = []
+        let take: Vec<u64> = []
+        for j in 0..f.axes.len() {
+            if measure_scope(sheet,ctx,f.axes[j],table,clauses)? {
+                axes.push(f.axes[j])
+                take.push(j)
+            }
+        }
+        if axes.is_empty() { continue }
+        for i in 0..f.members.len()/f.axes.len() {
+            for j in take { members.push(f.members[i*f.axes.len()+j]) }
+        }
+        measure_add_filter(mut adjusted,axes,members)
+    }
+    for c in clauses {
+        let t = measure_table(sheet,ctx,c.dimension)?
+        if c.mode=="A" || (table!=ctx.fact && !cube_reaches(sheet,table,t)) { continue }
+        if c.field>=sheet.tables[t].columns.len() { fail Fault { code: "#N/A" } }
+        let axis = cube_axis(mut sheet,ctx,t,c.field,depth)?
+        let members: Vec<u64> = []
+        for i in 0..sheet.cube.axes[axis-1].labels.len() {
+            if measure_accept(c,sheet.cube.axes[axis-1].labels[i]) { members.push(i+1) }
+        }
+        measure_add_filter(mut adjusted,[axis],members)
+    }
+    adjusted
+}
+
+priv fn measure_direct(sheet: Sheet,ctx: CubeContext,plan: CubePlan,group: CubeTuple,table: u64,input: MeasureInput) -> bool {
+    let direct = input.op!="ISCROSSFILTERED"
+    let single = input.op=="HASONEFILTER"
+    for member in group.items {
+        let axis = sheet.cube.axes[member.axis-1]
+        if !direct && (table==ctx.fact || cube_reaches(sheet,table,axis.table)) { return true }
+        if table==axis.table && (input.field==16384 || input.field==axis.field) { return true }
+    }
+    for filter in plan.filters {
+        for j in 0..filter.axes.len() {
+            let axis = sheet.cube.axes[filter.axes[j]-1]
+            if !direct && (table==ctx.fact || cube_reaches(sheet,table,axis.table)) { return true }
+            if table!=axis.table || input.field!=16384 && input.field!=axis.field { continue }
+            if !single || (!filter.first.is_empty() && filter.first[j]!=0) { return true }
+        }
+    }
+    false
+}
+
+// A dimension is filtered by its own attributes, independent of missing
+// transactions. Its domain includes customers without orders, for example.
+// A fact column sees all incoming relationships and the current table.
+priv fn measure_member(sheet: Sheet,axis: u64,row: u64,origin: u64) -> u64 {
+    let a = sheet.cube.axes[axis-1]
+    if origin==BAND_BASE { return a.rows[row] }
+    if origin==a.table { return if row<a.domain.len() { a.domain[row] } else { a.unknown } }
+    for level in a.levels {
+        if level.table==origin && row<level.rows.len() { return level.rows[row] }
+    }
+    a.unknown
+}
+priv fn measure_visible(sheet: Sheet,plan: CubePlan,row: u64,origin: u64) -> bool {
+    if origin==BAND_BASE { return cube_match(sheet,plan,row) }
+    for f in plan.filters {
+        if f.axes.len()==1 {
+            if !f.ids.contains(measure_member(sheet,f.axes[0],row,origin)) { return false }
+        } else {
+            let key = ""
+            for axis in f.axes { key.push(":${measure_member(sheet,axis,row,origin)}") }
+            if !f.pairs.contains(key) { return false }
+        }
+    }
+    true
+}
+
+priv fn measure_values(mut sheet: Sheet,ctx: CubeContext,plan: CubePlan,groups: Vec<CubeTuple>,table: u64,input: MeasureInput,depth: u64) -> Vec<Value> fails { Fault } {
+    let count = std.num.max(groups.len(),1)
+    let out: Vec<Value> = []
+    if input.field!=16384 && input.field>=sheet.tables[table].columns.len() { fail Fault { code: "#N/A" } }
+    if input.op!="HASONEVALUE" && input.op!="SELECTEDVALUE" {
+        for i in 0..count {
+            let yes = if groups.is_empty() { measure_direct(sheet,ctx,plan,CubeTuple {},table,input) }
+                else { measure_direct(sheet,ctx,plan,groups[i],table,input) }
+            out.push(logical(yes))
+        }
+        return out
+    }
+    let axis = cube_axis(mut sheet,ctx,table,input.field,depth)?
+    let lookup = table!=ctx.fact
+    let origin = if lookup { table } else { BAND_BASE }
+    let n = if lookup { sheet.cube.axes[axis-1].domain.len() } else { cube_length(sheet.tables[ctx.fact]) }
+    let ids: Map<str,u64> = Map.new()
+    let unique: Vec<u64> = []
+    for i in 0..count {
+        unique.push(0)
+        if !groups.is_empty() { ids.insert(cube_tuple_key(groups[i]),i) }
+    }
+    let cursor: u64 = if lookup || plan.axis==0 { 1 } else { sheet.cube.axes[plan.axis-1].first[plan.member-1] }
+    while !plan.empty && cursor>0 && cursor<=n {
+        let row = cursor-1
+        cursor = if lookup || plan.axis==0 { cursor+1 } else { sheet.cube.axes[plan.axis-1].next[row] }
+        if !measure_visible(sheet,plan,row,origin) { continue }
+        let i: u64 = 0
+        if !groups.is_empty() {
+            let key = ""
+            for member in groups[0].items { key.push(":${measure_member(sheet,member.axis,row,origin)}") }
+            i = ids.get(key) ?? count
+            if i==count { continue }
+        }
+        let member = measure_member(sheet,axis,row,origin)
+        if unique[i]==0 { unique[i] = member }
+        else if unique[i]!=member {
+            unique[i] = BAND_BASE
+            if count==1 { break }
+        }
+    }
+    for id in unique {
+        let one = id!=0 && id!=BAND_BASE
+        if input.op=="HASONEVALUE" { out.push(logical(one)) }
+        else if one { out.push(sheet.cube.axes[axis-1].labels[id-1].clone()) }
+        else { out.push(string_value("")) }
+    }
+    out
+}
+
+priv fn measure_aggregate(mut sheet: Sheet,ctx: CubeContext,plan: CubePlan,groups: Vec<CubeTuple>,input: MeasureInput,depth: u64) -> Vec<Value> fails { Fault } {
+    let inspect = matches(MEASURE_CONTEXT,input.op)
+    if !inspect && input.dimension==0 && input.clauses.is_empty() { return cube_reduce(mut sheet,ctx,plan,groups,input,depth)? }
+    let table = measure_table(sheet,ctx,input.dimension)?
+    let modified = measure_context(mut sheet,ctx,plan,table,input.clauses,depth)?
+    // Rankings share scans. If a measure replaces a grouping key, compute
+    // it once per remaining group and expand the values back into order.
+    let keep: Vec<u64> = []
+    let reduced: Vec<CubeTuple> = []
+    let mapping: Vec<u64> = []
+    let index: Map<str,u64> = Map.new()
+    if !groups.is_empty() {
+        for j in 0..groups[0].items.len() {
+            let axis = groups[0].items[j].axis
+            if axis==0 || plan.used.contains(axis) { fail Fault { code: "#N/A" } }
+            if measure_scope(sheet,ctx,axis,table,input.clauses)? { keep.push(j) }
+        }
+        for group in groups {
+            if keep.is_empty() { mapping.push(0)
+                continue }
+            let tuple = CubeTuple {}
+            for j in keep { tuple.items.push(group.items[j].clone()) }
+            let key = cube_tuple_key(tuple)
+            let id = index.get(key) ?? reduced.len()
+            if id==reduced.len() {
+                index.insert(move key,id)
+                reduced.push(move tuple)
+            }
+            mapping.push(id)
+        }
+    }
+    let values = if inspect { measure_values(mut sheet,ctx,modified,reduced,table,input,depth)? }
+        else { cube_reduce(mut sheet,ctx,modified,reduced,input,depth)? }
+    if mapping.is_empty() { return values }
+    let out: Vec<Value> = []
+    for id in mapping { out.push(values[id].clone()) }
+    out
+}

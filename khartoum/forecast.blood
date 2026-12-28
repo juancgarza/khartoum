@@ -1,0 +1,165 @@
+namespace khartoum
+
+priv const FORECAST_OPS: str = " FORECAST.ETS FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT FORECAST.ETS.CONFINT "
+
+// A report often requests many points, statistics and confidence bounds
+// on the same data. Always read the operands first, so each cell watches
+// all its dependencies. Reuse just one fit, keyed by the actual values.
+priv struct ForecastCache {
+    y: Vec<f64> = [],
+    requested: u64 = 0,
+    model: ForecastModel = ForecastModel {},
+}
+
+priv fn same_history(cache: ForecastCache,y: Vec<f64>,requested: u64) -> bool {
+    if requested!=cache.requested || cache.y.len()!=y.len() { return false }
+    for i in 0..y.len() { if y[i]!=cache.y[i] { return false } }
+    true
+}
+
+priv fn forecast_model(mut sheet: Sheet,y: Vec<f64>,requested: u64) -> ForecastModel {
+    if same_history(sheet.last_fit,y,requested) { return sheet.last_fit.model.clone() }
+    let season = if requested==1 { seasonal_period(y) } else { requested }
+    let period = if season>1 && y.len()*7>=10*(season+1) { season } else { 1 }
+    let model = forecast_fit(y,period)
+    sheet.last_fit = ForecastCache { y: y.clone(),requested,model: model.clone() }
+    model
+}
+
+priv fn forecast_option(v: Value,lo: u64,hi: u64) -> u64 fails { Fault } {
+    let x = as_number(v)?
+    if x<lo.to_f64() || x>hi.to_f64() || x!=std.f64.trunc(x) { fail Fault { code: "#NUM!" } }
+    x.to_u64()
+}
+
+priv fn forecast_stat(model: ForecastModel,which: f64,step: f64) -> Value fails { Fault } {
+    if which==1.0 { return number(model.params.alpha) }
+    if which==2.0 { return number(model.params.beta) }
+    if which==3.0 { return number(if model.cycle.len()==1 { 2.220446049250313e-16 } else { model.params.gamma }) }
+    if which==4.0 { return checked_number(model.mase)? }
+    if which==5.0 { return checked_number(model.smape)? }
+    if which==6.0 { return checked_number(model.mae)? }
+    if which==7.0 { return checked_number(model.rmse)? }
+    if which==8.0 { return checked_number(step)? }
+    fail Fault { code: "#NUM!" }
+}
+
+// The h-step error has contributions from h-1 earlier innovations:
+// alpha + i*beta, plus gamma at multiples of the period. Evaluate the
+// sum of squares directly, even when the requested horizon is large.
+priv fn forecast_variance(model: ForecastModel,h: f64) -> f64 {
+    if h<=0.0 { return 0.0 }
+    let n = h-1.0
+    let p = model.cycle.len().to_f64()
+    let cycles = std.f64.floor(n/p)
+    let a = model.params.alpha
+    let b = model.params.beta
+    let g = model.params.gamma
+    let trend = n*(a*a+h*b*(a+(2.0*h-1.0)*b/6.0))
+    let seasonal = cycles*g*(g+2.0*a+b*p*(cycles+1.0))
+    model.mse*(1.0+trend+seasonal)
+}
+
+priv fn forecast_point(data: History,model: ForecastModel,target: Value,stats: bool,quantile: f64) -> Value fails { Fault } {
+    let x = as_number(target)?
+    if stats { return forecast_stat(model,x,data.step)? }
+    let horizon = steps_ahead(data,x)?
+    if !std.f64.is_finite(horizon) { fail Fault { code: "#NUM!" } }
+    let steps = std.f64.floor(horizon)
+    let part = horizon-steps
+    if quantile>=0.0 {
+        let var0 = forecast_variance(model,steps)
+        let var1 = forecast_variance(model,steps+1.0)
+        return checked_number(quantile*std.f64.sqrt(var0+part*(var1-var0)))?
+    }
+    let p = model.cycle.len()
+    if p==1 { return checked_number(model.level+horizon*model.trend)? }
+    if steps>9007199254740991.0 { fail Fault { code: "#NUM!" } }
+    let phase = (data.values.len()-1+steps.to_u64())%p
+    let season = model.cycle[phase]*(1.0-part)+model.cycle[(phase+1)%p]*part
+    checked_number(model.level+horizon*model.trend+season)?
+}
+
+// The time/value inputs form one history, while target dates, report
+// codes, coverage and the optional settings broadcast across each other.
+priv struct ForecastRequest {
+    kind: str,
+    x: Operand,
+    y: Operand,
+    data: History = History {},
+    grouping: u64 = 0,
+    season: u64 = 8761,
+    model: ForecastModel = ForecastModel {},
+    confidence: f64 = -1.0,
+    quantile: f64 = -1.0,
+}
+
+priv fn forecast_result(mut sheet: Sheet,mut query: ForecastRequest,args: Vec<Value>,depth: u64) -> Value fails { Fault } {
+    let requested = forecast_option(args[2],0,8760)?
+    let fill = forecast_option(args[3],0,1)?
+    let agg = forecast_option(args[4],1,7)?
+    if query.kind=="FORECAST.ETS.CONFINT" {
+        let coverage = as_number(args[1])?
+        if coverage<0.0 || coverage>=1.0 { fail Fault { code: "#NUM!" } }
+        if coverage!=query.confidence {
+            query.quantile = -normal_quantile((1.0-coverage)*0.5)?
+            query.confidence = coverage
+        }
+    }
+    let grouping = fill*8+agg
+    if query.grouping!=grouping {
+        let points = observations(mut sheet,query.y,query.x,fill==1,agg,depth)?
+        query.data = history(points,fill==1,sheet.day_offset)?
+        query.grouping = grouping
+        query.season = 8761
+    }
+    if query.kind=="FORECAST.ETS.SEASONALITY" { return number(seasonal_period(query.data.values).to_f64()) }
+    let stats = query.kind=="FORECAST.ETS.STAT"
+    if stats && as_number(args[0])?==8.0 { return number(query.data.step) }
+    if query.season!=requested {
+        query.model = forecast_model(mut sheet,query.data.values,requested)
+        query.season = requested
+    }
+    forecast_point(query.data,query.model,args[0],stats,query.quantile)?
+}
+
+priv fn forecast_input(mut sheet: Sheet,mut inputs: Inputs,args: Vec<str>,index: u64,fallback: f64,depth: u64) fails { Fault } {
+    if index>=args.len() || args[index].is_empty() { add_input(mut inputs,Operand { value: number(fallback) }) }
+    else {
+        let src = operand(mut sheet,args[index],depth)?
+        add_input(mut inputs,src)
+    }
+}
+
+priv fn forecast_function(mut sheet: Sheet,op: str,args: Vec<str>,depth: u64) -> Value fails { Fault } {
+    let stats = op=="FORECAST.ETS.STAT"
+    let detect = op=="FORECAST.ETS.SEASONALITY"
+    let bounds = op=="FORECAST.ETS.CONFINT"
+    let first: u64 = if stats || detect { 0 } else { 1 }
+    let options: u64 = if detect { 2 } else if bounds { 5 } else { 4 }
+    count_args(args,if detect { 2 } else { 3 },options+2)?
+    let y = operand(mut sheet,args[first],depth)?
+    let x = operand(mut sheet,args[first+1],depth)?
+    let inputs = Inputs {}
+    let omit = args.len()
+    forecast_input(mut sheet,mut inputs,args,if detect { omit } else if stats { 2 } else { 0 },0.0,depth)?
+    forecast_input(mut sheet,mut inputs,args,if bounds { 3 } else { omit },0.95,depth)?
+    forecast_input(mut sheet,mut inputs,args,if detect { omit } else { options-1 },1.0,depth)?
+    forecast_input(mut sheet,mut inputs,args,options,1.0,depth)?
+    forecast_input(mut sheet,mut inputs,args,options+1,1.0,depth)?
+    let query = ForecastRequest { kind: op.clone(),x,y }
+    let n = input_size(inputs)?
+    if n==1 {
+        let values = input_values(mut sheet,inputs,0,depth)?
+        return forecast_result(mut sheet,mut query,values,depth)?
+    }
+    let out: Vec<Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let result = try {
+            let values = input_values(mut sheet,inputs,i,depth)?
+            forecast_result(mut sheet,mut query,values,depth)?
+        } catch { Fault { code } => Value { error: code } }
+        out.push(result)
+    }
+    matrix(mut sheet,inputs.width,out)?
+}

@@ -1,0 +1,24 @@
+{
+  "format": "khartoum.calculated-column/v1",
+  "workbook": "Penny",
+  "sheet": "Tickets",
+  "request": {
+    "table": "Charges",
+    "left": "Fee",
+    "operation": "round",
+    "digits": 2,
+    "name": "Billed",
+    "format": "currency",
+    "total": "sum"
+  },
+  "destination": "Tickets!F8:F12",
+  "rows": 3,
+  "display": "currency",
+  "formula": "=ROUND([@Fee],2)",
+  "subtotal": "=SUBTOTAL(109,[Billed])",
+  "blanks": 0,
+  "errors": 0,
+  "sourceStamp": "02ee9156",
+  "resultStamp": "cb7c9e25",
+  "watch": []
+}

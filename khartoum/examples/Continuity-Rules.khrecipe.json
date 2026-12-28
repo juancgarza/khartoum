@@ -1,0 +1,46 @@
+{
+  "format": "khartoum.recipe/v1",
+  "steps": [
+    {
+      "tool": "check_table",
+      "args": {
+        "range": "Shows!B8:H20",
+        "rules": [
+          {
+            "field": "Gross",
+            "rule": "formula"
+          },
+          {
+            "field": "Gross",
+            "rule": "product",
+            "left": "Seats",
+            "right": "Price",
+            "tolerance": 1e-9
+          },
+          {
+            "field": "House net",
+            "rule": "formula"
+          },
+          {
+            "field": "Register",
+            "rule": "product",
+            "left": "Seats",
+            "right": "Price",
+            "tolerance": 1e-9
+          },
+          {
+            "field": "Gross",
+            "rule": "equals",
+            "left": "Register"
+          }
+        ]
+      }
+    },
+    {
+      "tool": "audit_formulas",
+      "args": {
+        "range": "Shows!D9:G20"
+      }
+    }
+  ]
+}
