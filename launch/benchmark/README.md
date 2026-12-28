@@ -67,6 +67,12 @@ Use Node.js 22, Python 3, Playwright Chromium and FFmpeg. From this folder, run 
 
 `sh release.sh short` builds a Worker with the worksheet at the root and the 36-second cut at `/benchmarks/`. Replace `short` with `wide` for the 48-second film, or `both` to include the portrait download. The script rebuilds the local agent and checks media playback, chapter navigation, captions, agent previews, downloads and the main app through local Wrangler on two screen sizes. To deploy to the configured Khartoum Worker, append `publish` to the command. The check must pass before upload. The script uses an empty staging directory and copies only the files explicitly named in [site.cjs](site.cjs).
 
+### Changelog and One Horsepower
+
+The [changelog](https://khartoum.jcgarzar.workers.dev/changelog/) renders [CHANGELOG.md](../../CHANGELOG.md) at build time. Dates use `## YYYY-MM-DD · Heading` with the newest first. Use `###` subheadings, paragraphs, flat lists or simple tables with links, bold text and inline code. Separate blocks with blank lines. The page includes a Markdown download and a [link to the short film](https://khartoum.jcgarzar.workers.dev/changelog/#one-horsepower).
+
+`python3 -B changelog-media.py` prepares two browser encodes from the clean master, a cover and an offline ZIP. The full-resolution originals, caption files and playable worksheet are in [Horsepower](../output/Horsepower/). The player uses the film’s version of the app. Publishing checks the media, notes and downloads through local Wrangler.
+
 ### Local agent and starter
 
 [The agent page](https://khartoum.jcgarzar.workers.dev/agent/) shows three recorded calculations. At build time [agent-page.cjs](agent-page.cjs) reads the bundled Intermission example, checks the candidate results against a receipt and reruns the proposal. The page uses CSS to switch between those results. **Try it in Khartoum** opens a fresh investigation in the real worksheet.

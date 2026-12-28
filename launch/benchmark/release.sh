@@ -29,6 +29,7 @@ else
       -maxrate 3500k -bufsize 4500k -g 60 -c:a copy -movflags +faststart "$cache/portrait.mp4"
   fi
 fi
+python3 -B changelog-media.py
 out=$(node site.cjs "$stage")
 echo "Static site in $out"
 npx --yes --package=wrangler@4.177.0 -- node check-site.mjs "$out"

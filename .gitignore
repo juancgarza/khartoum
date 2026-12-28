@@ -4,6 +4,7 @@ __pycache__/
 /release/
 .venv/
 .client-tests/
+.wrangler/
 
 # Machine-local configuration and private design notes
 .env

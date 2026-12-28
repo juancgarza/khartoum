@@ -110,6 +110,7 @@ headers.push('/',policy,'/index.html',policy,'/404.html',policy,'/benchmarks/*',
 headers.push('/benchmarks/Khartoum-Benchmarks.khartoum','  Content-Type: application/octet-stream',
   '  Content-Disposition: attachment; filename="Khartoum-Benchmarks.khartoum"');
 require('./agent-page.cjs').publish(out,write,headers);
+require('./changelog-page.cjs').publish(out,write,headers);
 write('_headers',headers.join('\n')+'\n');
 write('benchmarks/index.html',html);
 console.log(out);

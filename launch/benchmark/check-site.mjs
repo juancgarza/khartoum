@@ -46,6 +46,23 @@ try{
     assert.equal(download.status,200);
     assert.match(download.headers.get('content-type'),/^application\/zip/);
     assert.equal(download.headers.get('content-disposition'),'attachment; filename="'+starter+'"');
+    const changelog=url+'changelog/';
+    const news=await fetch(url+'changelog');
+    assert.equal(news.url,changelog);
+    assert.equal(news.status,200);
+    const newsPolicy=news.headers.get('content-security-policy')||'';
+    assert.match(newsPolicy,/default-src 'none'/);
+    assert.match(newsPolicy,/media-src 'self'/);
+    assert.doesNotMatch(newsPolicy,/script-src|connect-src|unsafe-eval/);
+    assert.equal(await news.text(),await readFile(join(release,'changelog/index.html'),'utf8'));
+    const updates=['CHANGELOG.md','One-Horsepower.xlsx','One-Horsepower.zip','horse.jpg','horse.mp4','horse.vtt','horse.webm'];
+    assert.deepEqual((await readdir(join(release,'changelog'))).sort(),[...updates,'index.html']);
+    for(const file of updates){
+      const response=await fetch(changelog+file);
+      assert.equal(response.status,200,file);
+      if(/\.(xlsx|zip|md)$/.test(file))assert.equal(response.headers.get('content-disposition'),'attachment; filename="'+file+'"');
+      assert.equal(Buffer.compare(Buffer.from(await response.arrayBuffer()),await readFile(join(release,'changelog',file))),0,file);
+    }
     const start=url+'benchmarks/';
     const dest=await fetch(url+'benchmarks');
     assert.equal(dest.url,start);
@@ -154,13 +171,36 @@ try{
       await page.waitForFunction(()=>window.khartoumReady);
       assert.equal(page.url(),url+'?try=investigate');
       await page.getByRole('button',{name:'Allow formula access and investigate'}).waitFor();
+      await page.goto(agent);
+      await page.locator('a[href="/changelog/"]:visible').last().click();
+      assert.equal(page.url(),changelog);
+      await page.evaluate(()=>document.fonts.ready);
+      const releases=await page.locator('article').count();
+      assert(releases>=3);
+      assert.equal(await page.locator('aside nav a').count(),releases);
+      assert.equal(await page.locator('script').count(),0);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      assert.deepEqual(await page.locator('a[href^="#"]').evaluateAll(links=>
+        links.filter(a=>!document.getElementById(a.hash.slice(1))).map(a=>a.hash)),[]);
+      const getNotes=page.waitForEvent('download');
+      await page.locator('a[download][href="CHANGELOG.md"]').click();
+      assert.equal(Buffer.compare(await readFile(await (await getNotes).path()),await readFile(join(release,'changelog/CHANGELOG.md'))),0);
+      await page.locator('a.screening').click();
+      await page.waitForURL(changelog+'#one-horsepower');
+      await page.locator('video').evaluate(async v=>{v.muted=true;await v.play();v.textTracks[0].mode='showing'});
+      await page.waitForFunction(()=>{
+        const v=document.querySelector('video');
+        return v.currentTime>0&&v.textTracks[0].cues?.length;
+      });
+      await page.locator('video').evaluate(v=>v.pause());
+      assert.equal(Math.round(await page.locator('video').evaluate(v=>v.duration)),36);
       await page.goto(start);
       await page.getByRole('link',{name:/Open worksheet/}).click();
       await page.waitForFunction(()=>window.khartoumReady);
       assert.equal(page.url(),url);
       assert.deepEqual(errors,[]);
       await page.close();
-      console.log('Checked production worksheet, player, captions, charts, agent previews and downloads at',width,'px.');
+      console.log('Checked production worksheet, player, captions, charts, changelog, agent previews and downloads at',width,'px.');
     }
   });
 }finally{

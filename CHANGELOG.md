@@ -37,9 +37,11 @@ Choose **Guide** for [all 13 walkthroughs](khartoum/docs/agent.md#try-an-example
 
 ### One Horsepower
 
-The [36-second Bloodshot film](launch/output/Horsepower/One-Horsepower-X.mp4) includes a [vertical cut](launch/output/Horsepower/One-Horsepower-Vertical.mp4), captions and the [workbook that drives the gallop](launch/output/Horsepower/One-Horsepower.xlsx). Download the [offline player](launch/output/Horsepower/One-Horsepower.html) and change `B2` to `-1` to run the horse backwards.
+[Watch One Horsepower](https://khartoum.jcgarzar.workers.dev/changelog/#one-horsepower) with optional English captions. [Download the playable worksheet](https://khartoum.jcgarzar.workers.dev/changelog/One-Horsepower.zip) and open `One-Horsepower.html` on a desktop computer. Set `B2` to `0` to freeze the gallop, `-1` to run backwards or `8` to pick up speed. The ZIP also contains the formulas in Excel and Khartoum formats.
 
-[Workbook and agent changes](https://github.com/juancgarza/khartoum/commit/c7508542516dcaa9f6079a3938d28c798bcbb1f6) · [Guide links](https://github.com/juancgarza/khartoum/commit/f1d750851802a322f1a0969dc90c11b894813266) · [Formula fixes](https://github.com/juancgarza/khartoum/commit/237b6519cc351af47f8cc500bbda2fded1de0b21) · [Film](https://github.com/juancgarza/khartoum/commit/b9e36035fcdf8a9934f8c4a6dd7cbdfc3dde4e0e)
+The [36-second Bloodshot film](launch/output/Horsepower/One-Horsepower-X.mp4) includes a [vertical cut](launch/output/Horsepower/One-Horsepower-Vertical.mp4), captions and the [workbook that drives the gallop](launch/output/Horsepower/One-Horsepower.xlsx). The [standalone player](launch/output/Horsepower/One-Horsepower.html) uses the original film build.
+
+[Agent starter](https://github.com/juancgarza/khartoum/commit/0a0a599b0ca8d782c5361eae7156fa9ce87e0ede) · [Workbook and agent changes](https://github.com/juancgarza/khartoum/commit/c7508542516dcaa9f6079a3938d28c798bcbb1f6) · [Guide links](https://github.com/juancgarza/khartoum/commit/f1d750851802a322f1a0969dc90c11b894813266) · [Formula fixes](https://github.com/juancgarza/khartoum/commit/237b6519cc351af47f8cc500bbda2fded1de0b21) · [Film](https://github.com/juancgarza/khartoum/commit/b9e36035fcdf8a9934f8c4a6dd7cbdfc3dde4e0e)
 
 ## 2026-12-25 · Explore the benchmark
 
