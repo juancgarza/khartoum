@@ -1,6 +1,7 @@
 // Exercise the release through Wrangler before uploading. No outside requests.
 import {withCloudflare} from '../../khartoum/web/react/test-cloudflare.mjs';
 import {createRequire} from 'node:module';
+import streams from './film-stream.cjs';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {resolve,join} from 'node:path';
@@ -56,7 +57,7 @@ try{
     assert.doesNotMatch(newsPolicy,/script-src|connect-src|unsafe-eval/);
     assert.equal(await news.text(),await readFile(join(release,'changelog/index.html'),'utf8'));
     const updates=['CHANGELOG.md','One-Horsepower.xlsx','One-Horsepower.zip','horse.jpg','horse.mp4','horse.vtt','horse.webm'];
-    assert.deepEqual((await readdir(join(release,'changelog'))).sort(),[...updates,'index.html']);
+    assert.deepEqual((await readdir(join(release,'changelog'))).sort(),[...updates,'index.html','stream']);
     for(const file of updates){
       const response=await fetch(changelog+file);
       assert.equal(response.status,200,file);
@@ -68,7 +69,16 @@ try{
     assert.equal(dest.url,start);
     assert.equal(dest.status,200);
     assert.match(dest.headers.get('content-security-policy')||'',/media-src 'self'/);
-    for(const file of names.filter(f=>f!=='index.html')){
+    for(const [route,seconds] of [['benchmarks',names.includes('short.mp4')?48:36],['changelog',36]]){
+      const folder=join(release,route,'stream');
+      for(const name of streams.inspect(folder,seconds)){
+        const response=await fetch(url+route+'/stream/'+name);
+        assert.equal(response.status,200,name);
+        assert.equal(response.headers.get('content-type')?.split(';')[0].toLowerCase(),streams.type(name),name);
+        assert.equal(Buffer.compare(Buffer.from(await response.arrayBuffer()),await readFile(join(folder,name))),0,name);
+      }
+    }
+    for(const file of names.filter(f=>f!=='index.html'&&f!=='stream')){
       const response=await fetch(start+file);
       assert.equal(response.status,200,file);
       if(file.endsWith('.khartoum')){
@@ -86,6 +96,7 @@ try{
       await page.goto(start);
       await page.waitForFunction(()=>document.querySelectorAll('.row').length===9&&document.querySelector('video')?.readyState>=1);
       await page.evaluate(()=>document.fonts.ready);
+      assert.equal(await page.locator('video source').first().getAttribute('src'),'stream/movie.m3u8');
       const card=await page.evaluate(async()=>{
         const tag=name=>document.querySelector('meta[name="twitter:'+name+'"]').content;
         const image=new Image();
@@ -187,6 +198,7 @@ try{
       assert.equal(Buffer.compare(await readFile(await (await getNotes).path()),await readFile(join(release,'changelog/CHANGELOG.md'))),0);
       await page.locator('a.screening').click();
       await page.waitForURL(changelog+'#one-horsepower');
+      assert.equal(await page.locator('video source').first().getAttribute('src'),'stream/movie.m3u8');
       await page.locator('video').evaluate(async v=>{v.muted=true;await v.play();v.textTracks[0].mode='showing'});
       await page.waitForFunction(()=>{
         const v=document.querySelector('video');

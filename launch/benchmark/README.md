@@ -73,6 +73,8 @@ The [changelog](https://khartoum.jcgarzar.workers.dev/changelog/) renders [CHANG
 
 `python3 -B changelog-media.py` prepares two browser encodes from the clean master, a cover and an offline ZIP. The full-resolution originals, caption files and playable worksheet are in [Horsepower](../output/Horsepower/). The player uses the film’s version of the app. Publishing checks the media, notes and downloads through local Wrangler.
 
+[Workers static assets](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/#range-requests) return the entire file for byte ranges. [film-stream.cjs](film-stream.cjs) prepares a [native HLS playlist](https://developer.apple.com/documentation/http-live-streaming/deploying-a-basic-http-live-streaming-hls-stream) for each player. FFmpeg copies the MP4 tracks into separate short files so a compatible browser can seek by fetching one segment. Other browsers can play MP4 or WebM. Both pages still use static assets. Local publication tests check playlist lengths, fragment types, response bytes, and the number of video and audio packets against the original MP4.
+
 ### Local agent and starter
 
 [The agent page](https://khartoum.jcgarzar.workers.dev/agent/) shows three recorded calculations. At build time [agent-page.cjs](agent-page.cjs) reads the bundled Intermission example, checks the candidate results against a receipt and reruns the proposal. The page uses CSS to switch between those results. **Try it in Khartoum** opens a fresh investigation in the real worksheet.

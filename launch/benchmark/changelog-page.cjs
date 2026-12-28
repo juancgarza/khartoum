@@ -58,6 +58,7 @@ function table(block){
 }
 const video=`<figure>
   <video controls playsinline preload="none" width="1280" height="720" poster="horse.jpg" aria-label="One Horsepower, a 36-second film">
+    <source src="stream/movie.m3u8" type="application/vnd.apple.mpegurl">
     <source src="horse.mp4" type="video/mp4">
     <source src="horse.webm" type="video/webm">
     <track src="horse.vtt" kind="captions" label="English" srclang="en">

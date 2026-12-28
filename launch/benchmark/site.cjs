@@ -72,6 +72,7 @@ const head=[
 const hero=[
   '<header><a class="brand" href="/"><img src="mark.svg" alt="">KHARTOUM</a><a href="/">Open worksheet ↗</a></header>',
   '<video controls playsinline preload="metadata" aria-label="Khartoum benchmark film" poster="cover.jpg" data-offset="'+(short?4:0)+'">',
+  '<source type="application/vnd.apple.mpegurl" src="stream/movie.m3u8">',
   '<source type="video/mp4" src="film.mp4"><source type="video/webm" src="film.webm">',
   '<track kind="captions" label="English" srclang="en" src="film.vtt"></video>',
   '<div class="meta"><span>'+(short?'00:36 · SHORT FILM':'00:48 · FILM')+' &nbsp; / &nbsp; BLOOD + WEBASSEMBLY</span><a href="film.mp4" download="Khartoum-Benchmarks.mp4">Download film ↓</a></div>',
@@ -111,6 +112,9 @@ headers.push('/benchmarks/Khartoum-Benchmarks.khartoum','  Content-Type: applica
   '  Content-Disposition: attachment; filename="Khartoum-Benchmarks.khartoum"');
 require('./agent-page.cjs').publish(out,write,headers);
 require('./changelog-page.cjs').publish(out,write,headers);
+const streams=require('./film-stream.cjs');
+streams.publish(dist,headers,'benchmarks','film.mp4',short?36:48);
+streams.publish(dist,headers,'changelog','horse.mp4',36);
 write('_headers',headers.join('\n')+'\n');
 write('benchmarks/index.html',html);
 console.log(out);
